@@ -96,6 +96,17 @@ class RoutingTests(unittest.TestCase):
                     rv.classify(f"terraform apply {path} run"), "infra", path
                 )
 
+    def test_runner_as_an_argument_to_another_command_is_not_skipped(self):
+        runner = str(rv.ROOT / "rex_visible.py")
+        for command, kind in (
+            (f"uv run terraform apply {runner} run", "job"),
+            (f"uv run --no-project terraform apply {runner} --x run", "job"),
+            (f"uv run --script other.py {runner} run", "job"),
+            (f"uv run --script other.py {runner} run pytest", "test"),
+            (f"uv run pytest {runner} run", "test"),
+        ):
+            self.assertEqual(rv.classify(command), kind, command)
+
     def test_quick_reads_and_quoted_text_are_ignored(self):
         for command in [
             "rg terraform .",

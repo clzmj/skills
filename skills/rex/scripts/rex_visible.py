@@ -69,11 +69,17 @@ def classify(command):
             os.path.expanduser(word) if word.startswith("~/") else word
             for word in words
         ]
+        # The runner must be the script being run, not an argument to something else.
         runner = str(ROOT / "rex_visible.py")
+        at = paths.index(runner) if runner in paths else -1
         launches_runner = (
-            runner in paths
-            and "run" in words
-            and (exe in ("uv", "python", "python3") or paths[0] == runner)
+            at >= 0
+            and words[at + 1 : at + 2] == ["run"]
+            and (
+                at == 0
+                or (at == 1 and exe in ("python", "python3"))
+                or (at == 3 and exe == "uv" and words[1:3] == ["run", "--script"])
+            )
         )
         if exe in ("rex", "ssh", "mosh") or launches_runner:
             continue
@@ -136,6 +142,10 @@ def classify(command):
             return "infra"
         if exe in ("python", "python3", "uv") and "http.server" in args:
             return "server"
+        # Nothing above looks past "uv run", so a command that only mentions the runner
+        # after it would pass unseen.
+        if exe == "uv" and args[:1] == ["run"] and at >= 0 and "run" in words[at + 1 :]:
+            return "job"
     return None
 
 

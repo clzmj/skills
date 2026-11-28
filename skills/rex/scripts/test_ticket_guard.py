@@ -203,7 +203,12 @@ class LauncherTests(Sandbox):
         arguments = (self.home / "claude.args").read_text().splitlines()
         self.assertEqual(arguments[:4], ["--model", "sonnet", "--effort", "medium"])
         self.assertIn(str(self.brief.parent), arguments)
-        for flag in ("--disallowedTools", "--permission-mode", "--allowedTools"):
+        for flag in (
+            "--disallowedTools",
+            "--permission-mode",
+            "--allowedTools",
+            "--setting-sources",
+        ):
             self.assertNotIn(flag, arguments)
         self.assertNotIn("GROKBOT_REVIEW_OUTPUT", environment)
 
@@ -216,6 +221,7 @@ class LauncherTests(Sandbox):
         for expected in (
             "--model opus",
             "--disallowedTools",
+            "--setting-sources user ",
             "GROKBOT_REVIEW=1",
             "GROKBOT_NO_PR=1",
         ):
@@ -238,8 +244,10 @@ class LauncherTests(Sandbox):
         arguments = (self.home / "claude.args").read_text().splitlines()
         resolved = output.resolve()
         self.assertEqual(
-            arguments[arguments.index("--allowedTools") : -2],
+            arguments[arguments.index("--setting-sources") : -2],
             [
+                "--setting-sources",
+                "user",
                 "--allowedTools",
                 f"Edit(/{resolved}/**)",
                 "--disallowedTools",
@@ -279,6 +287,25 @@ class LauncherTests(Sandbox):
                 13,
                 "must be apart",
             )
+
+    def test_review_output_refuses_guard_state(self):
+        write_record(self.home)
+        for name in (
+            ".claude",
+            ".claude/agents",
+            ".agents",
+            ".local",
+            ".local/bin",
+            ".local/share",
+            ".local/share/agent-tooling/rex",
+            ".local/state/agent-tickets",
+        ):
+            path = self.home / name
+            path.mkdir(parents=True, exist_ok=True)
+            with self.subTest(name=name):
+                result = self.launch("--review", "--review-output", str(path))
+                self.assertEqual(result.returncode, 13, result.stderr)
+                self.assertIn("guard state", result.stderr)
 
     def test_rex_failure_is_reported(self):
         write_record(self.home)
@@ -469,6 +496,26 @@ class ReviewWriteTests(Sandbox):
         self.output.rename(moved)
         self.output.symlink_to(self.outside)
         self.assertTrue(self.denied("Write", self.output / "a.md", **self.session))
+
+    def test_unsafe_output_directory_denies_every_write(self):
+        dotfiles = self.home / "dotfiles"
+        dotfiles.mkdir()
+        (self.home / ".agents").symlink_to(dotfiles)
+        for output in (
+            "/",
+            self.home,
+            self.home.parent,
+            self.home / ".claude",
+            self.home / ".claude" / "agents",
+            self.home / ".local",
+            self.home / ".local/share/agent-tooling",
+            self.home / ".local/state/agent-tickets",
+            dotfiles,
+        ):
+            self.session["GROKBOT_REVIEW_OUTPUT"] = str(output)
+            with self.subTest(output=output):
+                target = Path(output) / "a.md"
+                self.assertTrue(self.denied("Write", target, **self.session))
 
     def test_output_directory_alone_is_enough_to_guard(self):
         del self.session["GROKBOT_REVIEW"]

@@ -77,22 +77,56 @@ uv run --script ~/.local/share/agent-tooling/rex/install_hooks.py --uninstall-ti
 `--review` disables `Edit`, `Write` and `NotebookEdit`. `--review-output DIR`
 re-enables `Write` for an existing DIR, pre-approved with `Edit(//DIR/**)`
 (Claude Code ignores `Write(path)` rules). DIR is refused if it equals, contains
-or sits inside the worktree, or is `$HOME`, `/` or another parent of `$HOME`.
+or sits inside the worktree or guard state (`~/.claude`, `~/.agents`,
+`~/.local/bin`, `~/.local/share/agent-tooling`,
+`~/.local/state/agent-tickets`), or is `$HOME`, `/` or another parent of `$HOME`.
 The run keeps your own permission mode.
 
 The `ticket_guard.py` PreToolUse hook enforces the limit: with
 `GROKBOT_REVIEW_OUTPUT` set it denies `Write`, `Edit`, `MultiEdit` and
-`NotebookEdit` outside DIR (symlinks and `..` resolved), and with only
-`GROKBOT_REVIEW=1` it denies them all. It fails closed, and like the ticket
-check runs only in enforced sessions, which every `rex-run` session is.
+`NotebookEdit` outside DIR (symlinks and `..` resolved). **With
+`GROKBOT_REVIEW=1` and no `GROKBOT_REVIEW_OUTPUT` it denies every one of those
+writes, on purpose.** A `GROKBOT_REVIEW_OUTPUT` that is `$HOME`, `/` or guard
+state also denies them all. It fails closed, and like the ticket check runs only
+in enforced sessions, which every `rex-run` session is.
+
+### Project settings are not loaded
+
+Review runs add `--setting-sources user`, so the worktree under review cannot
+disable hooks, set `env` or add permissions through `.claude/settings*.json`.
+With Claude Code 2.1.332 the same flag also drops, from the worktree:
+`CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules`, `AGENTS.md`, skills, subagents,
+commands and `.mcp.json` servers. **A reviewer does not see project
+instructions** unless the brief tells it to read them. User-level instructions,
+skills and hooks, and managed settings, still apply. Runs without `--review` load
+project settings as before.
+
+### Hand-written reviewer launchers
+
+A launcher that does not use `rex-run` must set the output directory itself, or
+the reviewer cannot write its review file:
+
+```sh
+export GROKBOT_TASK_ID=<task id> GROKBOT_TICKET=<ticket id>
+export GROKBOT_REVIEW=1
+export GROKBOT_REVIEW_OUTPUT="$(cd /path/to/review-dir && pwd -P)"
+cd /path/to/worktree
+exec claude --setting-sources user --add-dir "$GROKBOT_REVIEW_OUTPUT" \
+  --allowedTools "Edit(/$GROKBOT_REVIEW_OUTPUT/**)" \
+  --disallowedTools Edit NotebookEdit -- "Read and carry out the brief at <path>."
+```
+
+The directory must be outside the worktree and guard state.
+
+### What review mode does not restrict
 
 This does **not** make a review read-only:
 
-- **Settings allow rules still apply** (user, project and local), including a
-  `.claude/settings.json` inside the reviewed worktree. The hook's deny wins over
-  them for the four file tools; they still pre-approve other tools.
+- **User and managed settings allow rules still apply.** The hook's deny wins
+  over them for the four file tools; they still pre-approve other tools.
 - **Bash is not restricted**, and neither are MCP tools that write files.
-- Hooks are themselves settings, so settings that disable hooks disable this guard.
+- Hooks are themselves settings, so user or managed settings that disable hooks
+  disable this guard.
 
 For a stronger guard, optionally enable Claude Code's Bash sandbox through
 `--settings`. `rex-run` does not do this.

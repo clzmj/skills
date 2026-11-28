@@ -36,6 +36,14 @@ ENFORCING_ENV = ("GROKBOT_CALLBACK", "GROKBOT_TASK_ID", "REX_BLOCK")
 MAX_AGE_ENV = "GROKBOT_TICKET_MAX_AGE_HOURS"
 REVIEW_ENV = "GROKBOT_REVIEW"
 REVIEW_OUTPUT_ENV = "GROKBOT_REVIEW_OUTPUT"
+# Under $HOME: hooks, settings, the installed runtime and launcher, and ticket records.
+GUARD_STATE_DIRS = (
+    ".claude",
+    ".agents",
+    ".local/bin",
+    ".local/share/agent-tooling",
+    ".local/state/agent-tickets",
+)
 DEFAULT_MAX_AGE_HOURS = 24.0
 CLOCK_SKEW = timedelta(minutes=5)
 VERIFIER = "dinesh"
@@ -256,6 +264,19 @@ def hook(event: object, environment: Mapping[str, str] = os.environ) -> dict | N
     return None
 
 
+def unsafe_review_output(directory: Path) -> bool:
+    """$HOME, / or any parent of them, or anything overlapping guard state."""
+    home = Path.home().resolve()
+    if home.is_relative_to(directory):
+        return True
+    # A guard directory may itself be a symlink (dotfile managers): check both ends.
+    return any(
+        directory.is_relative_to(path) or path.is_relative_to(directory)
+        for name in GUARD_STATE_DIRS
+        for path in (home / name, (home / name).resolve())
+    )
+
+
 def review_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
     """Why a review run may not make this tool call, or None. Raises on malformed input."""
     output = environment.get(REVIEW_OUTPUT_ENV, "")
@@ -270,6 +291,8 @@ def review_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
     target = data["tool_input"][key]
     # DIR is not resolved: rex-run exports it resolved, so swapping it for a symlink gains nothing.
     allowed = Path(os.path.normpath(output))
+    if unsafe_review_output(allowed):
+        return f"Blocked: {REVIEW_OUTPUT_ENV} may not be $HOME, / or hold guard state."
     # ".." can be applied before or after following a symlink; both results must be inside.
     if os.path.isabs(target) and all(
         Path(os.path.realpath(path)).is_relative_to(allowed)
