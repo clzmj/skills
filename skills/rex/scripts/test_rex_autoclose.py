@@ -73,12 +73,18 @@ def row(kind, offset=60.0, **fields):
     return {"type": kind, "timestamp": stamp.isoformat(), **fields}
 
 
+def summary(offset=60.0, **fields):
+    """Written once every Stop hook has finished."""
+    return row("system", offset, subtype="stop_hook_summary", **fields)
+
+
 def bookkeeping():
     """What Claude Code appends after every Stop, plus a final reply flushed late."""
     return [
         row("assistant", offset=-60),
         row("attachment", attachment={"type": "hook_success", "hookEvent": "Stop"}),
-        row("system", subtype="stop_hook_summary", preventedContinuation=False),
+        row("attachment", attachment={"type": "hook_non_blocking_error"}),
+        summary(),
         row("system", subtype="turn_duration"),
         {"type": "last-prompt"},
     ]
@@ -217,18 +223,24 @@ class FlowTests(unittest.TestCase):
         os.utime(self.run_dir / name, (mtime, mtime))
 
     def hook(self, name="Stop", **fields):
-        """Run one hook and return the argv of each closer it started."""
+        """Run one hook and return (argv, environment) of each closer it started."""
         with patch.object(callback.subprocess, "Popen") as launch:
             callback.notify("claude", self.data(name, **fields))
         return [
-            call.args[0][2:]
+            (call.args[0][2:], call.kwargs["env"])
             for call in launch.call_args_list
             if Path(call.args[0][1]).name == "rex_autoclose.py"
         ]
 
-    def finish(self, argv):
+    def finish(self, closer, summarized=True):
         """The detached closer, in process; `subprocess.run` is only the close here."""
-        with patch.object(rex_autoclose.subprocess, "run", self.fake.run):
+        argv, environment = closer
+        if summarized and self.transcript.exists() and self.transcript.stat().st_size:
+            self.append(summary())
+        with (
+            patch.dict(os.environ, environment),
+            patch.object(rex_autoclose.subprocess, "run", self.fake.run),
+        ):
             rex_autoclose.main(argv)
 
     def receipts(self):
@@ -388,8 +400,8 @@ class FlowTests(unittest.TestCase):
         self.drain()
         return closer
 
-    def assert_kept(self, closer, reason="resumed"):
-        self.finish(closer)
+    def assert_kept(self, closer, reason="resumed", summarized=True):
+        self.finish(closer, summarized)
         self.assertEqual(self.receipts()[-1], ("autoclose_skipped", reason))
         self.assertEqual(self.fake.closed, [])
 
@@ -399,7 +411,6 @@ class FlowTests(unittest.TestCase):
             row("assistant"),
             row("user", isMeta=True, message=feedback),
             row("attachment", attachment={"type": "hook_blocking_error"}),
-            row("system", subtype="stop_hook_summary", preventedContinuation=True),
             {"type": "assistant"},  # No timestamp: assume it is new.
         ):
             with self.subTest(entry=entry):
@@ -407,11 +418,63 @@ class FlowTests(unittest.TestCase):
                 self.append(*bookkeeping(), entry)
                 self.assert_kept(closer)
 
+    def test_a_hook_that_stopped_claude_keeps_the_tab_and_says_so(self):
+        for entry in (
+            summary(preventedContinuation=True),
+            row("attachment", attachment={"type": "hook_stopped_continuation"}),
+        ):
+            with self.subTest(entry=entry):
+                closer = self.closer_after_clean_stop()
+                self.append(entry)
+                self.assert_kept(closer, "stopped_by_hook")
+
+    def slow_summary(self, after):
+        """A sleep that writes the summary on its `after`th call."""
+        calls = []
+
+        def sleep(_):
+            calls.append(1)
+            if len(calls) == after:
+                self.append(summary())
+
+        return calls, sleep
+
+    def test_closes_once_a_late_stop_summary_appears(self):
+        closer = self.closer_after_clean_stop()
+        calls, sleep = self.slow_summary(after=3)
+        with (
+            patch.object(rex_autoclose, "WAIT_SECONDS", 60),
+            patch.object(rex_autoclose.time, "sleep", sleep),
+        ):
+            self.finish(closer, summarized=False)
+        self.assertGreaterEqual(len(calls), 3)
+        self.assertEqual(self.fake.closed, [CLOSE_OWN])
+
+    def test_without_a_stop_summary_the_tab_is_kept(self):
+        closer = self.closer_after_clean_stop()
+        self.append(summary(offset=-60), row("system", subtype="turn_duration"))
+        self.assert_kept(closer, "no_stop_summary", summarized=False)
+
+    def test_closer_called_by_an_older_hook_keeps_the_tab(self):
+        argv, environment = self.closer_after_clean_stop()
+        self.append(summary())
+        older = {**environment, rex_autoclose.STOP_ENV: ""}
+        for fields in (argv, [*argv, str(self.transcript), "0", "0.0"]):
+            with self.subTest(count=len(fields)):
+                self.assert_kept((fields, older), "version_mismatch", summarized=False)
+
+    def test_an_older_closer_called_by_this_hook_neither_crashes_nor_closes(self):
+        # It unpacks five fields and closes only if the record has autoclose_turn.
+        argv, _ = self.closer_after_clean_stop()
+        self.assertEqual(len(argv), 5)
+        self.assertNotIn("autoclose_turn", callback.actor_state(argv[1]))
+
     def test_the_records_every_stop_appends_do_not_keep_the_tab(self):
         closer = self.closer_after_clean_stop()
         self.append(*bookkeeping())
-        self.finish(closer)
+        self.finish(closer, summarized=False)
         self.assertEqual(self.fake.closed, [CLOSE_OWN])
+        self.assertEqual(self.receipts()[-1], ("autoclose_closed", None))
 
     def test_a_reply_that_starts_during_the_settle_keeps_the_tab(self):
         closer = self.closer_after_clean_stop()
@@ -427,10 +490,10 @@ class FlowTests(unittest.TestCase):
     def test_unreadable_or_truncated_transcript_keeps_the_tab(self):
         closer = self.closer_after_clean_stop()
         self.transcript.write_text("")
-        self.assert_kept(closer)
+        self.assert_kept(closer, "no_stop_summary")
         closer = self.closer_after_clean_stop()
         self.transcript.unlink()
-        self.assert_kept(closer)
+        self.assert_kept(closer, "no_stop_summary")
 
     def test_a_stop_hook_continuation_disarms_the_waiting_closer(self):
         closer = self.closer_after_clean_stop()
@@ -467,15 +530,22 @@ class FlowTests(unittest.TestCase):
 
     def test_closer_that_cannot_start_leaves_a_receipt_and_assumptions(self):
         self.done()
-        self.hook("UserPromptSubmit")
-        with (
-            patch.dict(os.environ, {callback.FLAG_ENV: "1"}),
-            patch.object(callback.rex_autoclose, "start", side_effect=OSError),
-            patch.object(callback, "record_assumptions") as record,
-        ):
-            self.hook()
-        record.assert_called_once()
-        self.assertEqual(self.receipts()[-1], ("autoclose_skipped", "start_failed"))
+        for error in (OSError, ValueError):
+            with self.subTest(error=error):
+                self.hook("UserPromptSubmit")
+                with (
+                    patch.dict(os.environ, {callback.FLAG_ENV: "1"}),
+                    patch.object(callback.rex_autoclose, "start", side_effect=error),
+                    patch.object(callback, "record_assumptions") as record,
+                ):
+                    self.hook()
+                record.assert_called_once()
+                self.assertEqual(
+                    self.receipts()[-1], ("autoclose_skipped", "start_failed")
+                )
+                log = self.root / "state/grokbot-callback-receipts.jsonl"
+                last = json.loads(log.read_text().splitlines()[-1])
+                self.assertEqual(last["agent_session_id"], self.data()["session_id"])
 
 
 if __name__ == "__main__":

@@ -250,7 +250,7 @@ class SessionState(TypedDict):
     rejected: NotRequired[
         bool
     ]  # run_rejected_no_ticket sent; blocked retries stay quiet until a prompt passes.
-    autoclose_turn: NotRequired[str]  # Turn that already started a tab closer.
+    closer_turn: NotRequired[str]  # Turn that already started a tab closer.
     resumed_turn: NotRequired[str]  # That turn went on working: do not close.
     turn_started_at: NotRequired[float]  # An older DONE.md is not this turn's.
 
@@ -314,7 +314,7 @@ ROOT_ONLY_FIELDS = (
     "held",
     "released",
     "rejected",
-    "autoclose_turn",
+    "closer_turn",
     "resumed_turn",
     "turn_started_at",
 )
@@ -1115,7 +1115,7 @@ def _notify(agent, data, members):
             item["turn"] = uuid.uuid4().hex
             item.pop("finished_turn", None)
             item.pop("released", None)
-            item.pop("autoclose_turn", None)
+            item.pop("closer_turn", None)
             item["turn_started_at"] = time.time()
         native_turn = data.get("turn_id") or data.get("turn-id")
         retired_turns = item.get("retired_turns")
@@ -1252,7 +1252,7 @@ def _notify(agent, data, members):
             and not blockers(data)
             and not data.get("stop_hook_active")
         )
-        if item.get("autoclose_turn") == item["turn"]:
+        if item.get("closer_turn") == item["turn"]:
             if (request or name in HELD_RESET_EVENTS) and not clean:
                 item["resumed_turn"] = item["turn"]  # A waiting closer must give up.
         if stopped or idle:
@@ -1273,7 +1273,7 @@ def _notify(agent, data, members):
                     and event == Event.RUN_FINISHED
                     and item["status"] == Status.COMPLETED,
                     background=bool(blockers(data)),
-                    attempted=item.get("autoclose_turn") == item["turn"],
+                    attempted=item.get("closer_turn") == item["turn"],
                     turn_started_at=item.get("turn_started_at"),
                 ),
                 os.environ,
@@ -1281,7 +1281,7 @@ def _notify(agent, data, members):
             )
             closing = decision.close
             if closing:
-                item["autoclose_turn"] = item["turn"]
+                item["closer_turn"] = item["turn"]
                 item.pop("resumed_turn", None)
             elif own_root and os.environ.get(rex_autoclose.OPT_IN_ENV) == "1":
                 autoclose_receipt(
@@ -1362,11 +1362,12 @@ def _notify(agent, data, members):
                 envelope["turn"],
                 str(data.get("transcript_path") or ""),
             )
-        except OSError:
+        except (OSError, ValueError):
             autoclose_receipt(
                 rex_autoclose.AutocloseOutcome.SKIPPED,
                 rex_autoclose.AutocloseReason.START_FAILED,
                 task_id=envelope["task_id"],
+                agent_session_id=envelope["lineage"]["agent_session_id"],
                 turn_id=envelope["turn"],
                 rex_session=envelope["rex_session"],
                 rex_block=envelope["rex_block"],

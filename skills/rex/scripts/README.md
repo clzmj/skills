@@ -275,20 +275,22 @@ it; a tab is never closed on a plain Stop. All of these must hold:
   turn's prompt, and no `QUESTION.md` is next to it. A background task that wakes
   Claude counts as a new prompt, so write `DONE.md` after the work has finished.
 
-A detached closer then waits for the `run_finished` delivery and 8 more seconds
-(60 seconds in all) and gives up if the session went on: a new prompt, tool use,
-input request or held Stop, or a newer conversation record in the transcript (a
-reply after another Stop hook blocked). A Stop hook that takes longer than the
-8 seconds to block is not seen. It then closes the window holding `REX_BLOCK`
-only if that block is alone in it and the window is neither `home` nor the
-session's last, checking the session and files once more right before. A turn
-starts at most one closer.
+A detached closer then waits, within 60 seconds in all, for the `run_finished`
+delivery and for the transcript's `stop_hook_summary`, which Claude Code writes
+once every Stop hook has finished. After 2 more seconds it gives up if the session
+went on (a new prompt, tool use, input request or held Stop, or a newer
+conversation record or `hook_blocking_error`) or if a Stop hook stopped Claude
+with `continue: false`. It then closes the window holding `REX_BLOCK` only if that
+block is alone in it and the window is neither `home` nor the session's last,
+checking the session and files once more right before. A turn starts at most one
+closer.
 
 Each decision for an opted-in root's Stop or `idle_prompt` release is a receipt,
 `autoclose_closed` or `autoclose_skipped` with a `reason`: `not_root` (shared
 block), `background`, `not_clean_stop`, `already_attempted`, `no_done`,
-`stale_done`, `question`, `own_tab_unverified`, `delivery_failed`, `resumed`,
-`start_failed`, `rex_unavailable`, `close_failed`, or `already_gone` (closed: no
+`stale_done`, `question`, `own_tab_unverified`, `delivery_failed`,
+`no_stop_summary`, `resumed`, `stopped_by_hook`, `version_mismatch` (hook and
+closer from different installs), `start_failed`, `rex_unavailable`, `close_failed`, or `already_gone` (closed: no
 session holds the block). Runs without the opt-in and child Stops write none.
 A kept tab is not retried by `retry`; close it by hand.
 
