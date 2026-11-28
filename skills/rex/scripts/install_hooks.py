@@ -93,14 +93,18 @@ def with_block(before, name, text):
 
 
 def without_block(before, name):
-    """Drop a marked block and the blank lines it left; other text is untouched."""
+    """Drop a marked block and the blank lines it left.
+
+    Without a start marker followed by an end marker, the text is returned unchanged.
+    """
     begin, end = f"<!-- {name}:start -->", f"<!-- {name}:end -->"
-    return re.sub(
+    after, found_blocks = re.subn(
         r"\n*" + re.escape(begin) + r".*?" + re.escape(end) + r"\n*",
         lambda found: "\n\n" if found.start() and found.end() < len(before) else "\n",
         before,
         flags=re.DOTALL,
-    ).lstrip("\n")
+    )
+    return after.lstrip("\n") if found_blocks else before
 
 
 def remove_hooks(data, scripts, home, root):
@@ -519,11 +523,7 @@ def install(
             changed.append(str(path))
         instructions = home / (".codex/AGENTS.md" if codex else ".claude/CLAUDE.md")
         text = instructions.read_text() if instructions.exists() else ""
-        text = (
-            without_block(text, RETIRED_BLOCK)
-            if f"<!-- {RETIRED_BLOCK}:start -->" in text
-            else text
-        )
+        text = without_block(text, RETIRED_BLOCK)
         if codex:
             text = with_block(
                 text,

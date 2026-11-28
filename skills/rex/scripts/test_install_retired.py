@@ -173,6 +173,17 @@ class RetiredHookTests(unittest.TestCase):
                 text = instructions.read_text()
                 self.assertTrue(text.startswith(original), repr(text[:80]))
 
+    def test_a_start_marker_without_an_end_marker_is_left_alone(self) -> None:
+        original = "\n\n<!-- rex-visible:start -->\nHalf a block.\n"
+        for agent, (_, instructions_name) in HOSTS.items():
+            with self.subTest(agent=agent):
+                instructions = self.home / instructions_name
+                instructions.parent.mkdir(exist_ok=True)
+                instructions.write_text(original)
+                installer.install(self.home, [agent])
+                text = instructions.read_text()
+                self.assertTrue(text.startswith(original), repr(text[:80]))
+
 
 class InstalledHookTests(unittest.TestCase):
     def test_no_installed_hook_opens_a_rex_tab_or_denies_bash(self) -> None:
