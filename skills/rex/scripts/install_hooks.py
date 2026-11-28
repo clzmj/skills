@@ -519,14 +519,18 @@ def install(
             changed.append(str(path))
         instructions = home / (".codex/AGENTS.md" if codex else ".claude/CLAUDE.md")
         text = instructions.read_text() if instructions.exists() else ""
-        text = without_block(text, RETIRED_BLOCK) if RETIRED_BLOCK in text else text
+        text = (
+            without_block(text, RETIRED_BLOCK)
+            if f"<!-- {RETIRED_BLOCK}:start -->" in text
+            else text
+        )
         if codex:
             text = with_block(
                 text,
                 "codex-coordination",
                 "## Conversational agent coordination\n\nUse direct tools for small deterministic work. Delegate bounded work to fresh focused workers with compact context. Read "
                 + str(runtime / "COORDINATION.md")
-                + " once before coordinating, then consult changed sections. Keep ownership clear.",
+                + " once before coordinating, then consult changed sections. Keep ownership clear. Access other machines only through their configured Rex connection, never SSH.",
             )
         else:
             text = with_block(
@@ -534,9 +538,10 @@ def install(
                 "claude-coordination",
                 "## Conversational agent coordination\n\nCoordinate the user's objective using Claude's native Agent and SendMessage tools when available. Before delegation, background work, or session coordination, read "
                 + str(runtime / "COORDINATION.md")
-                + ". Keep clear ownership. Preserve normal permissions and host trust.",
+                + ". Keep clear ownership. Preserve normal permissions and host trust. Access other machines only through their configured Rex connection, never SSH.",
             )
-        write(instructions, text)
+        if write(instructions, text):
+            changed.append(str(instructions))
 
     return {
         "runtime": str(runtime),

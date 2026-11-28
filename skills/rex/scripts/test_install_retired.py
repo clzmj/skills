@@ -148,6 +148,31 @@ class RetiredHookTests(unittest.TestCase):
                     )
                     self.assertEqual(installer.install(home, [agent])["changed"], [])
 
+    def test_coordination_block_forbids_ssh_and_its_edit_is_reported(self) -> None:
+        for agent, (_, instructions_name) in HOSTS.items():
+            with self.subTest(agent=agent):
+                instructions = self.home / instructions_name
+                changed = installer.install(self.home, [agent])["changed"]
+                self.assertIn(str(instructions), changed)
+                block = instructions.read_text().split("-coordination:start -->")[1]
+                self.assertIn(
+                    "Access other machines only through their configured Rex "
+                    "connection, never SSH.",
+                    block.split("-coordination:end -->")[0],
+                )
+                self.assertEqual(installer.install(self.home, [agent])["changed"], [])
+
+    def test_a_mere_mention_of_the_old_block_name_is_left_alone(self) -> None:
+        original = "\n\nState lives in ~/.local/state/rex-visible.\n"
+        for agent, (_, instructions_name) in HOSTS.items():
+            with self.subTest(agent=agent):
+                instructions = self.home / instructions_name
+                instructions.parent.mkdir(exist_ok=True)
+                instructions.write_text(original)
+                installer.install(self.home, [agent])
+                text = instructions.read_text()
+                self.assertTrue(text.startswith(original), repr(text[:80]))
+
 
 class InstalledHookTests(unittest.TestCase):
     def test_no_installed_hook_opens_a_rex_tab_or_denies_bash(self) -> None:
