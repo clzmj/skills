@@ -62,6 +62,14 @@ class RoutingTests(unittest.TestCase):
             self.assertEqual(rv.classify("uv run --script ~/other/rex_visible.py" + run), "test")
             self.assertEqual(rv.classify(f"uv run --script {runner}{run}; terraform apply"), "infra")
 
+    def test_only_a_runner_invocation_is_skipped(self):
+        runner = str(rv.ROOT / "rex_visible.py")
+        for command in (f"uv run --script {runner} run", f"python3 {runner} run --kind test", f"{runner} run --kind test"):
+            self.assertIsNone(rv.classify(command), command)
+        with patch.dict(rv.os.environ, {"HOME": str(rv.ROOT.parent)}):
+            for path in (runner, f"~/{rv.ROOT.name}/rex_visible.py"):
+                self.assertEqual(rv.classify(f"terraform apply {path} run"), "infra", path)
+
     def test_quick_reads_and_quoted_text_are_ignored(self):
         for command in ["rg terraform .", "git status -sb", "cat package.json", "printf '%s' 'terraform apply'", "rex run -- terraform apply"]:
             self.assertIsNone(rv.classify(command), command)

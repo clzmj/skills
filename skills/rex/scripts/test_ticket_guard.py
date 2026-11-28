@@ -201,7 +201,9 @@ class LauncherTests(Sandbox):
         arguments = (self.home / "claude.args").read_text().splitlines()
         self.assertEqual(arguments[:4], ["--model", "sonnet", "--effort", "medium"])
         self.assertIn(str(self.brief.parent), arguments)
-        self.assertNotIn("--disallowedTools", arguments)
+        for flag in ("--disallowedTools", "--permission-mode", "--allowedTools"):
+            self.assertNotIn(flag, arguments)
+        self.assertNotIn("GROKBOT_REVIEW_OUTPUT", environment)
 
     def test_review_and_no_pr_and_model_override(self):
         write_record(self.home)
@@ -216,6 +218,8 @@ class LauncherTests(Sandbox):
             "GROKBOT_NO_PR=1",
         ):
             self.assertIn(expected, script)
+        for absent in ("--permission-mode", "--allowedTools", "export GROKBOT_REVIEW_OUTPUT"):
+            self.assertNotIn(absent, script)
 
     def test_review_output_allows_write_only_under_the_directory(self):
         write_record(self.home)
@@ -228,10 +232,8 @@ class LauncherTests(Sandbox):
         arguments = (self.home / "claude.args").read_text().splitlines()
         resolved = output.resolve()
         self.assertEqual(
-            arguments[arguments.index("--permission-mode") : -2],
+            arguments[arguments.index("--allowedTools") : -2],
             [
-                "--permission-mode",
-                "default",
                 "--allowedTools",
                 f"Edit(/{resolved}/**)",
                 "--disallowedTools",
@@ -240,6 +242,9 @@ class LauncherTests(Sandbox):
             ],
         )
         self.assertIn(str(resolved), arguments)
+        self.assertNotIn("--permission-mode", arguments)
+        environment = (self.home / "claude.env").read_text().splitlines()
+        self.assertIn(f"GROKBOT_REVIEW_OUTPUT={resolved}", environment)
 
     def test_review_output_refusals(self):
         write_record(self.home)
@@ -254,6 +259,19 @@ class LauncherTests(Sandbox):
         ):
             self.assert_refused(
                 self.launch("--review", "--review-output", value), 13, text
+            )
+
+    def test_review_output_must_be_apart_from_worktree_home_and_root(self):
+        write_record(self.home)
+        inside = self.worktree / "out"
+        inside.mkdir()
+        link = self.home / "link"
+        link.symlink_to(inside)
+        for value in (self.worktree, inside, link, self.home, self.home.parent, "/"):
+            self.assert_refused(
+                self.launch("--review", "--review-output", str(value)),
+                13,
+                "must be apart",
             )
 
     def test_rex_failure_is_reported(self):
@@ -368,6 +386,113 @@ class HookTests(Sandbox):
     def test_guard_crash_fails_closed_when_enforced(self):
         for raw in ("not json", "[]"):
             self.assertEqual(self.hook("", raw=raw, REX_BLOCK="block:1").returncode, 2)
+
+
+class ReviewWriteTests(Sandbox):
+    def setUp(self):
+        super().setUp()
+        write_record(self.home)
+        self.output = self.home / "review out"
+        self.outside = self.home / "outside"
+        (self.output / "sub").mkdir(parents=True)
+        (self.outside / "deep").mkdir(parents=True)
+        (self.output / "escape").symlink_to(self.outside)
+        (self.output / "dangling").symlink_to(self.outside / "new.md")
+        (self.outside / "back").symlink_to(self.output / "sub")
+        self.session = {
+            "GROKBOT_TASK_ID": TASK,
+            "GROKBOT_TICKET": TICKET_ID,
+            "GROKBOT_REVIEW": "1",
+            "GROKBOT_REVIEW_OUTPUT": str(self.output),
+        }
+
+    def call(self, tool, target, raw=None, **environment):
+        key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+        data = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": tool,
+            "tool_input": {key: str(target)},
+        }
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS / "ticket_guard.py")],
+            input=raw or json.dumps(data),
+            env={"HOME": str(self.home), "PATH": "/usr/bin:/bin", **environment},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def denied(self, tool, target, **environment):
+        result = self.call(tool, target, **environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        if not result.stdout:
+            return False
+        decision = json.loads(result.stdout)["hookSpecificOutput"]
+        self.assertEqual(decision["permissionDecision"], "deny")
+        return True
+
+    TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+
+    def test_writes_inside_the_directory_are_allowed(self):
+        for tool in self.TOOLS:
+            for target in (
+                self.output / "a.md",
+                self.output / "new" / "a.md",
+                self.output / "sub" / ".." / "a.md",
+            ):
+                with self.subTest(tool=tool, target=target):
+                    self.assertFalse(self.denied(tool, target, **self.session))
+
+    def test_writes_outside_the_directory_are_denied(self):
+        for tool in self.TOOLS:
+            for target in (
+                self.outside / "a.md",
+                f"{self.output}/../outside/a.md",
+                f"{self.output}-sibling/a.md",
+                self.output / "escape" / "a.md",
+                self.output / "dangling",
+                f"{self.output}/escape/deep/../../a.md",
+                f"{self.outside}/back/../a.md",  # lexically outside, physically inside
+                "relative.md",
+            ):
+                with self.subTest(tool=tool, target=target):
+                    self.assertTrue(self.denied(tool, target, **self.session))
+
+    def test_directory_swapped_for_a_symlink_is_denied(self):
+        moved = self.home / "moved"
+        self.output.rename(moved)
+        self.output.symlink_to(self.outside)
+        self.assertTrue(self.denied("Write", self.output / "a.md", **self.session))
+
+    def test_output_directory_alone_is_enough_to_guard(self):
+        del self.session["GROKBOT_REVIEW"]
+        self.assertTrue(self.denied("Write", self.outside / "a.md", **self.session))
+
+    def test_review_without_an_output_directory_denies_every_write(self):
+        del self.session["GROKBOT_REVIEW_OUTPUT"]
+        for tool in self.TOOLS:
+            self.assertTrue(
+                self.denied(tool, self.output / "a.md", **self.session), tool
+            )
+        self.assertFalse(self.denied("Bash", "x", **self.session))
+
+    def test_other_sessions_and_tools_are_untouched(self):
+        plain = {"GROKBOT_TASK_ID": TASK, "GROKBOT_TICKET": TICKET_ID}
+        self.assertFalse(self.denied("Write", self.outside / "a.md", **plain))
+        self.assertFalse(self.denied("Read", self.outside / "a.md", **self.session))
+
+    def test_malformed_input_fails_closed(self):
+        event = '"hook_event_name": "PreToolUse"'
+        for raw in (
+            "not json",
+            f"{{{event}}}",
+            f'{{{event}, "tool_name": "Write"}}',
+            f'{{{event}, "tool_name": "Write", "tool_input": {{"file_path": 1}}}}',
+            f'{{{event}, "tool_name": "Write", "tool_input": {{"file_path": "/a\\u0000"}}}}',
+        ):
+            with self.subTest(raw=raw):
+                result = self.call("Write", "", raw=raw, **self.session)
+                self.assertEqual(result.returncode, 2, result.stdout)
 
 
 class CallbackTicketTests(Sandbox):
@@ -651,6 +776,17 @@ class CallbackTicketTests(Sandbox):
         self.assert_suggested(stale, "In review", reason=True)
         self.assert_suggested(current, "Blocked", reason=True)
 
+    def test_unusable_launch_time_falls_back_to_the_brief(self):
+        question = self.brief.parent / "QUESTION.md"
+        question.write_text("?")
+        os.utime(self.brief, (1_000_000_000, 1_000_000_000))
+        os.utime(question, (1_500_000_000, 1_500_000_000))
+        for number, value in enumerate(("soon", "nan", "inf", "-inf")):
+            launched = {"GROKBOT_TICKET_URL": URL, "GROKBOT_LAUNCHED_AT": value}
+            with self.subTest(value=value), patch.dict(os.environ, launched):
+                body = self.finish_after_record_deleted(f"s{number}")
+                self.assert_suggested(body, "Blocked", reason=True)
+
     def test_launch_ticket_fallback_needs_a_matching_id_and_url(self):
         other = "https://app.notion.com/p/" + "0" * 32
         with patch.dict(os.environ, {"GROKBOT_TICKET_URL": other}):
@@ -671,11 +807,11 @@ def without_claude(test):
 
 
 class InstalledCommandTests(Sandbox):
+    """Runs the exact command strings written to settings.json, as the host shell would."""
+
     def setUp(self):
         super().setUp()
         without_claude(self)
-
-    """Runs the exact command strings written to settings.json, as the host shell would."""
 
     def commands(self, uv):
         with patch.object(installer.shutil, "which", return_value=str(uv)):

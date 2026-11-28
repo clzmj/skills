@@ -685,9 +685,14 @@ def ticket_report(agent: AgentKind, *, at_prompt: bool) -> tuple[TicketInfo | No
         # A QUESTION.md older than this launch was left by an earlier run. Without rex-run's
         # timestamp the brief mtime stands in: only a guess, as the caller may reuse or edit it.
         try:
-            since = float(os.environ.get("GROKBOT_LAUNCHED_AT") or Path(brief).stat().st_mtime)
-        except (OSError, ValueError):
-            since = math.inf
+            since = float(os.environ.get("GROKBOT_LAUNCHED_AT", ""))
+        except ValueError:
+            since = math.nan
+        if not math.isfinite(since):
+            try:
+                since = Path(brief).stat().st_mtime
+            except OSError:
+                since = math.inf
         unverified = f"refusal {error.refusal.name}; ticket taken from the launch environment"
     try:
         blocked = bool(brief) and (Path(brief).parent / "QUESTION.md").stat().st_mtime >= since

@@ -45,13 +45,8 @@ rex-run --ticket https://app.notion.com/p/<id> --label <task id> --role normal \
 ```
 
 Optional: `--model` (must be in `claude_models.toml`), `--add-dir`, `--session`,
-`--review` (same label and ticket; disables the edit tools but does **not** block
-writes made through Bash),
-`--review-output DIR` (with `--review`; an existing directory. `Edit` and
-`NotebookEdit` stay disabled, `Write` is enabled and pre-approved only under DIR,
-and the run uses `--permission-mode default`, so a write elsewhere asks first.
-The rule is spelled `Edit(//DIR/**)` because Claude Code ignores `Write(path)`
-rules),
+`--review` (same label and ticket; disables the edit tools),
+`--review-output DIR` (with `--review`; see below),
 `--no-pr` (the brief needs no PR). It prints `{window_id, block_id, ticket}`.
 Refusal exit codes: 3 task id, 4 no record, 5 invalid record, 6 other task,
 7 closed status, 8 stale, 10 ticket mismatch, 11 bad `--ticket`, 12 model,
@@ -70,12 +65,37 @@ is rechecked on every tool call, so a run stops when it expires until Dinesh
 verifies again. This is a guardrail, not a sandbox: a process running as the same
 user can write records. Codex is not guarded.
 
-To remove the guard hooks and the `rex-run` shim (other hooks stay, a `rex-run`
+To remove the guard hooks (including the review write limit) and the `rex-run` shim (other hooks stay, a `rex-run`
 that the install replaced is restored, and reinstalling adds the guard back):
 
 ```sh
 uv run --script ~/.local/share/agent-tooling/rex/install_hooks.py --uninstall-ticket-guard
 ```
+
+### Review runs
+
+`--review` disables `Edit`, `Write` and `NotebookEdit`. `--review-output DIR`
+re-enables `Write` for an existing DIR, pre-approved with `Edit(//DIR/**)`
+(Claude Code ignores `Write(path)` rules). DIR is refused if it equals, contains
+or sits inside the worktree, or is `$HOME`, `/` or another parent of `$HOME`.
+The run keeps your own permission mode.
+
+The `ticket_guard.py` PreToolUse hook enforces the limit: with
+`GROKBOT_REVIEW_OUTPUT` set it denies `Write`, `Edit`, `MultiEdit` and
+`NotebookEdit` outside DIR (symlinks and `..` resolved), and with only
+`GROKBOT_REVIEW=1` it denies them all. It fails closed, and like the ticket
+check runs only in enforced sessions, which every `rex-run` session is.
+
+This does **not** make a review read-only:
+
+- **Settings allow rules still apply** (user, project and local), including a
+  `.claude/settings.json` inside the reviewed worktree. The hook's deny wins over
+  them for the four file tools; they still pre-approve other tools.
+- **Bash is not restricted**, and neither are MCP tools that write files.
+- Hooks are themselves settings, so settings that disable hooks disable this guard.
+
+For a stronger guard, optionally enable Claude Code's Bash sandbox through
+`--settings`. `rex-run` does not do this.
 
 ## Grok Bot callbacks
 

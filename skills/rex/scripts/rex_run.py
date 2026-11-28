@@ -59,6 +59,16 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket) -> str:
                 Refusal.BAD_PATH,
                 f"review-output has permission-rule characters: {output}",
             )
+        home = Path.home().resolve()
+        if (
+            output.is_relative_to(worktree)
+            or worktree.is_relative_to(output)
+            or home.is_relative_to(output)  # $HOME, / and anything else above it
+        ):
+            raise TicketError(
+                Refusal.BAD_PATH,
+                f"review-output must be apart from the worktree, $HOME and /: {output}",
+            )
         add_dirs.append(output)
     claude = shutil.which("claude")
     if not claude:
@@ -75,7 +85,9 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket) -> str:
     if parent := os.environ.get("GROKBOT_PARENT_SESSION"):
         environment["GROKBOT_PARENT_SESSION"] = parent
     if args.review:
-        environment["GROKBOT_REVIEW"] = "1"
+        environment[ticket_guard.REVIEW_ENV] = "1"
+    if output:
+        environment[ticket_guard.REVIEW_OUTPUT_ENV] = str(output)
     if args.no_pr:
         environment["GROKBOT_NO_PR"] = "1"
     command = [
@@ -91,10 +103,8 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket) -> str:
         # ponytail: removes the edit tools only; Bash still asks the host for permission. Sandbox if that is not enough.
         denied = WRITE_TOOLS
         if output:
-            # Claude Code matches file writes against Edit(path) rules only; Write(path)
-            # never matches. "//" is an absolute path. The mode is pinned so a user
-            # default of auto or acceptEdits cannot approve writes elsewhere.
-            command += ["--permission-mode", "default"]
+            # So writes in DIR do not prompt; ticket_guard denies the rest. Claude Code
+            # matches file writes against Edit(path) rules only, and "//" is absolute.
             command += ["--allowedTools", f"Edit(/{output}/**)"]
             denied = tuple(tool for tool in WRITE_TOOLS if tool != "Write")
         command += ["--disallowedTools", *denied]
@@ -102,7 +112,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket) -> str:
     return "\n".join(
         [
             "#!/bin/sh",
-            "unset GROKBOT_REVIEW GROKBOT_NO_PR GROKBOT_PARENT_SESSION",
+            "unset GROKBOT_REVIEW GROKBOT_REVIEW_OUTPUT GROKBOT_NO_PR GROKBOT_PARENT_SESSION",
             *(
                 f"export {key}={shlex.quote(value)}"
                 for key, value in environment.items()
@@ -186,7 +196,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--review-output",
         metavar="DIR",
-        help="with --review: let Write create files under DIR",
+        help="with --review: let Write create files under DIR only. Settings allow rules "
+        "(user, project, local, including the reviewed worktree's .claude/settings.json) "
+        "still apply, and Bash is not restricted",
     )
     args = parser.parse_args(argv)
     if args.review_output is not None and not args.review:

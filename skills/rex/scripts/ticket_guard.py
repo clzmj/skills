@@ -10,6 +10,9 @@ Dinesh verifies the ticket in Notion and writes
 no network and no token. It is a guardrail, not a sandbox: a process running as
 the same user can write the record.
 
+In review runs (GROKBOT_REVIEW, GROKBOT_REVIEW_OUTPUT) PreToolUse also limits the
+file tools to the review output directory. Bash and MCP tools are not covered.
+
 The installed hook command runs this only for enforced sessions, after a shell
 pre-check on ENFORCING_ENV, so a broken runtime cannot block other sessions.
 """
@@ -31,6 +34,8 @@ from agent_types import HookEvent
 
 ENFORCING_ENV = ("GROKBOT_CALLBACK", "GROKBOT_TASK_ID", "REX_BLOCK")
 MAX_AGE_ENV = "GROKBOT_TICKET_MAX_AGE_HOURS"
+REVIEW_ENV = "GROKBOT_REVIEW"
+REVIEW_OUTPUT_ENV = "GROKBOT_REVIEW_OUTPUT"
 DEFAULT_MAX_AGE_HOURS = 24.0
 CLOCK_SKEW = timedelta(minutes=5)
 VERIFIER = "dinesh"
@@ -54,6 +59,15 @@ class TicketStatus(StrEnum):
 
 
 CLOSED = (TicketStatus.DONE, TicketStatus.WONT_DO)
+
+
+class FileTool(StrEnum):
+    """Claude Code tools that write files."""
+
+    WRITE = "Write"
+    EDIT = "Edit"
+    MULTI_EDIT = "MultiEdit"
+    NOTEBOOK_EDIT = "NotebookEdit"
 
 
 class Refusal(IntEnum):
@@ -242,11 +256,43 @@ def hook(event: object, environment: Mapping[str, str] = os.environ) -> dict | N
     return None
 
 
+def review_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
+    """Why a review run may not make this tool call, or None. Raises on malformed input."""
+    output = environment.get(REVIEW_OUTPUT_ENV, "")
+    if not output and environment.get(REVIEW_ENV) != "1":
+        return None
+    tool = data["tool_name"]
+    if tool not in tuple(FileTool):
+        return None
+    if not output:
+        return "Blocked: this review run may not write files."
+    key = "notebook_path" if tool == FileTool.NOTEBOOK_EDIT else "file_path"
+    target = data["tool_input"][key]
+    # DIR is not resolved: rex-run exports it resolved, so swapping it for a symlink gains nothing.
+    allowed = Path(os.path.normpath(output))
+    # ".." can be applied before or after following a symlink; both results must be inside.
+    if os.path.isabs(target) and all(
+        Path(os.path.realpath(path)).is_relative_to(allowed)
+        for path in (target, os.path.normpath(target))
+    ):
+        return None
+    return f"Blocked: this review run may only write under {allowed}."
+
+
 def main() -> int:
     if not enforced():
         return 0
     try:
-        output = hook(json.load(sys.stdin).get("hook_event_name"))
+        data = json.load(sys.stdin)
+        event = data.get("hook_event_name")
+        output = hook(event)
+        if not output and event == HookEvent.PRE_TOOL_USE:
+            if reason := review_refusal(data, os.environ):
+                output = _specific(
+                    HookEvent.PRE_TOOL_USE,
+                    permissionDecision="deny",
+                    permissionDecisionReason=reason,
+                )
         if output:
             print(json.dumps(output))
         return 0

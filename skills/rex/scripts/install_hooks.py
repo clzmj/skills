@@ -269,11 +269,13 @@ def install_launcher(home, runtime, uv):
     shim.chmod(0o755)
     if changed:
         record = runtime / RESTORE_RECORD
-        if before is None:
-            record.unlink(missing_ok=True)  # Nothing was replaced, so uninstall has nothing to restore.
-        elif ours not in before:
+        if before is None or ours not in before:
             backups = shim.parent.glob(shim.name + ".agent-tooling-backup-*")
-            record.write_text(next(path.name for path in backups if path.read_bytes() == before))
+            replaced = next((path.name for path in backups if path.read_bytes() == before), None)
+            if replaced:
+                record.write_text(replaced)
+            else:
+                record.unlink(missing_ok=True)  # Nothing was replaced, so uninstall has nothing to restore.
         # A backup of our own earlier shim keeps the record of the foreign file it replaced.
     return changed
 

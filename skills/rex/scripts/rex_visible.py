@@ -58,7 +58,10 @@ def classify(command):
         exe, args = Path(words[0]).name, words[1:]
         # POLICY.md writes the runner as ~/...; expand only that prefix, for this comparison.
         paths = [os.path.expanduser(word) if word.startswith("~/") else word for word in words]
-        if exe in ("rex", "ssh", "mosh") or (str(ROOT / "rex_visible.py") in paths and "run" in words):
+        runner = str(ROOT / "rex_visible.py")
+        launches_runner = runner in paths and "run" in words and (
+            exe in ("uv", "python", "python3") or paths[0] == runner)
+        if exe in ("rex", "ssh", "mosh") or launches_runner:
             continue
         if exe in ("sh", "bash", "zsh") and any(x in ("-c", "-lc") for x in args):
             index = next(i for i, x in enumerate(args) if x in ("-c", "-lc"))
