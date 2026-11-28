@@ -24,7 +24,9 @@ from ticket_guard import ENFORCING_ENV
 
 GUARD_SCRIPT = "ticket_guard.py"
 # Runs in the host's shell before uv, so a broken runtime cannot block an unenforced session.
-GUARD_PRECHECK = f'[ -n "{"".join("$" + name for name in ENFORCING_ENV)}" ] || exit 0; exec '
+GUARD_PRECHECK = f'[ -n "{"".join("$" + name for name in ENFORCING_ENV)}" ] || exit 0; '
+# Any failure of an enforced guard (no uv, crash) must be exit 2: other codes do not block.
+GUARD_FALLBACK = " || exit 2"
 
 
 class QuestionEscalation(StrEnum):
@@ -75,7 +77,7 @@ def marked_block(path, name, text):
 
 def owned_handler(command, script, home, root):
     try:
-        words = shlex.split(command)
+        words = shlex.split(command.removesuffix(GUARD_FALLBACK))
     except ValueError:
         return False
     if script == GUARD_SCRIPT and words and Path(words[-1]).name == script:
@@ -136,7 +138,7 @@ def _command(spec, root, uv, agent, question_escalation: QuestionEscalation = Qu
     words = ["env", f"{FLAG_ENV}={question_escalation.environment_value}",
              uv, "run", "--script", str(root / spec.script)]
     if spec.script == GUARD_SCRIPT:
-        return GUARD_PRECHECK + shlex.join(words)
+        return GUARD_PRECHECK + shlex.join(words) + GUARD_FALLBACK
     words.append("hook")
     if spec.script == "question_hooks.py":
         words.extend(("--agent", agent))
@@ -243,7 +245,7 @@ def install_launcher(home, runtime, uv):
 
 
 def uninstall_ticket_guard(home):
-    """Remove the three guard hooks and our rex-run shim; every other hook stays. Returns changed paths."""
+    """Remove the three guard hooks and our rex-run shim, restoring a replaced rex-run. Returns changed paths."""
     runtime = home / ".local/share/agent-tooling/rex"
     changed = []
     path = home / ".claude/settings.json"
@@ -268,9 +270,14 @@ def uninstall_ticket_guard(home):
         if removed and write(path, json.dumps(data, indent=2) + "\n"):
             changed.append(str(path))
     shim = home / ".local/bin/rex-run"
-    if shim.is_file() and str(runtime / "rex_run.py") in shim.read_text():
+    ours = str(runtime / "rex_run.py").encode()
+    if shim.is_file() and ours in shim.read_bytes():
         shim.unlink()
         changed.append(str(shim))
+        # Newest first; backups of our own earlier shims are skipped.
+        backups = sorted(shim.parent.glob(shim.name + ".agent-tooling-backup-*"), reverse=True)
+        if foreign := next((path for path in backups if ours not in path.read_bytes()), None):
+            shutil.copy2(foreign, shim)
     return changed
 
 
@@ -321,7 +328,7 @@ if __name__ == "__main__":
                         choices=list(QuestionEscalation), default=QuestionEscalation.OFF,
                         help="Operator-controlled question escalation for installed hooks (default: off).")
     parser.add_argument("--uninstall-ticket-guard", action="store_true",
-                        help="Remove the Claude ticket guard hooks and the rex-run shim, then exit.")
+                        help="Remove the Claude ticket guard hooks and the rex-run shim (restoring a replaced one), then exit.")
     args = parser.parse_args()
     home = args.home.expanduser().resolve()
     if args.uninstall_ticket_guard:

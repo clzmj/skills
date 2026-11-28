@@ -121,14 +121,14 @@ def max_age(environment: Mapping[str, str]) -> timedelta:
 
 
 def read_private(path: Path) -> str:
-    """Text of a regular, non-symlink 0600 file owned by this user, else PermissionError."""
+    """Text of a regular, non-symlink, owner-only file of this user, else PermissionError."""
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor) as stream:
         info = os.fstat(descriptor)
         if (
             not stat.S_ISREG(info.st_mode)
             or info.st_uid != os.getuid()
-            or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_mode & 0o077
         ):
             raise PermissionError(path)
         return stream.read()
@@ -153,7 +153,7 @@ def load(
     except (OSError, ValueError, RecursionError):
         raise TicketError(
             Refusal.BAD_RECORD,
-            f"invalid ticket record {path}: must be your own 0600 file (no symlink) holding JSON",
+            f"invalid ticket record {path}: must be your own owner-only file such as 0600 (no symlink) holding JSON",
         ) from None
     try:
         if record["task_id"] != task_id:

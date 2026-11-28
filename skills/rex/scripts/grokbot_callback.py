@@ -139,6 +139,7 @@ class TicketInfo(TypedDict):
     review: bool
     no_pr: bool
     blocked: bool  # The run left a QUESTION.md next to its brief.
+    unverified: NotRequired[str]  # Why the ids come from the launch environment, not the record.
 
 
 class Payload(GitMetadata):
@@ -233,7 +234,7 @@ class SessionState(TypedDict):
     finished_turn: NotRequired[str]  # Turn that already emitted run_finished.
     held: NotRequired[HeldStop]  # Root Stop held only by background tasks; idle_prompt sends it.
     released: NotRequired[str]  # Turn whose run_finished came from idle_prompt; one later Stop may supersede it.
-    rejected: NotRequired[bool]  # run_rejected_no_ticket already sent; blocked retries stay quiet.
+    rejected: NotRequired[bool]  # run_rejected_no_ticket sent; blocked retries stay quiet until a prompt passes.
 
 
 class SessionView(TypedDict):
@@ -664,19 +665,33 @@ def ticket_report(agent: AgentKind, *, at_prompt: bool) -> tuple[TicketInfo | No
     """This run's ticket, or why a Claude prompt has to be reported as rejected.
 
     Only a prompt needs an open, fresh record: a run that already started keeps
-    its ticket when the record ages or closes underneath it.
+    its ticket when the record ages or closes underneath it. That is intended
+    for runs longer than 24h too: their finish is still reported. If the record
+    is gone or unreadable by then, the ids rex-run exported are reported.
     """
+    unverified = ""
     try:
         ticket = ticket_guard.session_ticket(current=at_prompt)
+        identifier, url, since = ticket.id, ticket.url, ticket.verified_at.timestamp()
     except ticket_guard.TicketError as error:
-        return None, str(error) if agent == AgentKind.CLAUDE else ""  # Only Claude runs require tickets.
+        if at_prompt:
+            return None, str(error) if agent == AgentKind.CLAUDE else ""  # Only Claude runs require tickets.
+        identifier, url = os.environ.get("GROKBOT_TICKET", ""), os.environ.get("GROKBOT_TICKET_URL", "")
+        page = ticket_guard.page_id(identifier)
+        if not page or ticket_guard.page_id(url) != page:
+            return None, ""
+        # Without verified_at an old QUESTION.md cannot be told apart, so any one counts.
+        since, unverified = 0.0, f"{error}; ticket taken from the launch environment"
     brief = os.environ.get("GROKBOT_BRIEF", "")
     try:
-        blocked = bool(brief) and (Path(brief).parent / "QUESTION.md").stat().st_mtime >= ticket.verified_at.timestamp()
+        blocked = bool(brief) and (Path(brief).parent / "QUESTION.md").stat().st_mtime >= since
     except OSError:
         blocked = False
-    return TicketInfo(ticket_id=ticket.id, ticket_url=ticket.url, review=os.environ.get("GROKBOT_REVIEW") == "1",
-                      no_pr=os.environ.get("GROKBOT_NO_PR") == "1", blocked=blocked), ""
+    info = TicketInfo(ticket_id=identifier, ticket_url=url, review=os.environ.get("GROKBOT_REVIEW") == "1",
+                      no_pr=os.environ.get("GROKBOT_NO_PR") == "1", blocked=blocked)
+    if unverified:
+        info["unverified"] = unverified
+    return info, ""
 
 
 def find_pr(cwd: str, branch: str, head_sha: str) -> PullRequest | None:
@@ -858,6 +873,8 @@ def _notify(agent, data, members):
                 event = None if item.get("rejected") else Event.RUN_REJECTED
                 item["rejected"], item["status"] = True, Status.FAILED
                 item["finished_turn"] = item["turn"]  # The rejection is this turn's only report.
+            elif at_prompt:
+                item.pop("rejected", None)  # A later expiry is news again.
         sessions[key] = item
         superseding = False
         if event == Event.RUN_FINISHED and not item["parent"]:
@@ -1054,6 +1071,8 @@ def payload(envelope) -> Payload:
             body["suggested_status"], reason = suggest_status(body["status"], ticket, pr, envelope.get("status_reason", ""))
             if reason:
                 body["status_reason"] = reason
+        if unverified := ticket.get("unverified"):
+            body["status_reason"] = "; ".join(filter(None, (body.get("status_reason"), unverified)))
     return body
 
 

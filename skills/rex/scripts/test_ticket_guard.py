@@ -295,7 +295,9 @@ class HookTests(Sandbox):
 
     def test_record_must_be_a_private_regular_file(self):
         path = write_record(self.home)
-        for mode in (0o644, 0o620, 0o400):
+        path.chmod(0o400)
+        self.assertEqual(self.hook("PreToolUse", **self.VALID).stdout, "")
+        for mode in (0o644, 0o640, 0o620, 0o604):
             path.chmod(mode)
             self.assert_blocked(**self.VALID)
         path.chmod(0o600)
@@ -548,6 +550,39 @@ class CallbackTicketTests(Sandbox):
             [item["event"] for item in self.spooled], ["run_rejected_no_ticket"]
         )
 
+    def test_a_second_expiry_after_a_passing_prompt_is_reported_again(self):
+        for age_hours in (25, 25, 0, 25, 25):
+            write_record(self.home, age_hours=age_hours)
+            self.notify("UserPromptSubmit")
+        self.assertEqual(
+            [item["event"] for item in self.spooled],
+            ["run_rejected_no_ticket"] * 2,
+        )
+
+    def test_record_deleted_mid_run_reports_the_launch_ticket_with_a_reason(self):
+        with patch.dict(os.environ, {"GROKBOT_TICKET_URL": URL}):
+            path = write_record(self.home)
+            self.notify("UserPromptSubmit")
+            self.spooled.clear()
+            path.unlink()
+            self.notify("PermissionRequest", tool_name="AskUserQuestion", tool_input={})
+            asked = self.body()
+            self.notify("Stop", last_assistant_message="ok")
+            finished = self.body(gh=(0, '[{"url": "u", "state": "OPEN"}]'))
+        self.assert_suggested(asked, "Blocked", reason=True)
+        self.assert_suggested(finished, "In review", reason=True)
+        for body in (asked, finished):
+            self.assertIn("no ticket record", body["status_reason"])
+
+    def test_launch_ticket_fallback_needs_a_matching_id_and_url(self):
+        other = "https://app.notion.com/p/" + "0" * 32
+        with patch.dict(os.environ, {"GROKBOT_TICKET_URL": other}):
+            path = write_record(self.home)
+            self.notify("UserPromptSubmit")
+            path.unlink()
+            self.notify("Stop", last_assistant_message="ok")
+        self.assertNotIn("ticket_id", self.body())
+
     def test_codex_runs_are_not_rejected(self):
         self.assertEqual(self.finish(agent="codex")["event"], "run_finished")
 
@@ -586,10 +621,21 @@ class InstalledCommandTests(Sandbox):
             )
         for name in ticket_guard.ENFORCING_ENV:
             for event in ("UserPromptSubmit", "PreToolUse"):
-                self.assertNotEqual(
-                    self.run_hook(handlers[event], event, **{name: "x"}).returncode, 0
+                # Exit 2 blocks on its own, without the host honouring onFailure.
+                self.assertEqual(
+                    self.run_hook(handlers[event], event, **{name: "x"}).returncode, 2
                 )
                 self.assertEqual(handlers[event]["onFailure"], "block")
+
+    def test_crashing_runtime_blocks_the_prompt_the_callback_would_reject(self):
+        # So the callback never consumes the turn of a prompt that actually ran.
+        self.fake("uv", "exit 1\n")
+        handlers = self.commands(self.bin / "uv")
+        for event in ("UserPromptSubmit", "PreToolUse"):
+            self.assertEqual(
+                self.run_hook(handlers[event], event, REX_BLOCK="b").returncode, 2
+            )
+            self.assertEqual(self.run_hook(handlers[event], event).returncode, 0)
 
     def test_uv_is_spawned_only_for_enforced_sessions_which_are_still_blocked(self):
         marker = self.home / "spawned"
@@ -685,7 +731,7 @@ class InstallTests(unittest.TestCase):
                 handler
                 for group in data["hooks"]["PreToolUse"]
                 for handler in group["hooks"]
-                if handler["command"].endswith("/rex/ticket_guard.py")
+                if handler["command"].endswith("/rex/ticket_guard.py || exit 2")
             ]
             self.assertEqual(
                 [handler.get("onFailure") for handler in guards], ["block"]
@@ -718,6 +764,51 @@ class InstallTests(unittest.TestCase):
             )
             self.assertEqual(data["model"], "opus")
             self.assertFalse((home / ".local/bin/rex-run").exists())
+            self.assertEqual(installer.uninstall_ticket_guard(home), [])
+
+    def test_uninstall_removes_old_guard_forms_and_prunes_empty_events(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            script = f"{home}/.local/share/agent-tooling/rex/ticket_guard.py"
+            run = f"env GROKBOT_QE=0 /opt/tools/uv run --script {script}"
+            commands = (f"{run} hook", f"exec {run}", f"{run} || exit 2")
+            settings = home / ".claude/settings.json"
+            settings.parent.mkdir()
+            settings.write_text(
+                json.dumps(
+                    {
+                        "hooks": {
+                            event: [
+                                {"hooks": [{"type": "command", "command": command}]}
+                            ]
+                            for event, command in zip(
+                                ("SessionStart", "UserPromptSubmit", "PreToolUse"),
+                                commands,
+                                strict=True,
+                            )
+                        }
+                    }
+                )
+            )
+            installer.uninstall_ticket_guard(home)
+            self.assertEqual(json.loads(settings.read_text())["hooks"], {})
+
+    def test_uninstall_restores_the_foreign_rex_run_not_an_older_shim_of_ours(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            shim = home / ".local/bin/rex-run"
+            shim.parent.mkdir(parents=True)
+            shim.write_text("mine")
+            shim.chmod(0o700)
+            for stamp, uv in (("1", "/opt/tools/uv"), ("2", "/opt/other/uv")):
+                with (
+                    patch.object(installer.shutil, "which", return_value=uv),
+                    patch.object(installer.time, "strftime", return_value=stamp),
+                ):
+                    installer.install(home, ["claude-code"])
+            self.assertIn(str(shim), installer.uninstall_ticket_guard(home))
+            self.assertEqual(shim.read_text(), "mine")
+            self.assertEqual(stat.S_IMODE(shim.stat().st_mode), 0o700)
             self.assertEqual(installer.uninstall_ticket_guard(home), [])
 
     def test_foreign_rex_run_is_backed_up_and_survives_uninstall(self):
