@@ -79,8 +79,10 @@ def classify(command):
         at = paths.index(runner) if runner in paths else -1
         interpreters = ("python", "python3")
         options = words[2:at]  # between "uv run" and the runner
+        flags = UV_RUN_FLAGS
         if options and options[-1] in interpreters:
             options = options[:-1]
+            flags = flags - {"--script", "-s"}  # "--script python" runs ./python
         launches_runner = (
             at >= 0
             and words[at + 1 : at + 2] == ["run"]
@@ -91,7 +93,7 @@ def classify(command):
                     at >= 2
                     and exe == "uv"
                     and words[1] == "run"
-                    and UV_RUN_FLAGS.issuperset(options)
+                    and flags.issuperset(options)
                 )
             )
         )

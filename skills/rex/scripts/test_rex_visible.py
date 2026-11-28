@@ -131,6 +131,9 @@ class RoutingTests(unittest.TestCase):
             "uv run --with terraform",
             "uv run -m pytest",
             "uv run python other.py",
+            "uv run --script python",
+            "uv run -s python3",
+            "uv run --script -q python",
             "uv run python -m pytest",
         ):
             command = f"{launch} {runner} run"

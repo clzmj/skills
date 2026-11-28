@@ -319,6 +319,26 @@ class LauncherTests(Sandbox):
                 self.assertEqual(result.returncode, 13, result.stderr)
                 self.assertIn("guard state", result.stderr)
 
+    def test_review_output_overlapping_the_worktree_in_another_case_is_refused(self):
+        write_record(self.home)
+        nested = self.home / "outer" / "tree"
+        nested.mkdir(parents=True)
+        for worktree, output in (
+            (self.worktree, self.home / "WORK TREE"),
+            (self.worktree, self.home / "WORK TREE" / "x"),
+            (nested, self.home / "OUTER"),
+        ):
+            output.mkdir(parents=True, exist_ok=True)  # the same directory on APFS
+            with self.subTest(output=output):
+                result = self.launch(
+                    "--review",
+                    "--review-output",
+                    str(output),
+                    worktree=str(worktree),
+                )
+                self.assertEqual(result.returncode, 13, result.stderr)
+                self.assertIn("must be apart", result.stderr)
+
     def test_rex_failure_is_reported(self):
         write_record(self.home)
         self.fake("rex", "echo boom >&2\nexit 1\n")

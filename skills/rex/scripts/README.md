@@ -117,7 +117,11 @@ exec claude --setting-sources user --add-dir "$GROKBOT_REVIEW_OUTPUT" \
   --disallowedTools Edit NotebookEdit -- "Read and carry out the brief at <path>."
 ```
 
-The directory must be outside the worktree and guard state.
+The directory must be outside the worktree and guard state. `GROKBOT_TASK_ID`
+also needs a valid ticket record, mode `0600`, at
+`~/.local/state/agent-tickets/<task id>.json` (see
+[Ticket guardrail](#ticket-guardrail)), or the reviewer is blocked at its first
+prompt.
 
 ### What review mode does not restrict
 
