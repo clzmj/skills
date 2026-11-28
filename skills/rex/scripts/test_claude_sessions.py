@@ -3,7 +3,6 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-import json
 import os
 import tempfile
 import unittest
@@ -20,7 +19,7 @@ class ClaudeAdapterTests(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.path = Path(self.folder.name)
         for item in (patch.object(store, "DB", self.path / "coordination.sqlite3"),
-                     patch.object(store, "reopen_activity"), patch.dict(os.environ, {}, clear=True)):
+                     patch.dict(os.environ, {}, clear=True)):
             item.start(); self.addCleanup(item.stop)
         self.session = "opaque-session:not-a-uuid"
         self.root = claude.identity(self.session)
@@ -146,24 +145,12 @@ class ClaudeAdapterTests(unittest.TestCase):
         claude.handle_hook({"session_id": "background-native-id", "hook_event_name": "Stop"})
         self.assertEqual(store.member(self.team, background)["parent_source"], "explicit")
 
-    def test_claude_cannot_enter_codex_queue_or_codex_interactive_resume(self):
+    def test_claude_cannot_enter_codex_queue(self):
         self.hook("SessionStart")
         with patch.object(store.subprocess, "run") as execute:
             with self.assertRaisesRegex(ValueError, "Codex queue"):
                 store.send(self.team, self.root, self.root, "message")
-            with self.assertRaisesRegex(ValueError, "read-only"):
-                store.open_view(self.team, self.root, interactive=True)
             execute.assert_not_called()
-
-    def test_claude_transcripts_are_parsed_without_codex_payload_or_wrong_actor_text(self):
-        path = self.path / "child.jsonl"
-        rows = [{"type": "assistant", "sessionId": self.session, "agentId": "child", "message": {"content": [{"type": "text", "text": "Observed child update"}]}},
-                {"type": "assistant", "sessionId": self.session, "agentId": "other", "message": {"content": [{"type": "text", "text": "Wrong actor"}]}},
-                {"type": "assistant", "sessionId": "other", "message": {"content": [{"type": "text", "text": "Wrong session"}]}},
-                {"type": "user", "message": {"content": [{"type": "text", "text": "Private user text"}]}},
-                {"type": "response_item", "payload": {"role": "assistant", "content": "Codex schema"}}]
-        path.write_text("\n".join(map(json.dumps, rows)))
-        self.assertEqual(claude.assistant_lines(str(path), self.session, "child"), ["Observed child update"])
 
     def test_session_environment_uses_supported_file_and_not_codex_identity(self):
         path = self.path / "environment"

@@ -57,7 +57,6 @@ class CallbackTests(unittest.TestCase):
                      patch.object(callback.rex, "STATE", self.root / "state"),
                      patch.object(callback, "ticket_report", return_value=(None, "")),  # test_ticket_guard.py
                      patch.object(codex_sessions, "DB", self.root / "coordination.sqlite3"),
-                     patch.object(codex_sessions, "reopen_activity"),
                      patch.dict(os.environ, {"GROKBOT_CALLBACK": "dinesh", "REX_SESSION": "rex-s", "REX_BLOCK": "rex-b"}, clear=True)):
             item.start()
             self.addCleanup(item.stop)

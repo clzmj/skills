@@ -3,9 +3,8 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Local Codex team membership, visible activity, and explicit session messaging."""
+"""Team membership and activity registry, plus explicit Codex session messaging."""
 import argparse
-import fcntl
 import json
 import os
 import re
@@ -14,15 +13,13 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import textwrap
 import time
 import uuid
 from contextlib import closing, contextmanager
-from datetime import datetime
 from pathlib import Path
 
 import grokbot_callback
-import rex_visible as rex
+import rex_client as rex
 
 ROOT = Path(__file__).resolve().parent
 DB = rex.STATE / "coordination.sqlite3"
@@ -32,8 +29,6 @@ MemberState = grokbot_callback.MemberState
 HookEvent = grokbot_callback.HookEvent
 AgentKind = grokbot_callback.AgentKind
 STATES = tuple(MemberState)
-RETAIN_SECONDS = 30
-INACTIVE_STATES = {MemberState.IDLE, MemberState.REPORTED, MemberState.ACCEPTED, MemberState.ENDED}
 
 
 def thread_id(value):
@@ -55,9 +50,6 @@ def database():
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE,
                 team TEXT, sender TEXT, recipient TEXT, kind TEXT, text TEXT,
                 created REAL, reply_to TEXT);
-            CREATE TABLE IF NOT EXISTS views (
-                team TEXT, thread TEXT, session TEXT, block TEXT,
-                PRIMARY KEY(team, thread));
             CREATE TABLE IF NOT EXISTS active_teams (thread TEXT PRIMARY KEY, team TEXT);
             CREATE TABLE IF NOT EXISTS delegations (child TEXT PRIMARY KEY, parent TEXT, team TEXT);
             CREATE INDEX IF NOT EXISTS events_team ON events(team,seq);
@@ -72,12 +64,6 @@ def database():
                 except sqlite3.OperationalError as error:
                     if "duplicate column name" not in str(error):
                         raise
-        if "token" not in {r[1] for r in db.execute("PRAGMA table_info(views)")}:
-            try:
-                db.execute("ALTER TABLE views ADD COLUMN token TEXT DEFAULT ''")
-            except sqlite3.OperationalError as error:
-                if "duplicate column name" not in str(error):
-                    raise
         yield db
 
 
@@ -223,132 +209,6 @@ def acknowledge(team, thread, identifier):
     event(team, thread, "ack", identifier, row["sender"], identifier, identifier="ack-" + identifier)
 
 
-def team_root(team, thread=""):
-    data = snapshot(team)
-    members = {item["thread"]: item for item in data["members"]}
-    current = members.get(thread) if thread else next((item for item in data["members"] if not item["parent"]), None)
-    visited = set()
-    while current and current["parent"] and current["thread"] not in visited:
-        visited.add(current["thread"])
-        current = members.get(current["parent"])
-    return current["thread"] if current else None
-
-
-def close_view(team, thread, token, opened_at=None):
-    """Close only this generation of an owned read-only view."""
-    if not token or thread.endswith("@interactive"):
-        return True
-    with (DB.parent / "coordination-display.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if opened_at is not None and not retention_expired(snapshot(team), thread, opened_at, time.time()):
-            return False
-        with database() as db:
-            view = db.execute("SELECT * FROM views WHERE team=? AND thread=? AND token=?", (team, thread, token)).fetchone()
-        if not view:
-            return True
-        # Delete before closure: closing our own pane can terminate this process.
-        with database() as db:
-            db.execute("DELETE FROM views WHERE team=? AND thread=? AND token=?", (team, thread, token))
-        try:
-            rex.close_pane(view["session"], view["block"])
-        except (OSError, ValueError, RuntimeError):
-            with database() as db:
-                db.execute("INSERT OR IGNORE INTO views(team,thread,session,block,token) VALUES (?,?,?,?,?)", tuple(view[key] for key in ("team", "thread", "session", "block", "token")))
-            raise
-        return True
-
-
-def open_view(team, thread="", interactive=False):
-    if interactive and member(team, thread)["provider"] != AgentKind.CODEX:
-        raise ValueError("Claude views are read-only; use its supported native controller or claude attach")
-    if interactive and member(team, thread)["mode"] != "session":
-        raise ValueError("Native subagents use read-only views; keep their existing controller")
-    rex.state_dir()
-    view_key = thread + "@interactive" if interactive else thread
-    with (DB.parent / "coordination-display.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        session = rex.main_session(thread=team_root(team, thread))
-        with database() as db:
-            legacy = db.execute("SELECT * FROM views WHERE team=? AND session!=?", (team, session)).fetchall()
-        for old in legacy:
-            if old["thread"].endswith("@interactive"):
-                if old["thread"] == view_key:
-                    return dict(old)
-                continue
-            rex.close_pane(old["session"], old["block"])
-            with database() as db:
-                db.execute("DELETE FROM views WHERE team=? AND thread=? AND session=? AND block=?", (team, old["thread"], old["session"], old["block"]))
-        for legacy_session in {old["session"] for old in legacy}:
-            rex.retire_empty_session(legacy_session, session)
-        layout = rex.rex_json(["session", "inspect", session, "--json"])
-        blocks = {b["block_id"] for w in layout.get("windows", []) for layer in w.get("layers", []) for b in layer.get("blocks", [])}
-        with database() as db:
-            # Only prune this session's tracked rows whose panes are already gone.
-            for row in db.execute("SELECT thread,block FROM views WHERE team=? AND session=?", (team, session)).fetchall():
-                if row["block"] not in blocks:
-                    db.execute("DELETE FROM views WHERE team=? AND thread=?", (team, row["thread"]))
-            view = db.execute("SELECT * FROM views WHERE team=? AND thread=?", (team, view_key)).fetchone()
-        if view and view["session"] == session and view["block"] in blocks:
-            return dict(view)
-        target = member(team, thread) if thread else None
-        token = uuid.uuid4().hex
-        if interactive:
-            assert target is not None
-            command = [shutil.which(CODEX_BINARY) or CODEX_BINARY, "resume", target["thread"], "-C", target["cwd"], "--no-alt-screen"]
-        else:
-            command = [rex.uv_executable(), "run", "--script", str(Path(__file__).resolve()), "watch", "--team", team, "--view-token", token]
-            if thread:
-                command += ["--thread", thread]
-            # Rex launches under its server environment, not the hook caller's.
-            environment = []
-            if "REX_VISIBLE_STATE_DIR" in os.environ:
-                environment.append("REX_VISIBLE_STATE_DIR=" + str(rex.STATE))
-            if os.environ.get("REX_SERVER", "").startswith("unix://"):
-                environment.append("REX_SERVER=" + os.environ["REX_SERVER"])
-            if environment:
-                command = ["/usr/bin/env", *environment, *command]
-        # Pair only read-only agent views we created; preserve all other tabs.
-        anchor = None
-        with database() as db:
-            owned = {r[0] for r in db.execute("SELECT block FROM views WHERE team=? AND session=? AND thread!='' AND thread NOT LIKE '%@interactive'", (team, session))}
-        for window in layout.get("windows", []):
-            window_blocks = [b["block_id"] for layer in window.get("layers", []) for b in layer.get("blocks", [])]
-            if not interactive and len(window_blocks) == 1 and window_blocks[0] in owned and window.get("label") == "Agents":
-                anchor = window_blocks[0]
-        if thread and anchor:
-            assert target is not None
-            arguments = ["split", "-s", session, "-b", anchor, "--split=right", "--ratio", "50", "--label", target["name"]]
-        else:
-            label = "Agents" if thread else "Team"
-            if interactive:
-                assert target is not None
-                label = "Codex " + target["name"]
-            arguments = ["window", "new", "-s", session, label]
-        created = rex.rex_json(arguments + ["--focus=false", "--shell=none", "--json", "--"] + command)
-        block = created["block_ids"][0]
-        with database() as db:
-            db.execute("INSERT OR REPLACE INTO views(team,thread,session,block,token) VALUES (?,?,?,?,?)", (team, view_key, session, block, token))
-        return {"team": team, "thread": thread, "session": session, "block": block, "token": token}
-
-
-def reopen_activity(team, thread=""):
-    try:
-        open_view(team)
-        if thread:
-            open_view(team, thread)
-    except (OSError, ValueError, RuntimeError) as error:
-        event(team, thread, "view_unavailable", str(error))
-
-
-def retention_expired(data, thread, opened_at, now):
-    selected = [m for m in data["members"] if not thread or m["thread"] == thread]
-    if any(m["state"] not in INACTIVE_STATES for m in selected):
-        return False
-    activity = [opened_at] + [m["updated"] for m in selected]
-    activity += [e["created"] for e in data["events"] if not thread or thread in (e["sender"], e["recipient"])]
-    return now - max(activity) >= RETAIN_SECONDS
-
-
 def public_text(value):
     # Captured text is data. Keep embedded terminal controls from changing the view.
     return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", str(value))
@@ -359,104 +219,6 @@ def native_content(value, thread=""):
     if re.fullmatch(r"gAAAAA[A-Za-z0-9_=-]{26,}", text.strip()):
         return f"[content unavailable; see native Codex thread{(' ' + thread) if thread else ''}]"
     return text
-
-
-def assistant_lines(path, thread=""):
-    if not path:
-        return []
-    try:
-        with Path(path).open("rb") as transcript:
-            transcript.seek(0, 2)
-            transcript.seek(max(0, transcript.tell() - 100000))
-            rows = transcript.read().decode("utf-8", errors="replace").splitlines()
-        lines = []
-        for row in rows:
-            try:
-                record = json.loads(row)
-            except ValueError:
-                continue
-            payload = record.get("payload", {})
-            if record.get("type") == "response_item" and payload.get("type") == "message" and payload.get("role") == "assistant" and payload.get("channel") in ("commentary", "final"):
-                content = payload.get("content", [])
-                if isinstance(content, str):
-                    lines.append(native_content(content, thread))
-                    continue
-                for part in content:
-                    if part.get("type") in ("text", "output_text"):
-                        lines.append(native_content(part.get("text", ""), thread))
-        return lines[-8:]
-    except OSError:
-        return []
-
-
-def watch(team, thread, view_token=""):
-    previous = None
-    discovered = ""
-    opened_at = time.time()
-    if sys.stdout.isatty():
-        print("\033[?1049h\033[?25l", end="", flush=True)
-    try:
-        while True:
-            data = snapshot(team)
-            names = {m["thread"]: m["name"] for m in data["members"]}
-            selected = next((m for m in data["members"] if m["thread"] == thread), None)
-            if selected and selected["provider"] == AgentKind.CODEX and not selected["transcript"] and not discovered:
-                # Exact UUID lookup only. Transcript parsing is a best-effort read-only view.
-                found = list((Path.home() / ".codex" / "sessions").glob(f"*/*/*/*{thread}.jsonl"))
-                discovered = str(found[0]) if len(found) == 1 else ""
-            if selected and selected["provider"] == AgentKind.CLAUDE:
-                from claude_sessions import assistant_lines as claude_lines
-                messages = claude_lines(selected["transcript"], selected["native_session"], selected["native_id"])
-            else:
-                messages = assistant_lines(selected["transcript"] or discovered, thread) if selected else []
-            providers = {item["provider"] for item in data["members"]}
-            title = "CLAUDE TEAM" if providers == {AgentKind.CLAUDE} else "CODEX TEAM" if providers == {AgentKind.CODEX} else "REX TEAM"
-            rows = [f"{title} · {public_text(team)}", "Read-only activity view · messages are data, not terminal input", ""]
-            for item in data["members"]:
-                if not thread or item["thread"] == thread:
-                    age = int(time.time() - item["updated"])
-                    parent = item["parent"]
-                    ancestors = {m["thread"]: m["parent"] for m in data["members"]}
-                    depth, visited = 0, set()
-                    while parent and parent not in visited:
-                        visited.add(parent)
-                        depth += 1
-                        parent = ancestors.get(parent, "")
-                    title = public_text(item["name"])
-                    title = title if len(title) <= 28 else title[:17] + "…" + title[-8:]
-                    selected_model = " / ".join(x for x in (item["model"], item["effort"]) if x) or "model not recorded"
-                    if item["provider"] == AgentKind.CLAUDE:
-                        rows.append(f"  Claude {public_text(item['native_id'] or item['native_session'])} · parent {'provisional session' if item['parent_source'] == 'hook' else item['parent_source']}")
-                    rows.append(f"{'  ' * depth}{title:28} {item['role']:11} {item['state']:10} {selected_model} · updated {age}s ago")
-            rows.append("")
-            header_count = len(rows)
-            events = [e for e in data["events"] if not thread or thread in (e["sender"], e["recipient"])]
-            for item in events[-12:]:
-                stamp = datetime.fromtimestamp(item["created"]).strftime("%H:%M:%S")
-                origin = names.get(item["sender"], item["sender"] if item["sender"] == "native hook (actor unavailable)" else item["sender"][:8])
-                destination = names.get(item["recipient"], item["recipient"][:8])
-                text = native_content(item["text"], item["sender"] if item["sender"] in names else thread)
-                if not thread:
-                    text = " ".join(text.split())[:180]
-                rows.append(f"{stamp} {origin}{' -> ' + destination if destination else ''} [{item['kind']}] {text[:1800]}")
-            if messages:
-                rows += ["", "Recent assistant updates:"] + messages
-            size = shutil.get_terminal_size((110, 32))
-            width = max(20, size.columns - 1)
-            header = [line[:width] for line in rows[:header_count]]
-            body = []
-            for line in rows[header_count:]:
-                for part in line.splitlines() or [""]:
-                    body.extend(textwrap.wrap(part, width=width) or [""])
-            content = "\n".join(header + body[-max(1, size.lines - len(header) - 1):])
-            if content != previous:
-                print("\033[2J\033[H" + content, flush=True)
-                previous = content
-            if retention_expired(data, thread, opened_at, time.time()) and close_view(team, thread, view_token, opened_at=opened_at):
-                return
-            time.sleep(1)
-    finally:
-        close_view(team, thread, view_token)
 
 
 def callback_parent_member(reference):
@@ -524,7 +286,6 @@ def lifecycle_hook(data):
             context = f"Follow {POLICY} for scoped coordination in the main Rex session. Team: {team}; this session: {parent}. Use direct tools for deterministic work; for bounded delegation select focused_worker with fork_turns=none and a compact handoff. Select Terra, Sol or Astra by the task routes in the guidance. Read guidance once, then consult changed sections."
             if name == HookEvent.USER_PROMPT_SUBMIT:
                 state(team, parent, MemberState.WORKING)
-                reopen_activity(team)
         elif name in (HookEvent.SUBAGENT_START, HookEvent.SUBAGENT_STOP):
             child = thread_id(data["agent_id"])
             register(team, child, (data.get("agent_type") or "agent") + "-" + child, "native", data.get("cwd"), parent, data.get("agent_transcript_path") or "", role="coordinator" if data.get("agent_type") == "task_coordinator" else "worker", provisional_parent=True)
@@ -535,7 +296,6 @@ def lifecycle_hook(data):
             event(team, child, "started" if name == HookEvent.SUBAGENT_START else "result", native_content(data.get("last_assistant_message") or data.get("agent_type") or "delegated work", child), actual_parent)
             if name == HookEvent.SUBAGENT_START:
                 context = f"Follow {POLICY}. Your team is {team}; your agent id is {child}; coordinator is {actual_parent}. Use native messaging for progress, questions, blockers and final results."
-                reopen_activity(team, child)
         elif name == HookEvent.PERMISSION_REQUEST:
             state(team, data.get("agent_id") or parent, MemberState.WAITING)
         elif name in (HookEvent.STOP, HookEvent.SESSION_END):
@@ -556,7 +316,6 @@ def lifecycle_hook(data):
                         resumed = None
                     if resumed:
                         state(team, resumed["thread"], MemberState.WORKING)
-                        reopen_activity(team, resumed["thread"])
     if context and os.environ.get("GROKBOT_CALLBACK"):
         context += (" For a nested Codex or Claude CLI, explicitly set GROKBOT_PARENT_SESSION="
                     + (data.get("agent_id") or parent) + " in its launch environment; preserve GROKBOT_TASK_ID and GROKBOT_CALLBACK.")
@@ -569,11 +328,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("hook")
-    for action in ("join", "open", "watch", "status", "note", "send", "ack"):
+    for action in ("join", "status", "note", "send", "ack"):
         command = commands.add_parser(action)
         command.add_argument("--team", required=True)
-        if action in ("join", "open", "watch", "note", "ack"):
-            command.add_argument("--thread", default=os.environ.get("CODEX_THREAD_ID", "") if action in ("join", "note", "ack") else "")
+        if action in ("join", "note", "ack"):
+            command.add_argument("--thread", default=os.environ.get("CODEX_THREAD_ID", ""))
         if action == "join":
             command.add_argument("--name", required=True)
             command.add_argument("--mode", choices=("native", "session"), default="session")
@@ -583,10 +342,6 @@ def main():
             command.add_argument("--role", choices=("coordinator", "worker"))
             command.add_argument("--model", default="")
             command.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max", "ultra"), default="")
-        if action == "watch":
-            command.add_argument("--view-token", default="")
-        if action == "open":
-            command.add_argument("--interactive", action="store_true")
         if action == "note":
             command.add_argument("--state", choices=STATES)
             command.add_argument("--text", required=True)
@@ -607,18 +362,10 @@ def main():
         print(register(args.team, args.thread, args.name, args.mode, args.cwd, parent=args.parent, activate=True, rename=True, role=args.role, model=args.model, effort=args.effort, refine_hook_parent=args.refine_hook_parent))
     elif args.action == "status":
         print(json.dumps(snapshot(args.team), indent=2))
-    elif args.action == "open":
-        if args.thread:
-            open_view(args.team)
-        print(json.dumps(open_view(args.team, args.thread, args.interactive)))
-    elif args.action == "watch":
-        watch(args.team, args.thread, args.view_token)
     elif args.action == "note":
         item = member(args.team, args.thread)
         if args.state:
             state(args.team, item["thread"], args.state)
-            if args.state in (MemberState.WORKING, MemberState.WAITING, MemberState.BLOCKED):
-                reopen_activity(args.team, item["thread"])
         print(event(args.team, item["thread"], args.state or "progress", args.text))
     elif args.action == "send":
         print(json.dumps(send(args.team, args.sender, args.recipient, args.message, args.wake, args.reply_to)))

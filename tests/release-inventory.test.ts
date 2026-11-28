@@ -65,7 +65,6 @@ test("release --list returns the filtered tracked inventory", () => {
     "skills/rex/scripts/claude_sessions.py",
     "skills/rex/scripts/codex_questions.py",
     "skills/rex/scripts/codex_sessions.py",
-    "skills/rex/scripts/demo/cleanup_demo.py",
     "skills/rex/scripts/grokbot_callback.py",
     "skills/rex/scripts/install_claude_agents.py",
     "skills/rex/scripts/install_codex.py",

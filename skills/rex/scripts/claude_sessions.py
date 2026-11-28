@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Claude lifecycle adapter: shared Rex visibility, native Claude coordination."""
+"""Claude lifecycle adapter: session registry, native Claude coordination."""
 import argparse
 import json
 import os
@@ -70,38 +70,6 @@ def register(team, session, agent="", parent_agent=None, cwd=None, transcript=""
     return actor
 
 
-def assistant_lines(path, session="", agent=""):
-    """Parse only explicit Claude JSONL; never guess a subagent transcript from root text."""
-    if not path:
-        return []
-    try:
-        with Path(path).open("rb") as stream:
-            stream.seek(0, 2)
-            stream.seek(max(0, stream.tell() - 100000))
-            rows = stream.read().decode("utf-8", errors="replace").splitlines()
-    except OSError:
-        return []
-    result = []
-    for row in rows:
-        try:
-            record = json.loads(row)
-        except ValueError:
-            continue
-        if not isinstance(record, dict):
-            continue
-        if record.get("type") != "assistant" or (record.get("sessionId") and record["sessionId"] != session):
-            continue
-        if record.get("agentId") and record["agentId"] != agent:
-            continue
-        message = record.get("message") or {}
-        if not isinstance(message, dict):
-            continue
-        for part in message.get("content", []) if isinstance(message.get("content"), list) else []:
-            if isinstance(part, dict) and part.get("type") == "text":
-                result.append(store.public_text(part.get("text", "")))
-    return result[-8:]
-
-
 def bind_environment(session, actor, team):
     """SessionStart's documented environment file carries identity into later Bash jobs."""
     path = os.environ.get("CLAUDE_ENV_FILE")
@@ -165,12 +133,10 @@ def lifecycle_hook(data):
     if name in (HookEvent.SESSION_START, HookEvent.USER_PROMPT_SUBMIT, HookEvent.SUBAGENT_START):
         context = (f"Follow {POLICY}. Provider: Claude; native session: {session}; native agent: {agent or 'main'}; "
                    f"Rex team: {team}; internal view key: {actor}. Use Claude's native Agent and SendMessage tools when available. "
-                   "Rex records read-only activity; it does not deliver Claude messages or grant permissions. "
+                   "Rex records session activity; it does not deliver Claude messages or grant permissions. "
                    "Session-level hook parentage is provisional when the immediate caller is unavailable.")
     if name in (HookEvent.USER_PROMPT_SUBMIT, HookEvent.SUBAGENT_START, HookEvent.PRE_TOOL_USE):
         store.state(team, actor, MemberState.WORKING)
-        if name != HookEvent.PRE_TOOL_USE:
-            store.reopen_activity(team, actor if agent else "")
     elif name == HookEvent.SUBAGENT_STOP:
         store.state(team, actor, MemberState.REPORTED)
     elif name == HookEvent.STOP:
@@ -230,7 +196,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("hook")
-    for action in ("join", "open", "status", "note"):
+    for action in ("join", "status", "note"):
         command = commands.add_parser(action)
         command.add_argument("--team", required=True)
         command.add_argument("--session", default=os.environ.get("REX_COORD_SESSION", ""))
@@ -258,8 +224,6 @@ def main():
         with store.database() as db:
             db.execute("INSERT OR REPLACE INTO active_teams VALUES (?,?)", (identity(args.session), args.team))
         print(actor)
-    elif args.action == "open":
-        print(json.dumps(store.open_view(args.team, actor if args.agent else "")))
     else:
         store.member(args.team, actor)
         if args.state:
@@ -272,7 +236,7 @@ if __name__ == "__main__":
         main()
     except (OSError, ValueError, TypeError, RuntimeError, sqlite3.Error) as error:
         if len(sys.argv) > 1 and sys.argv[1] == "hook":
-            print(json.dumps({"systemMessage": f"Claude Rex visibility unavailable: {error}"}))
+            print(json.dumps({"systemMessage": f"Claude session registry unavailable: {error}"}))
         else:
             print(str(error), file=sys.stderr)
             sys.exit(1)
