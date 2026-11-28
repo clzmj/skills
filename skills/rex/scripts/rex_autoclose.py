@@ -379,7 +379,7 @@ def start(key: str, actor: str, turn: str, transcript: str) -> None:
     try:
         offset = os.path.getsize(transcript)
     except OSError:
-        offset = 0  # The closer then finds the file unreadable and keeps the tab.
+        offset = 0  # The closer reads the whole file; only records newer than the Stop count.
     mark = StopMark(transcript, offset, time.time())
     subprocess.Popen(
         [
