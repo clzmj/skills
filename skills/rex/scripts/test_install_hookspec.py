@@ -211,7 +211,9 @@ class HookSpecTests(unittest.TestCase):
             )
         ]
         self.assertEqual(len(questions), 1)
-        self.assertEqual(questions[0]["matcher"], installer.CLAUDE_QUESTION_TOOL_MATCHER)
+        self.assertEqual(
+            questions[0]["matcher"], installer.CLAUDE_QUESTION_TOOL_MATCHER
+        )
 
     def test_question_post_matcher_survives_rerun_and_owned_duplicates_are_removed(
         self,
