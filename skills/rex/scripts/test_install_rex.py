@@ -205,6 +205,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(result["runtime"], str(runtime))
             self.assertTrue((runtime / "codex_sessions.py").exists())
             self.assertTrue((runtime / "grokbot_callback.py").exists())
+            self.assertTrue((runtime / "rex_autoclose.py").exists())
             self.assertFalse((runtime.parent / "python_tooling.py").exists())
             self.assertFalse((home / ".claude").exists())
             self.assertFalse((home / ".local/state/rex-visible").exists())

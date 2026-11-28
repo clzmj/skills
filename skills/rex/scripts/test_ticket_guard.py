@@ -200,6 +200,7 @@ class LauncherTests(Sandbox):
             int(environment["GROKBOT_LAUNCHED_AT"]), time.time(), delta=60
         )
         self.assertNotIn("GROKBOT_NO_PR", environment)
+        self.assertEqual(environment["GROKBOT_AUTOCLOSE"], "1")
         arguments = (self.home / "claude.args").read_text().splitlines()
         self.assertEqual(arguments[:4], ["--model", "sonnet", "--effort", "medium"])
         self.assertIn(str(self.brief.parent), arguments)
@@ -230,8 +231,11 @@ class LauncherTests(Sandbox):
             "--permission-mode",
             "--allowedTools",
             "export GROKBOT_REVIEW_OUTPUT",
+            "export GROKBOT_AUTOCLOSE",
         ):
             self.assertNotIn(absent, script)
+        # A reviewer must not inherit the opt-in from its caller either.
+        self.assertRegex(script, r"unset [A-Z_ ]*GROKBOT_AUTOCLOSE")
 
     def test_review_output_allows_write_only_under_the_directory(self):
         write_record(self.home)

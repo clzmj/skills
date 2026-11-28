@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 import claude_models
+import rex_autoclose
 import rex_visible as rex
 import ticket_guard
 from ticket_guard import Refusal, TicketError
@@ -88,6 +89,8 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket) -> str:
         environment[ticket_guard.REVIEW_OUTPUT_ENV] = str(output)
     if args.no_pr:
         environment["GROKBOT_NO_PR"] = "1"
+    if not args.review:  # Reviewer tabs are closed by hand.
+        environment[rex_autoclose.OPT_IN_ENV] = "1"
     command = [
         claude,
         "--model",
@@ -113,7 +116,8 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket) -> str:
     return "\n".join(
         [
             "#!/bin/sh",
-            "unset GROKBOT_REVIEW GROKBOT_REVIEW_OUTPUT GROKBOT_NO_PR GROKBOT_PARENT_SESSION",
+            "unset GROKBOT_REVIEW GROKBOT_REVIEW_OUTPUT GROKBOT_NO_PR GROKBOT_PARENT_SESSION "
+            f"{rex_autoclose.OPT_IN_ENV}",
             *(
                 f"export {key}={shlex.quote(value)}"
                 for key, value in environment.items()

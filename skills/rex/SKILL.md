@@ -25,6 +25,9 @@ Start every delegated Claude Code run with `rex-run`; it refuses without a
 verified Notion ticket record, and the installed hooks block ticketless bot and
 Rex sessions. See [scripts/README.md](scripts/README.md#ticket-guardrail).
 
+A finished run's own tab closes on `DONE.md` plus a clean Stop, never on a plain
+Stop. See [scripts/README.md](scripts/README.md#closing-a-finished-runs-tab).
+
 Install the independent hooks from this skill's directory:
 
 ```sh

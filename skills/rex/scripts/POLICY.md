@@ -22,11 +22,16 @@ If the requested machine has no Rex sessions, create one persistent primary mach
 
 Keep the ordinary sandbox and approval flow. If Rex socket access is denied, request the appropriate tool escalation for the concrete command; report a blocked important command instead of silently running it elsewhere. Hooks only inspect and reject direct important shell calls; they never launch a command or grant approval. Treat them as a guardrail: custom scripts and specialized tool paths still require agent judgment. If creation times out, inspect sessions and returned IDs before retrying, especially for mutations.
 
+## Run tabs
+
+A `rex-run` tab runs one Claude session for one task. When the task is truly done, write `DONE.md` in the run directory and stop: `DONE.md` plus a clean Stop closes that run's own tab. A tab is never closed on a plain Stop, with background work or a scheduled wakeup still live, or with a `QUESTION.md` next to `DONE.md`. Review tabs are closed by hand. See "Closing a finished run's tab" in [README.md](README.md).
+
 ## Reviewer runs
 
 With `GROKBOT_REVIEW=1` and no `GROKBOT_REVIEW_OUTPUT`, the guard hook denies every file write, on purpose. Start reviewers with `rex-run --review --review-output DIR`. A hand-written reviewer launcher must export both before starting `claude`, and pass `--setting-sources user` so the worktree under review cannot disable the hooks:
 
 ```sh
+unset GROKBOT_AUTOCLOSE  # Reviewer tabs are closed by hand.
 export GROKBOT_REVIEW=1
 export GROKBOT_REVIEW_OUTPUT="$(cd /path/to/review-dir && pwd -P)"
 ```
