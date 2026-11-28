@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills/rex/scripts"
@@ -21,8 +22,13 @@ NOT_IMPORTABLE = {
 }
 # Allowlist, not a denylist: a test run must not reach a live Rex server, bot session,
 # secret store or the user's Claude/Anthropic/GitHub/XDG settings.
-ENV_NAMES = ("PATH", "HOME", "LANG", "TMPDIR", "VIRTUAL_ENV")
-ENV_PREFIXES = ("LC_", "UV_")  # locale and uv settings
+ENV_NAMES = ("PATH", "HOME", "LANG", "TMPDIR")
+# Only uv, which may sync over a proxy or custom CA, also gets these and UV_*.
+NETWORK_NAMES = (
+    *("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"),
+    *("http_proxy", "https_proxy", "no_proxy"),
+    *("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"),
+)
 
 
 # The module's name is not "__main__", so entry points stay idle. The __file__ check
@@ -41,10 +47,15 @@ DEV = ["uv", "run", "--locked", "--only-group", "dev"]
 
 def clean_env():
     return {
-        k: v
-        for k, v in os.environ.items()
-        if k in ENV_NAMES or k.startswith(ENV_PREFIXES)
+        k: v for k, v in os.environ.items() if k in ENV_NAMES or k.startswith("LC_")
     }
+
+
+def uv_env():
+    network = {
+        k: v for k, v in os.environ.items() if k in NETWORK_NAMES or k.startswith("UV_")
+    }
+    return {**clean_env(), **network}
 
 
 def run(command, **options):
@@ -67,7 +78,7 @@ class PythonImportTests(unittest.TestCase):
         for root in (SCRIPTS, QE_BOX):
             self.assertTrue([p for p in modules if p.is_relative_to(root)], root)
         find = [*DEV, "python", "-c", "import sys; print(sys.executable)"]
-        found = run(find, cwd=ROOT, timeout=300)
+        found = run(find, cwd=ROOT, env=uv_env(), timeout=300)
         self.assertEqual(found.returncode, 0, found.stderr)
         python = found.stdout.strip()
         roots = [str(p) for p in (SCRIPTS, QE_BOX, ROOT)]
@@ -90,6 +101,15 @@ class PythonImportTests(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_env_allowlists(self):
+        base = {"PATH": "p", "LC_ALL": "C"}
+        uv = {"UV_NATIVE_TLS": "1", "https_proxy": "x", "SSL_CERT_FILE": "c"}
+        names = ["VIRTUAL_ENV", "GH_TOKEN", "CLAUDE_X", "ANTHROPIC_X", "XDG_X"]
+        everything = base | uv | dict.fromkeys(names, "s")
+        with mock.patch.dict(os.environ, everything, clear=True):
+            self.assertEqual(clean_env(), base)
+            self.assertEqual(uv_env(), base | uv)
+
     def test_exemptions_are_current(self):
         # Read, never import: a still-needed exemption is one that is unsafe to run.
         modules = tracked_modules()
@@ -109,7 +129,7 @@ class PythonImportTests(unittest.TestCase):
         command = [*DEV, "ruff", "check", "--isolated", "--no-cache"]
         command += ["--target-version", "py311", "--select", "F821,F822"]
         modules = [str(p) for p in tracked_modules()]
-        result = run([*command, *modules], cwd=ROOT, timeout=300)
+        result = run([*command, *modules], cwd=ROOT, env=uv_env(), timeout=300)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
