@@ -581,7 +581,10 @@ class CallbackTicketTests(Sandbox):
         callback.notify("claude", {**base, "hook_event_name": "UserPromptSubmit"})
         path.unlink()
         self.spooled.clear()
-        callback.notify("claude", {**base, "hook_event_name": "Stop", "last_assistant_message": "ok"})
+        callback.notify(
+            "claude",
+            {**base, "hook_event_name": "Stop", "last_assistant_message": "ok"},
+        )
         return self.body(gh=(0, '[{"url": "u", "state": "OPEN"}]'))
 
     def test_launch_fallback_counts_only_a_question_newer_than_the_brief(self):
@@ -589,7 +592,9 @@ class CallbackTicketTests(Sandbox):
         os.utime(self.brief, (2_000_000_000, 2_000_000_000))
         question.write_text("?")
         with patch.dict(os.environ, {"GROKBOT_TICKET_URL": URL}):
-            os.utime(question, (1_000_000_000, 1_000_000_000))  # left by an earlier run in this state dir
+            os.utime(
+                question, (1_000_000_000, 1_000_000_000)
+            )  # left by an earlier run in this state dir
             stale = self.finish_after_record_deleted("a")
             os.utime(question, (2_000_000_001, 2_000_000_001))  # written by this run
             current = self.finish_after_record_deleted("b")
@@ -877,7 +882,9 @@ class InstallTests(unittest.TestCase):
                 home = Path(folder).resolve()
                 completed = subprocess.CompletedProcess([], 0, output, "")
                 with (
-                    patch.object(installer.shutil, "which", return_value="/opt/tools/uv"),
+                    patch.object(
+                        installer.shutil, "which", return_value="/opt/tools/uv"
+                    ),
                     patch.object(installer.subprocess, "run", return_value=completed),
                 ):
                     receipt = installer.install(home, ["claude-code"])
