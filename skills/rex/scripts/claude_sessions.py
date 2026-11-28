@@ -132,7 +132,7 @@ def lifecycle_hook(data):
         bind_environment(session, actor, team)
     if name in (HookEvent.SESSION_START, HookEvent.USER_PROMPT_SUBMIT, HookEvent.SUBAGENT_START):
         context = (f"Follow {POLICY}. Provider: Claude; native session: {session}; native agent: {agent or 'main'}; "
-                   f"Rex team: {team}; internal view key: {actor}. Use Claude's native Agent and SendMessage tools when available. "
+                   f"Rex team: {team}; internal actor key: {actor}. Use Claude's native Agent and SendMessage tools when available. "
                    "Rex records session activity; it does not deliver Claude messages or grant permissions. "
                    "Session-level hook parentage is provisional when the immediate caller is unavailable.")
     if name in (HookEvent.USER_PROMPT_SUBMIT, HookEvent.SUBAGENT_START, HookEvent.PRE_TOOL_USE):

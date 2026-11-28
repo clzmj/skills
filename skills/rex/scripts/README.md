@@ -1,16 +1,16 @@
 # Rex runtime
 
-Independent uv-managed helpers for the installed Rex CLI. [POLICY.md](POLICY.md) controls command routing; [COORDINATION.md](COORDINATION.md) controls agent visibility and scoped messaging.
+Independent uv-managed helpers for the installed Rex CLI. They cover Claude Code runs in Rex tabs (`rex-run`), the Grok Bot callback and closing a finished run's tab. [POLICY.md](POLICY.md) covers other machines and run tabs; [COORDINATION.md](COORDINATION.md) covers delegation, model roles and the session registry.
 
-Install from this skill with `uv run --script scripts/install_hooks.py` (optionally `--agents codex` or `--agents claude-code`). It manages Rex hooks, their instruction blocks and, for `claude-code`, the Rex Claude subagents. Codex is dropped from model routing, so Codex hosts get hooks and coordination but no model guidance. The runtime runs from `~/.local/share/agent-tooling/rex`. Mutable state lives in `~/.local/state/rex-visible` (override with `REX_VISIBLE_STATE_DIR`) so skill updates preserve session bindings, receipts, and the local coordination database. Neither state nor transcripts belong in Git.
+Install from this skill with `uv run --script scripts/install_hooks.py` (optionally `--agents codex` or `--agents claude-code`). It manages Rex hooks, their coordination instruction block and, for `claude-code`, the Rex Claude subagents. Codex is dropped: a Codex host gets only the question hooks and the coordination block. Every install also removes the `rex_visible.py` and `codex_sessions.py` hooks and the "Visible terminal work" block that older installs added, after backing up each changed file. Files an older install copied into the runtime directory are left in place. The runtime runs from `~/.local/share/agent-tooling/rex`. Mutable state lives in `~/.local/state/rex-visible` (override with `REX_VISIBLE_STATE_DIR`) so skill updates preserve session bindings, receipts, and the local coordination database. Neither state nor transcripts belong in Git.
 
 Question escalation is operator-controlled: `--question-escalation on` enables it for the selected hosts, and `--question-escalation off` disables it. The default is `off`; generated hooks explicitly set `GROKBOT_QE=0` even when the parent environment has it enabled. Reinstall with the desired setting to switch it, then review the hooks. This changes installed hook commands, not an already-running session's environment.
 
 After installing or updating the Rex hooks, review the resulting hooks in the host's `/hooks` menu and re-trust the project if the host asks. The installer preserves host trust settings and does not grant trust or tool permissions.
 
-Jobs and read-only agent views use the existing main agent Rex session. Successful jobs and inactive views close after 30 seconds; failed jobs and infrastructure/deployment output close after 120 seconds. Running services remain until they exit. `--close-after -1` explicitly pins a job. Cleanup only closes owned panes and verified empty legacy tool sessions. A `rex-run` run's own tab also closes once its task is done (`DONE.md` plus a clean Stop, see [Closing a finished run's tab](#closing-a-finished-runs-tab)); a plain Stop never closes a tab.
+No hook opens a Rex tab or inspects shell commands. `rex-run` opens one tab per Claude run, and that tab closes once its task is done (`DONE.md` plus a clean Stop, see [Closing a finished run's tab](#closing-a-finished-runs-tab)); a plain Stop never closes a tab.
 
-The hooks inspect commands and record lifecycle events. They never launch model tasks, approve tools, or invoke Computer Use. The agent runs substantial commands through `rex_visible.py run` under ordinary permissions. Codex uses native messaging or supported `codex queue` for independent sessions. Claude uses native Agent/SendMessage; its adapter records read-only lifecycle and transcript views, never Codex queues.
+The hooks record lifecycle events in a local session registry, deliver callbacks, guard tickets and handle questions. They never launch model tasks, approve tools, or invoke Computer Use. Claude uses native Agent/SendMessage.
 
 ## Claude roles and subagents
 
@@ -150,11 +150,12 @@ GROKBOT_WEBHOOK_HEADER=Authorization: Bearer your-token
 `GROKBOT_WEBHOOK_HEADER` is the complete header line (optional surrounding
 quotes are accepted; no shell expansion). Use dedicated callback credentials.
 Keep this file private and never log its contents. Set `GROKBOT_CALLBACK` to
-the requester when launching Codex or Claude:
+the requester when launching Claude. The installer no longer registers the Codex
+lifecycle hook, so an installed Codex session sends no callbacks; the Codex
+details below describe code that is still in the runtime.
 
 ```sh
 chmod 600 ~/.config/agent-tooling/grokbot-callback.env
-GROKBOT_CALLBACK=dinesh GROKBOT_TASK_ID=skills:feat/callback codex
 GROKBOT_CALLBACK=dinesh GROKBOT_TASK_ID=skills:feat/callback claude
 uv run --script ~/.local/share/agent-tooling/rex/grokbot_callback.py doctor
 uv run --script ~/.local/share/agent-tooling/rex/grokbot_callback.py test
@@ -337,8 +338,8 @@ turn represents a duplicate. Root completion remains deduplicated per turn,
 apart from the one Stop that may supersede an `idle_prompt` release. Native turn
 IDs take precedence and prompt generations cover hosts without IDs. Observed
 pre/post tool activity returns a waiting session to running locally, without an
-additional webhook. Both hosts' lifecycle observers receive ordinary post-tool
-activity; installation broadens only their owned handlers and preserves
+additional webhook. The Claude lifecycle observer receives ordinary post-tool
+activity; installation broadens only its owned handlers and preserves
 unrelated hook matchers. Old native turns are rejected after a newer prompt.
 ID-less late hooks cannot reliably identify an earlier turn. HTTP uses a
 five-second timeout. A crash after server acceptance can cause replay; receivers
@@ -379,7 +380,7 @@ parent in `CLAUDE_ENV_FILE` for later shell launches. A native child launching a
 CLI must override that default with its own ID. For example:
 
 ```sh
-GROKBOT_PARENT_SESSION="$CODEX_THREAD_ID" claude
+GROKBOT_PARENT_SESSION="<current agent or session id>" claude
 ```
 
 The callback suppresses an unknown or ambiguous explicit parent instead of
@@ -410,8 +411,6 @@ still waiting for the human. There is no per-request pending-approval counter.
 Which Stop hooks stay waiting is described under callback delivery above. Claude's
 StopFailure reports a failed turn; SessionEnd alone does not mean completion.
 
-`demo/cleanup_demo.py` tests real task sharing, successful and failed commands, a localhost HTTP server, and timed view cleanup. Run it through the visible runner as `uv run --script demo/cleanup_demo.py`. All standalone scripts use inline Python metadata and uv launchers. The demo's final layout comparison expects no concurrent unrelated tab changes.
-
-Claude Code 2.1.322 support uses documented SessionStart/End, subagent, tool, task, teammate, model-switch, failure and notification hooks. Opaque Claude IDs are retained alongside provider-namespaced internal keys. The main session comes from an explicit/bound Rex session or an unambiguous Codex/Claude foreground process. Session-level subagent parent edges remain provisional until an explicit immediate-parent registration. Stop with live background tasks or scheduled wakeups means waiting, not completed; monitors and finished tasks do not count. The activity view has no stale-id rule, so a dead shell still listed as running shows as waiting there.
+Claude Code 2.1.322 support uses documented SessionStart/End, subagent, tool, task, teammate, model-switch, failure and notification hooks. Opaque Claude IDs are retained alongside provider-namespaced internal keys. `rex-run` takes its Rex session from `--session`/`REX_SESSION`, a stored binding or an unambiguous Codex/Claude foreground process. Session-level subagent parent edges remain provisional until an explicit immediate-parent registration. Stop with live background tasks or scheduled wakeups means waiting, not completed; monitors and finished tasks do not count. The registry has no stale-id rule, so a dead shell still listed as running stays waiting there.
 
 See [Claude hooks](https://code.claude.com/docs/en/hooks), [subagents](https://code.claude.com/docs/en/sub-agents), and [agent teams](https://code.claude.com/docs/en/agent-teams) for the supported lifecycle and native coordination interfaces. Hook processes never start a model, synthesize mailbox traffic, or expand tool permissions.

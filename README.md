@@ -7,7 +7,7 @@ The hosted installer bundles `python-tooling` and `rex`; install `anti-strings` 
 | Skill            | Purpose                                                                      |
 | ---------------- | ---------------------------------------------------------------------------- |
 | `python-tooling` | Use uv for Python scripts, dependencies, Ruff, and ty                        |
-| `rex`            | Manage Rex jobs, agent views, and completed panes                            |
+| `rex`            | Run Claude Code in Rex tabs, with callbacks and close-on-done                |
 | `anti-strings`   | Audit domain values for closed sets, typed records, and validated boundaries |
 
 ## Install
@@ -57,9 +57,9 @@ uv run --script ~/.agents/skills/rex/scripts/install_hooks.py
 
 Each installer supports `--agents codex` or `--agents claude-code`, backs up changes, and preserves unrelated settings. Neither installs the other skill. Python 3.11+ is selected by uv. Python hooks add project context and guard pip mutations in uv projects; they run no checks or package installs. Set `PYTHON_TOOLING_DISABLED=1` in the hook environment to permit an explicitly requested exception. This guard is not a shell security boundary.
 
-Rex jobs and agent views reuse the existing main session and close completed owned panes under their retention rules. Runtime files are under `~/.local/share/agent-tooling`; mutable Rex state is under `~/.local/state/rex-visible`.
+Rex runs delegated Claude Code sessions in their own tabs (`rex-run`), reports them through an opt-in callback, and closes a run's tab once it is done. Runtime files are under `~/.local/share/agent-tooling`; mutable Rex state is under `~/.local/state/rex-visible`.
 
-Claude Code retains its native `Agent` and `SendMessage` workflow. Rex records Claude session, child-agent, task, and background activity in read-only views; it does not send Claude messages or change workspace trust. Availability follows the installed Claude CLI version.
+Claude Code retains its native `Agent` and `SendMessage` workflow. Rex records Claude session, child-agent, task, and background activity in a local registry; it does not send Claude messages or change workspace trust. Availability follows the installed Claude CLI version.
 
 ## Update and remove
 
@@ -93,7 +93,7 @@ uv run --locked ty check
 uv run --locked python -m unittest discover -s tests -p test_anti_strings.py
 ```
 
-`bun run test` runs the Python checks through uv and the Bun tests. The focused commands above check anti-strings; its scanner keeps inline dependencies, while the development environment supplies ty's parser dependencies. Unit tests require no network or Rex server. Route substantial commands through the configured visible runner.
+`bun run test` runs the Python checks through uv and the Bun tests. The focused commands above check anti-strings; its scanner keeps inline dependencies, while the development environment supplies ty's parser dependencies. Unit tests require no network or Rex server.
 
 ## Hosting and cost controls
 
