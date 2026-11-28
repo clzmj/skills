@@ -33,7 +33,9 @@ in Notion and writes `~/.local/state/agent-tickets/<task id>.json`:
 This machine makes no Notion call and holds no Notion token. A record is valid
 when the task id matches, `status` is `Backlog`, `Ready`, `In progress`,
 `In review` or `Blocked`, and `verified_at` is under 24 hours old
-(`GROKBOT_TICKET_MAX_AGE_HOURS` changes the limit).
+(`GROKBOT_TICKET_MAX_AGE_HOURS` can only lower the limit). The file must be a
+regular file (not a symlink), owned by you, with mode `0600`, so the writer has
+to set that mode.
 
 Start runs with `rex-run` (installed to `~/.local/bin`):
 
@@ -43,7 +45,8 @@ rex-run --ticket https://app.notion.com/p/<id> --label <task id> --role normal \
 ```
 
 Optional: `--model` (must be in `claude_models.toml`), `--add-dir`, `--session`,
-`--review` (same label and ticket, edit tools disabled; Bash is not sandboxed),
+`--review` (same label and ticket; disables the edit tools but does **not** block
+writes made through Bash),
 `--no-pr` (the brief needs no PR). It prints `{window_id, block_id, ticket}`.
 Refusal exit codes: 3 task id, 4 no record, 5 invalid record, 6 other task,
 7 closed status, 8 stale, 10 ticket mismatch, 11 bad `--ticket`, 12 model,
@@ -52,11 +55,20 @@ Refusal exit codes: 3 task id, 4 no record, 5 invalid record, 6 other task,
 `ticket_guard.py` hooks block the prompt and deny every tool when
 `GROKBOT_CALLBACK`, `GROKBOT_TASK_ID` or `REX_BLOCK` is set and the record is
 invalid or `GROKBOT_TICKET` does not match it. So **a hand-started `claude` in a
-Rex pane is blocked too**; plain terminals outside Rex are not affected. The
-blocking hooks use `onFailure: "block"` (Claude Code 2.1.295 or later). The
-record is rechecked on every tool call, so a run stops when it expires until
-Dinesh verifies again. This is a guardrail, not a sandbox: a process running as
-the same user can write records. Codex is not guarded.
+Rex pane is blocked too**; plain terminals outside Rex are not affected: the
+installed command is a shell check that exits before uv starts when none of the
+three variables is set. The blocking hooks use `onFailure: "block"` (Claude Code
+2.1.295 or later), so in an enforced session a broken runtime blocks. The record
+is rechecked on every tool call, so a run stops when it expires until Dinesh
+verifies again. This is a guardrail, not a sandbox: a process running as the same
+user can write records. Codex is not guarded.
+
+To remove the guard hooks and the `rex-run` shim (other hooks stay; reinstalling
+adds them back):
+
+```sh
+uv run --script ~/.local/share/agent-tooling/rex/install_hooks.py --uninstall-ticket-guard
+```
 
 ## Grok Bot callbacks
 
@@ -82,12 +94,14 @@ uv run --script ~/.local/share/agent-tooling/rex/grokbot_callback.py test
 ```
 
 `run_finished` and `needs_input` carry `ticket_id`, `ticket_url` and
-`suggested_status` for Dinesh to apply: `Blocked` for `needs_input` or a
-`QUESTION.md` written next to the brief since verification; `In progress` with
-`status_reason` for a failed run, or one that finished with no open PR; `In
-review` (with `pr_url`) for an open PR or a review run; `Done` for a `--no-pr`
-run. A Claude run without a valid ticket sends `run_rejected_no_ticket` with
-`status_reason` instead of a finish.
+`suggested_status` for Dinesh to apply: `Blocked` for a question (not a routine
+approval, which carries no `suggested_status`) or a `QUESTION.md` written next to
+the brief since verification; `In progress` with `status_reason` for a failed
+run, or one that finished with no PR; `In review` (with `pr_url`) for an open PR
+or a review run; `Done` for a `--no-pr` run, or (with `pr_url`) when the PR of the
+current head is already merged. A Claude prompt without a valid ticket sends
+`run_rejected_no_ticket` with `status_reason`, once per session. A run that
+already started still reports its finish if the record ages or closes meanwhile.
 
 Only `run_finished`, `needs_input` and `run_rejected_no_ticket` hooks submit durable spools and launch
 detached HTTP delivery. Every POST wakes a paid Grok Bot routine, so heartbeat

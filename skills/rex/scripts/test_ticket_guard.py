@@ -4,6 +4,7 @@
 # dependencies = []
 # ///
 """Ticket guardrail: launcher refusals, hook enforcement, callback fields, install."""
+
 import json
 import os
 import shlex
@@ -18,6 +19,7 @@ from unittest.mock import patch
 
 import grokbot_callback as callback
 import install_hooks as installer
+import ticket_guard
 
 SCRIPTS = Path(__file__).resolve().parent
 PAGE = "4233f9dc5b7981c3ba8dd57a99b94956"
@@ -29,10 +31,19 @@ TASK = "demo-task"
 def write_record(home, task=TASK, raw=None, age_hours=0.0, **fields):
     path = home / ".local/state/agent-tickets" / f"{task}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    record = {"task_id": task, "ticket_url": URL, "ticket_id": TICKET_ID, "status": "In progress",
-              "verified_at": (datetime.now(UTC) - timedelta(hours=age_hours)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "verified_by": "dinesh", **fields}
+    record = {
+        "task_id": task,
+        "ticket_url": URL,
+        "ticket_id": TICKET_ID,
+        "status": "In progress",
+        "verified_at": (datetime.now(UTC) - timedelta(hours=age_hours)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        ),
+        "verified_by": "dinesh",
+        **fields,
+    }
     path.write_text(raw if raw is not None else json.dumps(record))
+    path.chmod(0o600)
     return path
 
 
@@ -44,16 +55,26 @@ class Sandbox(unittest.TestCase):
         self.bin = self.home / "bin"
         self.bin.mkdir()
         self.rex_log = self.home / "rex.log"
-        self.fake("rex", f'echo "$@" >> {shlex.quote(str(self.rex_log))}\n'
-                         'echo \'{"window_id": "w1", "block_ids": ["b1"]}\'\n')
-        self.fake("claude", 'env > "$HOME/claude.env"\nprintf "%s\\n" "$@" > "$HOME/claude.args"\n')
+        self.fake(
+            "rex",
+            f'echo "$@" >> {shlex.quote(str(self.rex_log))}\n'
+            'echo \'{"window_id": "w1", "block_ids": ["b1"]}\'\n',
+        )
+        self.fake(
+            "claude",
+            'env > "$HOME/claude.env"\nprintf "%s\\n" "$@" > "$HOME/claude.args"\n',
+        )
         self.worktree = self.home / "work tree"
         self.worktree.mkdir()
         self.brief = self.home / "brief dir" / "brief.md"
         self.brief.parent.mkdir()
         self.brief.write_text("do it")
-        self.environment = {"HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin",
-                            "REX_SERVER": "unix:///nowhere", "REX_VISIBLE_STATE_DIR": str(self.home / "state")}
+        self.environment = {
+            "HOME": str(self.home),
+            "PATH": f"{self.bin}:/usr/bin:/bin",
+            "REX_SERVER": "unix:///nowhere",
+            "REX_VISIBLE_STATE_DIR": str(self.home / "state"),
+        }
 
     def fake(self, name, body):
         path = self.bin / name
@@ -63,11 +84,24 @@ class Sandbox(unittest.TestCase):
 
 class LauncherTests(Sandbox):
     def launch(self, *extra, **overrides):
-        options = {"ticket": URL, "label": TASK, "role": "normal", "worktree": str(self.worktree),
-                   "brief": str(self.brief), "callback": "dinesh", "session": "s1", **overrides}
+        options = {
+            "ticket": URL,
+            "label": TASK,
+            "role": "normal",
+            "worktree": str(self.worktree),
+            "brief": str(self.brief),
+            "callback": "dinesh",
+            "session": "s1",
+            **overrides,
+        }
         argv = [item for key, value in options.items() for item in (f"--{key}", value)]
-        return subprocess.run([sys.executable, str(SCRIPTS / "rex_run.py"), *argv, *extra],
-                              env=self.environment, capture_output=True, text=True, check=False)
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS / "rex_run.py"), *argv, *extra],
+            env=self.environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
 
     def assert_refused(self, result, code, text):
         self.assertEqual(result.returncode, code, result.stderr)
@@ -100,8 +134,14 @@ class LauncherTests(Sandbox):
         self.assert_refused(self.launch(), 8, "older than")
 
     def test_refuses_corrupt_record(self):
-        for fields in ({"raw": "{"}, {"raw": "[]"}, {"status": "Archived"}, {"verified_by": "me"},
-                       {"verified_at": "2026-01-01T00:00:00"}, {"ticket_url": "https://app.notion.com/p/" + "0" * 32}):
+        for fields in (
+            {"raw": "{"},
+            {"raw": "[]"},
+            {"status": "Archived"},
+            {"verified_by": "me"},
+            {"verified_at": "2026-01-01T00:00:00"},
+            {"ticket_url": "https://app.notion.com/p/" + "0" * 32},
+        ):
             write_record(self.home, **fields)
             self.assert_refused(self.launch(), 5, "invalid")
 
@@ -112,22 +152,47 @@ class LauncherTests(Sandbox):
         write_record(self.home)
         self.assert_refused(self.launch(model="gpt"), 12, "model")
         self.assert_refused(self.launch(brief=str(self.home / "none.md")), 13, "brief")
-        self.assert_refused(self.launch(worktree=str(self.home / "none")), 13, "worktree")
+        self.assert_refused(
+            self.launch(worktree=str(self.home / "none")), 13, "worktree"
+        )
 
     def test_valid_record_opens_a_tab_that_exports_the_ticket(self):
         write_record(self.home)
         result = self.launch()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), {"window_id": "w1", "block_id": "b1",
-                                                     "ticket": {"id": TICKET_ID, "url": URL}})
+        self.assertEqual(
+            json.loads(result.stdout),
+            {
+                "window_id": "w1",
+                "block_id": "b1",
+                "ticket": {"id": TICKET_ID, "url": URL},
+            },
+        )
         logged = self.rex_log.read_text()
-        self.assertIn(f"window new -s s1 {TASK} -c {self.worktree} --focus=false --keep-open --json -- /bin/sh", logged)
+        self.assertIn(
+            f"window new -s s1 {TASK} -c {self.worktree} --focus=false --keep-open --json -- /bin/sh",
+            logged,
+        )
         script = self.home / "state" / f"rex-run-{TASK}.sh"
         self.assertEqual(stat.S_IMODE(script.stat().st_mode), 0o700)
-        subprocess.run(["/bin/sh", str(script)], env={**self.environment, "GROKBOT_NO_PR": "1"}, check=True)
-        environment = dict(line.split("=", 1) for line in (self.home / "claude.env").read_text().splitlines() if "=" in line)
-        self.assertEqual((environment["GROKBOT_TICKET"], environment["GROKBOT_TICKET_URL"]), (TICKET_ID, URL))
-        self.assertEqual((environment["GROKBOT_TASK_ID"], environment["GROKBOT_CALLBACK"]), (TASK, "dinesh"))
+        subprocess.run(
+            ["/bin/sh", str(script)],
+            env={**self.environment, "GROKBOT_NO_PR": "1"},
+            check=True,
+        )
+        environment = dict(
+            line.split("=", 1)
+            for line in (self.home / "claude.env").read_text().splitlines()
+            if "=" in line
+        )
+        self.assertEqual(
+            (environment["GROKBOT_TICKET"], environment["GROKBOT_TICKET_URL"]),
+            (TICKET_ID, URL),
+        )
+        self.assertEqual(
+            (environment["GROKBOT_TASK_ID"], environment["GROKBOT_CALLBACK"]),
+            (TASK, "dinesh"),
+        )
         self.assertEqual(environment["GROKBOT_BRIEF"], str(self.brief))
         self.assertNotIn("GROKBOT_NO_PR", environment)
         arguments = (self.home / "claude.args").read_text().splitlines()
@@ -141,7 +206,12 @@ class LauncherTests(Sandbox):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"{TASK}-review", self.rex_log.read_text())
         script = (self.home / "state" / f"rex-run-{TASK}-review.sh").read_text()
-        for expected in ("--model opus", "--disallowedTools", "GROKBOT_REVIEW=1", "GROKBOT_NO_PR=1"):
+        for expected in (
+            "--model opus",
+            "--disallowedTools",
+            "GROKBOT_REVIEW=1",
+            "GROKBOT_NO_PR=1",
+        ):
             self.assertIn(expected, script)
 
     def test_rex_failure_is_reported(self):
@@ -154,32 +224,56 @@ class LauncherTests(Sandbox):
 
 class HookTests(Sandbox):
     def hook(self, event, raw=None, **environment):
-        data = raw if raw is not None else json.dumps({"hook_event_name": event, "tool_name": "Bash"})
-        return subprocess.run([sys.executable, str(SCRIPTS / "ticket_guard.py"), "hook"], input=data,
-                              env={"HOME": str(self.home), "PATH": "/usr/bin:/bin", **environment},
-                              capture_output=True, text=True, check=False)
+        data = (
+            raw
+            if raw is not None
+            else json.dumps({"hook_event_name": event, "tool_name": "Bash"})
+        )
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS / "ticket_guard.py"), "hook"],
+            input=data,
+            env={"HOME": str(self.home), "PATH": "/usr/bin:/bin", **environment},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
 
     def assert_blocked(self, **environment):
         prompt = self.hook("UserPromptSubmit", **environment)
         self.assertEqual(prompt.returncode, 0, prompt.stderr)
         self.assertEqual(json.loads(prompt.stdout)["decision"], "block")
-        tool = json.loads(self.hook("PreToolUse", **environment).stdout)["hookSpecificOutput"]
-        self.assertEqual((tool["hookEventName"], tool["permissionDecision"]), ("PreToolUse", "deny"))
+        tool = json.loads(self.hook("PreToolUse", **environment).stdout)[
+            "hookSpecificOutput"
+        ]
+        self.assertEqual(
+            (tool["hookEventName"], tool["permissionDecision"]), ("PreToolUse", "deny")
+        )
         self.assertTrue(tool["permissionDecisionReason"])
 
     VALID = {"GROKBOT_TASK_ID": TASK, "GROKBOT_TICKET": TICKET_ID}
 
     def test_enforced_sessions_without_a_ticket_are_blocked(self):
-        for environment in ({"GROKBOT_CALLBACK": "dinesh"}, {"GROKBOT_TASK_ID": TASK}, {"REX_BLOCK": "block:1"}):
+        for environment in (
+            {"GROKBOT_CALLBACK": "dinesh"},
+            {"GROKBOT_TASK_ID": TASK},
+            {"REX_BLOCK": "block:1"},
+        ):
             self.assert_blocked(**environment)
 
     def test_record_failures_are_blocked(self):
         self.assert_blocked(**self.VALID)  # missing record
-        for fields in ({"raw": "{"}, {"task_id": "other"}, {"status": "Done"}, {"age_hours": 25}):
+        for fields in (
+            {"raw": "{"},
+            {"task_id": "other"},
+            {"status": "Done"},
+            {"age_hours": 25},
+        ):
             write_record(self.home, **fields)
             self.assert_blocked(**self.VALID)
         write_record(self.home)
-        self.assert_blocked(GROKBOT_TASK_ID=TASK)  # record alone, not launched with the ticket
+        self.assert_blocked(
+            GROKBOT_TASK_ID=TASK
+        )  # record alone, not launched with the ticket
         self.assert_blocked(GROKBOT_TASK_ID=TASK, GROKBOT_TICKET="0" * 32)
 
     def test_valid_ticket_is_allowed_without_granting_permission(self):
@@ -187,18 +281,44 @@ class HookTests(Sandbox):
         for event in ("UserPromptSubmit", "PreToolUse"):
             result = self.hook(event, **self.VALID)
             self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
-        context = json.loads(self.hook("SessionStart", **self.VALID).stdout)["hookSpecificOutput"]
+        context = json.loads(self.hook("SessionStart", **self.VALID).stdout)[
+            "hookSpecificOutput"
+        ]
         self.assertIn(URL, context["additionalContext"])
 
-    def test_age_limit_is_configurable(self):
+    def test_age_limit_can_only_be_lowered(self):
         write_record(self.home, age_hours=25)
-        self.assertEqual(self.hook("PreToolUse", GROKBOT_TICKET_MAX_AGE_HOURS="48", **self.VALID).stdout, "")
+        self.assert_blocked(GROKBOT_TICKET_MAX_AGE_HOURS="48", **self.VALID)
+        write_record(self.home, age_hours=2)
+        self.assert_blocked(GROKBOT_TICKET_MAX_AGE_HOURS="1", **self.VALID)
         self.assert_blocked(GROKBOT_TICKET_MAX_AGE_HOURS="inf", **self.VALID)
+
+    def test_record_must_be_a_private_regular_file(self):
+        path = write_record(self.home)
+        for mode in (0o644, 0o620, 0o400):
+            path.chmod(mode)
+            self.assert_blocked(**self.VALID)
+        path.chmod(0o600)
+        target = path.with_name("real.json")
+        path.rename(target)
+        path.symlink_to(target)
+        self.assert_blocked(**self.VALID)
+
+    def test_record_owned_by_another_user_is_refused(self):
+        write_record(self.home)
+        with (
+            patch.object(ticket_guard.Path, "home", return_value=self.home),
+            patch.object(ticket_guard.os, "getuid", return_value=os.getuid() + 1),
+            self.assertRaises(ticket_guard.TicketError),
+        ):
+            ticket_guard.load(TASK)
 
     def test_unenforced_session_is_untouched(self):
         for event in ("SessionStart", "UserPromptSubmit", "PreToolUse"):
             result = self.hook(event)
-            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+            self.assertEqual(
+                (result.returncode, result.stdout, result.stderr), (0, "", "")
+            )
         self.assertEqual(self.hook("", raw="not json").returncode, 0)
 
     def test_guard_crash_fails_closed_when_enforced(self):
@@ -210,20 +330,40 @@ class CallbackTicketTests(Sandbox):
     def setUp(self):
         super().setUp()
         self.spooled = []
-        environment = {"HOME": str(self.home), "GROKBOT_CALLBACK": "dinesh", "GROKBOT_TASK_ID": TASK,
-                       "GROKBOT_TICKET": TICKET_ID, "GROKBOT_BRIEF": str(self.brief)}
-        for item in (patch.dict(os.environ, environment, clear=True),
-                     patch.object(callback.rex, "STATE", self.home / "state"),
-                     patch.object(callback, "git_metadata", return_value={"repo": str(self.worktree), "branch": "feat", "head_sha": "abc"}),
-                     patch.object(callback, "spool", side_effect=self.spooled.append)):
+        environment = {
+            "HOME": str(self.home),
+            "GROKBOT_CALLBACK": "dinesh",
+            "GROKBOT_TASK_ID": TASK,
+            "GROKBOT_TICKET": TICKET_ID,
+            "GROKBOT_BRIEF": str(self.brief),
+        }
+        for item in (
+            patch.dict(os.environ, environment, clear=True),
+            patch.object(callback.rex, "STATE", self.home / "state"),
+            patch.object(
+                callback,
+                "git_metadata",
+                return_value={
+                    "repo": str(self.worktree),
+                    "branch": "feat",
+                    "head_sha": "abc",
+                },
+            ),
+            patch.object(callback, "spool", side_effect=self.spooled.append),
+        ):
             item.start()
             self.addCleanup(item.stop)
 
-    def finish(self, session="f0578d19", gh=(0, "[]"), name="Stop", agent="claude", **fields):
+    def finish(
+        self, session="f0578d19", gh=(0, "[]"), name="Stop", agent="claude", **fields
+    ):
         base = {"session_id": session, "cwd": str(self.worktree)}
         callback.notify(agent, {**base, "hook_event_name": "UserPromptSubmit"})
         self.spooled.clear()
-        callback.notify(agent, {**base, "hook_event_name": name, "last_assistant_message": "ok", **fields})
+        callback.notify(
+            agent,
+            {**base, "hook_event_name": name, "last_assistant_message": "ok", **fields},
+        )
         return self.body(gh)
 
     def body(self, gh=(0, "[]")):
@@ -232,21 +372,31 @@ class CallbackTicketTests(Sandbox):
             return callback.payload(self.spooled[-1])
 
     def assert_suggested(self, body, status, reason=False):
-        self.assertEqual((body["ticket_id"], body["ticket_url"], body["suggested_status"]), (TICKET_ID, URL, status))
+        self.assertEqual(
+            (body["ticket_id"], body["ticket_url"], body["suggested_status"]),
+            (TICKET_ID, URL, status),
+        )
         self.assertEqual("status_reason" in body, reason)
 
     def test_open_pr_suggests_in_review(self):
         write_record(self.home)
-        body = self.finish(gh=(0, '[{"url": "https://github.com/o/r/pull/1"}]'))
+        body = self.finish(
+            gh=(0, '[{"url": "https://github.com/o/r/pull/1", "state": "OPEN"}]')
+        )
         self.assert_suggested(body, "In review")
-        self.assertEqual((body["event"], body["pr_url"]), ("run_finished", "https://github.com/o/r/pull/1"))
+        self.assertEqual(
+            (body["event"], body["pr_url"]),
+            ("run_finished", "https://github.com/o/r/pull/1"),
+        )
 
     def test_no_pr_brief_suggests_done_and_otherwise_in_progress(self):
         write_record(self.home)
         body = self.finish(session="a")
         self.assert_suggested(body, "In progress", reason=True)
         self.assertNotIn("pr_url", body)
-        self.assert_suggested(self.finish(session="b", gh=(1, "")), "In progress", reason=True)
+        self.assert_suggested(
+            self.finish(session="b", gh=(1, "")), "In progress", reason=True
+        )
         with patch.dict(os.environ, {"GROKBOT_NO_PR": "1"}):
             self.assert_suggested(self.finish(session="c"), "Done")
         with patch.dict(os.environ, {"GROKBOT_REVIEW": "1"}):
@@ -261,30 +411,210 @@ class CallbackTicketTests(Sandbox):
         os.utime(self.brief.parent / "QUESTION.md", (4_000_000_000, 4_000_000_000))
         self.assert_suggested(self.finish(session="b"), "Blocked", reason=True)
 
-    def test_needs_input_suggests_blocked(self):
+    def test_only_questions_suggest_blocked(self):
         write_record(self.home)
-        body = self.finish(name="PermissionRequest", tool_name="Bash", tool_input={"command": "x"})
-        self.assertEqual(body["event"], "needs_input")
-        self.assert_suggested(body, "Blocked")
+        body = self.finish(
+            session="a",
+            name="PermissionRequest",
+            tool_name="Bash",
+            tool_input={"command": "x"},
+        )
+        self.assertEqual((body["event"], body["ticket_id"]), ("needs_input", TICKET_ID))
+        self.assertNotIn("suggested_status", body)
+        self.assert_suggested(
+            self.finish(
+                session="b",
+                name="PermissionRequest",
+                tool_name="AskUserQuestion",
+                tool_input={"questions": []},
+            ),
+            "Blocked",
+        )
+        self.assert_suggested(
+            self.finish(
+                session="c",
+                name="Notification",
+                notification_type="elicitation_dialog",
+                message="which?",
+            ),
+            "Blocked",
+        )
+
+    def test_merged_pr_of_this_head_suggests_done_and_open_wins(self):
+        write_record(self.home)
+        merged = {
+            "url": "https://github.com/o/r/pull/1",
+            "state": "MERGED",
+            "headRefOid": "abc",
+        }
+        older = {**merged, "url": "https://github.com/o/r/pull/0", "headRefOid": "old"}
+        closed = {**merged, "state": "CLOSED"}
+        opened = {**merged, "url": "https://github.com/o/r/pull/2", "state": "OPEN"}
+        body = self.finish(session="a", gh=(0, json.dumps([merged])))
+        self.assert_suggested(body, "Done")
+        self.assertEqual(body["pr_url"], merged["url"])
+        body = self.finish(session="b", gh=(0, json.dumps([merged, opened])))
+        self.assert_suggested(body, "In review")
+        self.assertEqual(body["pr_url"], opened["url"])
+        body = self.finish(session="c", gh=(0, json.dumps([older, closed])))
+        self.assert_suggested(body, "In progress", reason=True)
+        self.assertNotIn("pr_url", body)
+        with patch.object(
+            callback.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess([], 0, "[]", ""),
+        ) as run:
+            callback.payload(self.spooled[-1])
+        self.assertIn("all", run.call_args.args[0])
 
     def test_enforced_run_without_ticket_is_rejected_not_finished(self):
-        callback.notify("claude", {"hook_event_name": "UserPromptSubmit", "session_id": "a", "cwd": str(self.worktree)})
-        callback.notify("claude", {"hook_event_name": "Stop", "session_id": "a", "cwd": str(self.worktree)})
-        self.assertEqual({item["event"] for item in self.spooled}, {"run_rejected_no_ticket"})
+        callback.notify(
+            "claude",
+            {
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "a",
+                "cwd": str(self.worktree),
+            },
+        )
+        callback.notify(
+            "claude",
+            {"hook_event_name": "Stop", "session_id": "a", "cwd": str(self.worktree)},
+        )
+        self.assertEqual(
+            {item["event"] for item in self.spooled}, {"run_rejected_no_ticket"}
+        )
         body = self.body()
-        self.assertEqual((body["event"], body["status"]), ("run_rejected_no_ticket", "failed"))
+        self.assertEqual(
+            (body["event"], body["status"]), ("run_rejected_no_ticket", "failed")
+        )
         self.assertIn("no ticket record", body["status_reason"])
         self.assertNotIn("suggested_status", body)
 
-    def test_expired_ticket_at_stop_is_rejected(self):
+    def notify(self, name, **fields):
+        callback.notify(
+            "claude",
+            {
+                "hook_event_name": name,
+                "session_id": "a",
+                "cwd": str(self.worktree),
+                **fields,
+            },
+        )
+
+    def test_record_aging_or_closing_mid_run_still_finishes_once(self):
+        for fields in ({"age_hours": 25}, {"status": "Done"}):
+            with (
+                self.subTest(fields=fields),
+                patch.object(
+                    callback.rex,
+                    "STATE",
+                    self.home / f"state-{len(fields)}-{'status' in fields}",
+                ),
+            ):
+                write_record(self.home)
+                self.notify("UserPromptSubmit")
+                self.spooled.clear()
+                write_record(self.home, **fields)
+                self.notify("Stop", last_assistant_message="ok")
+                self.assertEqual(
+                    [item["event"] for item in self.spooled], ["run_finished"]
+                )
+                self.assert_suggested(
+                    self.body(gh=(0, '[{"url": "u", "state": "OPEN"}]')), "In review"
+                )
+                self.assertEqual(self.body()["ticket_url"], URL)
+
+    def test_idle_release_and_superseding_stop_on_an_aged_record_stay_finished(self):
         write_record(self.home)
-        callback.notify("claude", {"hook_event_name": "UserPromptSubmit", "session_id": "a", "cwd": str(self.worktree)})
+        self.notify("UserPromptSubmit")
+        self.spooled.clear()
         write_record(self.home, age_hours=25)
-        callback.notify("claude", {"hook_event_name": "Stop", "session_id": "a", "cwd": str(self.worktree)})
-        self.assertEqual([item["event"] for item in self.spooled], ["run_rejected_no_ticket"])
+        task = [{"id": "shell-1", "status": "running", "type": "shell"}]
+        self.notify("Stop", background_tasks=task, last_assistant_message="waiting")
+        self.notify("Notification", notification_type="idle_prompt")
+        self.notify("Stop", last_assistant_message="ok")
+        self.assertEqual(
+            [
+                (item["event"], item.get("revision", 0), "ticket" in item)
+                for item in self.spooled
+            ],
+            [("run_finished", 0, True), ("run_finished", 1, True)],
+        )
+
+    def test_rejection_is_reported_once_per_session(self):
+        for _ in range(3):
+            self.notify("UserPromptSubmit")
+        self.assertEqual(
+            [item["event"] for item in self.spooled], ["run_rejected_no_ticket"]
+        )
 
     def test_codex_runs_are_not_rejected(self):
         self.assertEqual(self.finish(agent="codex")["event"], "run_finished")
+
+
+class InstalledCommandTests(Sandbox):
+    """Runs the exact command strings written to settings.json, as the host shell would."""
+
+    def commands(self, uv):
+        with patch.object(installer.shutil, "which", return_value=str(uv)):
+            installer.install(self.home, ["claude-code"])
+        hooks = json.loads((self.home / ".claude/settings.json").read_text())["hooks"]
+        return {
+            event: handler
+            for event, groups in hooks.items()
+            for group in groups
+            for handler in group["hooks"]
+            if "ticket_guard.py" in handler["command"]
+        }
+
+    def run_hook(self, handler, event, **environment):
+        return subprocess.run(
+            ["/bin/sh", "-c", handler["command"]],
+            input=json.dumps({"hook_event_name": event}),
+            env={"HOME": str(self.home), "PATH": "/usr/bin:/bin", **environment},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_broken_runtime_fails_open_when_unenforced_and_closed_when_enforced(self):
+        handlers = self.commands(self.home / "gone/uv")
+        for event, handler in handlers.items():
+            result = self.run_hook(handler, event)
+            self.assertEqual(
+                (result.returncode, result.stdout, result.stderr), (0, "", ""), event
+            )
+        for name in ticket_guard.ENFORCING_ENV:
+            for event in ("UserPromptSubmit", "PreToolUse"):
+                self.assertNotEqual(
+                    self.run_hook(handlers[event], event, **{name: "x"}).returncode, 0
+                )
+                self.assertEqual(handlers[event]["onFailure"], "block")
+
+    def test_uv_is_spawned_only_for_enforced_sessions_which_are_still_blocked(self):
+        marker = self.home / "spawned"
+        self.fake(
+            "uv",
+            f'touch {shlex.quote(str(marker))}\nshift 2\nexec {shlex.quote(sys.executable)} "$@"\n',
+        )
+        handlers = self.commands(self.bin / "uv")
+        self.assertEqual(
+            self.run_hook(handlers["PreToolUse"], "PreToolUse").returncode, 0
+        )
+        self.assertFalse(marker.exists(), "an unenforced tool call must not start uv")
+        result = self.run_hook(
+            handlers["PreToolUse"], "PreToolUse", REX_BLOCK="block:1"
+        )
+        self.assertTrue(marker.exists())
+        self.assertEqual(
+            json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"],
+            "deny",
+            result.stderr,
+        )
+        result = self.run_hook(
+            handlers["UserPromptSubmit"], "UserPromptSubmit", GROKBOT_CALLBACK="dinesh"
+        )
+        self.assertEqual(json.loads(result.stdout)["decision"], "block", result.stderr)
 
 
 class InstallTests(unittest.TestCase):
@@ -293,17 +623,120 @@ class InstallTests(unittest.TestCase):
             home = Path(folder)
             with patch.object(installer.shutil, "which", return_value="/opt/tools/uv"):
                 installer.install(home, ["claude-code"])
-                self.assertEqual(installer.install(home, ["claude-code"])["changed"], [])
+                self.assertEqual(
+                    installer.install(home, ["claude-code"])["changed"], []
+                )
             hooks = json.loads((home / ".claude/settings.json").read_text())["hooks"]
-            guards = {event: (group.get("matcher"), handler.get("onFailure"))
-                      for event, groups in hooks.items() for group in groups for handler in group["hooks"]
-                      if "ticket_guard.py" in handler["command"]}
-            self.assertEqual(guards, {"SessionStart": (None, None), "UserPromptSubmit": (None, "block"),
-                                      "PreToolUse": ("*", "block")})
+            guards = {
+                event: (group.get("matcher"), handler.get("onFailure"))
+                for event, groups in hooks.items()
+                for group in groups
+                for handler in group["hooks"]
+                if "ticket_guard.py" in handler["command"]
+            }
+            self.assertEqual(
+                guards,
+                {
+                    "SessionStart": (None, None),
+                    "UserPromptSubmit": (None, "block"),
+                    "PreToolUse": ("*", "block"),
+                },
+            )
             shim = home / ".local/bin/rex-run"
             self.assertTrue(os.access(shim, os.X_OK))
-            self.assertIn(str(home / ".local/share/agent-tooling/rex/rex_run.py"), shim.read_text())
-            self.assertTrue((home / ".local/share/agent-tooling/rex/ticket_guard.py").exists())
+            self.assertIn(
+                str(home / ".local/share/agent-tooling/rex/rex_run.py"),
+                shim.read_text(),
+            )
+            self.assertTrue(
+                (home / ".local/share/agent-tooling/rex/ticket_guard.py").exists()
+            )
+
+    def test_upgrade_keeps_user_hooks_and_makes_the_old_guard_fail_closed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            old = f"env GROKBOT_QE=0 /opt/tools/uv run --script {home}/.local/share/agent-tooling/rex/ticket_guard.py hook"
+            mine = {"type": "command", "command": "echo mine /tmp/ticket_guard.py"}
+            settings = home / ".claude/settings.json"
+            settings.parent.mkdir()
+            settings.write_text(
+                json.dumps(
+                    {
+                        "model": "opus",
+                        "hooks": {
+                            "PreToolUse": [
+                                {
+                                    "matcher": "*",
+                                    "hooks": [
+                                        mine,
+                                        {"type": "command", "command": old},
+                                    ],
+                                }
+                            ],
+                            "Stop": [{"hooks": [mine]}],
+                        },
+                    }
+                )
+            )
+            with patch.object(installer.shutil, "which", return_value="/opt/tools/uv"):
+                installer.install(home, ["claude-code"])
+            data = json.loads(settings.read_text())
+            guards = [
+                handler
+                for group in data["hooks"]["PreToolUse"]
+                for handler in group["hooks"]
+                if handler["command"].endswith("/rex/ticket_guard.py")
+            ]
+            self.assertEqual(
+                [handler.get("onFailure") for handler in guards], ["block"]
+            )
+            self.assertNotIn(old, settings.read_text())
+            for event in ("PreToolUse", "Stop"):
+                self.assertIn(
+                    mine,
+                    [
+                        handler
+                        for group in data["hooks"][event]
+                        for handler in group["hooks"]
+                    ],
+                )
+
+            installer.uninstall_ticket_guard(home)
+            data = json.loads(settings.read_text())
+            commands = [
+                handler["command"]
+                for groups in data["hooks"].values()
+                for group in groups
+                for handler in group["hooks"]
+            ]
+            self.assertFalse(
+                [command for command in commands if "/rex/ticket_guard.py" in command]
+            )
+            self.assertEqual(commands.count(mine["command"]), 2)
+            self.assertTrue(
+                any("claude_sessions.py" in command for command in commands)
+            )
+            self.assertEqual(data["model"], "opus")
+            self.assertFalse((home / ".local/bin/rex-run").exists())
+            self.assertEqual(installer.uninstall_ticket_guard(home), [])
+
+    def test_foreign_rex_run_is_backed_up_and_survives_uninstall(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            shim = home / ".local/bin/rex-run"
+            shim.parent.mkdir(parents=True)
+            shim.write_text("mine")
+            installer.uninstall_ticket_guard(home)
+            self.assertEqual(shim.read_text(), "mine")
+            with patch.object(installer.shutil, "which", return_value="/opt/tools/uv"):
+                installer.install(home, ["claude-code"])
+            self.assertEqual(
+                [
+                    path.read_text()
+                    for path in shim.parent.glob("rex-run.agent-tooling-backup-*")
+                ],
+                ["mine"],
+            )
 
     def test_codex_only_install_adds_no_guard_or_shim(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -9,11 +9,16 @@ Dinesh verifies the ticket in Notion and writes
 ~/.local/state/agent-tickets/<GROKBOT_TASK_ID>.json. This only reads that file:
 no network and no token. It is a guardrail, not a sandbox: a process running as
 the same user can write the record.
+
+The installed hook command runs this only for enforced sessions, after a shell
+pre-check on ENFORCING_ENV, so a broken runtime cannot block other sessions.
 """
+
 import json
 import math
 import os
 import re
+import stat
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -31,7 +36,9 @@ CLOCK_SKEW = timedelta(minutes=5)
 VERIFIER = "dinesh"
 NOTION_HOSTS = ("app.notion.com", "notion.so", "www.notion.so")
 TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}")
-PAGE_ID = re.compile(r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
+PAGE_ID = re.compile(
+    r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE
+)
 
 
 class TicketStatus(StrEnum):
@@ -106,37 +113,78 @@ def max_age(environment: Mapping[str, str]) -> timedelta:
         hours = float(environment.get(MAX_AGE_ENV, DEFAULT_MAX_AGE_HOURS))
     except ValueError:
         hours = DEFAULT_MAX_AGE_HOURS
-    return timedelta(hours=hours if math.isfinite(hours) and 0 < hours <= 24 * 365 else 0)
+    return timedelta(
+        hours=min(hours, DEFAULT_MAX_AGE_HOURS)
+        if math.isfinite(hours) and hours > 0
+        else 0
+    )
 
 
-def load(task_id: str, environment: Mapping[str, str] = os.environ) -> Ticket:
-    """The verified, open, fresh ticket for a task, or TicketError."""
+def read_private(path: Path) -> str:
+    """Text of a regular, non-symlink 0600 file owned by this user, else PermissionError."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor) as stream:
+        info = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o600
+        ):
+            raise PermissionError(path)
+        return stream.read()
+
+
+def load(
+    task_id: str, environment: Mapping[str, str] = os.environ, *, current: bool = True
+) -> Ticket:
+    """The verified ticket for a task, or TicketError. `current` also requires it open and fresh."""
     if not TASK_ID.fullmatch(task_id):
-        raise TicketError(Refusal.BAD_TASK_ID, "GROKBOT_TASK_ID is not a usable task id")
+        raise TicketError(
+            Refusal.BAD_TASK_ID, "GROKBOT_TASK_ID is not a usable task id"
+        )
     path = record_path(task_id)
     try:
-        record = json.loads(path.read_text())
+        record = json.loads(read_private(path))
     except FileNotFoundError:
-        raise TicketError(Refusal.NO_RECORD, f"no ticket record at {path}; Dinesh must verify the ticket first") from None
+        raise TicketError(
+            Refusal.NO_RECORD,
+            f"no ticket record at {path}; Dinesh must verify the ticket first",
+        ) from None
     except (OSError, ValueError, RecursionError):
-        raise TicketError(Refusal.BAD_RECORD, f"invalid ticket record {path}: unreadable or not JSON") from None
+        raise TicketError(
+            Refusal.BAD_RECORD,
+            f"invalid ticket record {path}: must be your own 0600 file (no symlink) holding JSON",
+        ) from None
     try:
         if record["task_id"] != task_id:
-            raise TicketError(Refusal.WRONG_TASK, f"ticket record {path} is for another task id")
+            raise TicketError(
+                Refusal.WRONG_TASK, f"ticket record {path} is for another task id"
+            )
         status = TicketStatus(record["status"])
         verified_at = datetime.fromisoformat(record["verified_at"])
         identifier, url = record["ticket_id"], record["ticket_url"]
-        if (verified_at.tzinfo is None or record["verified_by"] != VERIFIER or not page_id(identifier)
-                or not url.startswith("https://") or page_id(url) != page_id(identifier)):
+        if (
+            verified_at.tzinfo is None
+            or record["verified_by"] != VERIFIER
+            or not page_id(identifier)
+            or not url.startswith("https://")
+            or page_id(url) != page_id(identifier)
+        ):
             raise ValueError
     except (KeyError, TypeError, ValueError, AttributeError):
-        raise TicketError(Refusal.BAD_RECORD, f"invalid ticket record {path}: missing or malformed fields") from None
-    if status in CLOSED:
+        raise TicketError(
+            Refusal.BAD_RECORD,
+            f"invalid ticket record {path}: missing or malformed fields",
+        ) from None
+    if current and status in CLOSED:
         raise TicketError(Refusal.CLOSED_STATUS, f"ticket status is {status.value}")
     age = datetime.now(UTC) - verified_at
     limit = max_age(environment)
-    if age >= limit or age < -CLOCK_SKEW:
-        raise TicketError(Refusal.STALE, f"ticket verification is older than {limit} or in the future; ask Dinesh to verify again")
+    if current and (age >= limit or age < -CLOCK_SKEW):
+        raise TicketError(
+            Refusal.STALE,
+            f"ticket verification is older than {limit} or in the future; ask Dinesh to verify again",
+        )
     return Ticket(task_id, identifier, url, status, verified_at)
 
 
@@ -145,17 +193,21 @@ def enforced(environment: Mapping[str, str] = os.environ) -> bool:
     return any(environment.get(name) for name in ENFORCING_ENV)
 
 
-def session_ticket(environment: Mapping[str, str] = os.environ) -> Ticket:
+def session_ticket(
+    environment: Mapping[str, str] = os.environ, *, current: bool = True
+) -> Ticket:
     """The record must be valid and this session must have been launched with it."""
     task_id = environment.get("GROKBOT_TASK_ID", "")
     if not task_id:
         raise TicketError(Refusal.NO_TICKET_ENV, "GROKBOT_TASK_ID is not set")
-    ticket = load(task_id, environment)
+    ticket = load(task_id, environment, current=current)
     launched = page_id(environment.get("GROKBOT_TICKET", ""))
     if not launched:
         raise TicketError(Refusal.NO_TICKET_ENV, "GROKBOT_TICKET is not set")
     if launched != page_id(ticket.id):
-        raise TicketError(Refusal.TICKET_MISMATCH, "GROKBOT_TICKET does not match the ticket record")
+        raise TicketError(
+            Refusal.TICKET_MISMATCH, "GROKBOT_TICKET does not match the ticket record"
+        )
     return ticket
 
 
@@ -165,7 +217,11 @@ def _specific(event: HookEvent, **fields: str) -> dict:
 
 def hook(event: object, environment: Mapping[str, str] = os.environ) -> dict | None:
     """Hook output, or None to stay out of the way (never grants permission)."""
-    if event not in (HookEvent.SESSION_START, HookEvent.USER_PROMPT_SUBMIT, HookEvent.PRE_TOOL_USE):
+    if event not in (
+        HookEvent.SESSION_START,
+        HookEvent.USER_PROMPT_SUBMIT,
+        HookEvent.PRE_TOOL_USE,
+    ):
         return None
     event = HookEvent(event)
     try:
@@ -175,10 +231,14 @@ def hook(event: object, environment: Mapping[str, str] = os.environ) -> dict | N
         if event == HookEvent.USER_PROMPT_SUBMIT:
             return {"decision": "block", "reason": reason}
         if event == HookEvent.PRE_TOOL_USE:
-            return _specific(event, permissionDecision="deny", permissionDecisionReason=reason)
+            return _specific(
+                event, permissionDecision="deny", permissionDecisionReason=reason
+            )
         return _specific(event, additionalContext=reason)
     if event == HookEvent.SESSION_START:
-        return _specific(event, additionalContext=f"Notion ticket for this run: {ticket.url}")
+        return _specific(
+            event, additionalContext=f"Notion ticket for this run: {ticket.url}"
+        )
     return None
 
 

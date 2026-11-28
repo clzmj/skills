@@ -20,6 +20,11 @@ from pathlib import Path
 
 from agent_types import HookEvent
 from question_model import FLAG_ENV
+from ticket_guard import ENFORCING_ENV
+
+GUARD_SCRIPT = "ticket_guard.py"
+# Runs in the host's shell before uv, so a broken runtime cannot block an unenforced session.
+GUARD_PRECHECK = f'[ -n "{"".join("$" + name for name in ENFORCING_ENV)}" ] || exit 0; exec '
 
 
 class QuestionEscalation(StrEnum):
@@ -73,11 +78,14 @@ def owned_handler(command, script, home, root):
         words = shlex.split(command)
     except ValueError:
         return False
-    try:
-        hook_index = words.index("hook", 2)
-    except ValueError:
-        return False
-    path = Path(words[hook_index - 1])
+    if script == GUARD_SCRIPT and words and Path(words[-1]).name == script:
+        path = Path(words[-1])  # The guard takes no argv; older installs passed "hook".
+    else:
+        try:
+            hook_index = words.index("hook", 2)
+        except ValueError:
+            return False
+        path = Path(words[hook_index - 1])
     if path.name != script or not path.is_absolute():
         return False
     return (path.parent == root or path.parent == home / "Developer/tools/rex-visible"
@@ -126,7 +134,10 @@ def _hook_specs(codex):
 
 def _command(spec, root, uv, agent, question_escalation: QuestionEscalation = QuestionEscalation.OFF):
     words = ["env", f"{FLAG_ENV}={question_escalation.environment_value}",
-             uv, "run", "--script", str(root / spec.script), "hook"]
+             uv, "run", "--script", str(root / spec.script)]
+    if spec.script == GUARD_SCRIPT:
+        return GUARD_PRECHECK + shlex.join(words)
+    words.append("hook")
     if spec.script == "question_hooks.py":
         words.extend(("--agent", agent))
     return shlex.join(words)
@@ -231,6 +242,38 @@ def install_launcher(home, runtime, uv):
     return changed
 
 
+def uninstall_ticket_guard(home):
+    """Remove the three guard hooks and our rex-run shim; every other hook stays. Returns changed paths."""
+    runtime = home / ".local/share/agent-tooling/rex"
+    changed = []
+    path = home / ".claude/settings.json"
+    if path.exists():
+        data = json.loads(path.read_text())
+        removed = False
+        hooks = data.get("hooks", {})
+        for event, groups in list(hooks.items()):
+            for group in list(groups):
+                handlers = group.get("hooks", [])
+                kept = [handler for handler in handlers
+                        if not owned_handler(handler.get("command", ""), GUARD_SCRIPT, home, runtime)]
+                if len(kept) == len(handlers):
+                    continue
+                removed = True
+                if kept:
+                    group["hooks"] = kept
+                else:
+                    groups.remove(group)
+            if not groups:
+                del hooks[event]
+        if removed and write(path, json.dumps(data, indent=2) + "\n"):
+            changed.append(str(path))
+    shim = home / ".local/bin/rex-run"
+    if shim.is_file() and str(runtime / "rex_run.py") in shim.read_text():
+        shim.unlink()
+        changed.append(str(shim))
+    return changed
+
+
 def install(home, agents, question_escalation: QuestionEscalation = QuestionEscalation.OFF):
     uv = shutil.which("uv")
     if not uv:
@@ -277,8 +320,13 @@ if __name__ == "__main__":
     parser.add_argument("--question-escalation", type=QuestionEscalation,
                         choices=list(QuestionEscalation), default=QuestionEscalation.OFF,
                         help="Operator-controlled question escalation for installed hooks (default: off).")
+    parser.add_argument("--uninstall-ticket-guard", action="store_true",
+                        help="Remove the Claude ticket guard hooks and the rex-run shim, then exit.")
     args = parser.parse_args()
     home = args.home.expanduser().resolve()
+    if args.uninstall_ticket_guard:
+        print(json.dumps({"changed": uninstall_ticket_guard(home)}, indent=2))
+        sys.exit(0)
     receipt = install(home, args.agents, args.question_escalation)
     if "claude-code" in args.agents:
         import install_claude_agents  # imports this module, so not at the top

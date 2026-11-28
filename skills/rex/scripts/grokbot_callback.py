@@ -115,6 +115,22 @@ class ChildSummary(TypedDict):
     status: Status
 
 
+class PrState(StrEnum):
+    """`gh pr list` states that matter; CLOSED is ignored."""
+
+    OPEN = "OPEN"
+    MERGED = "MERGED"
+
+
+@dataclass(frozen=True, slots=True)
+class PullRequest:
+    url: str
+    state: PrState | None
+
+
+NO_PR = PullRequest("", None)
+
+
 class TicketInfo(TypedDict):
     """Captured in the hook; the delivery worker has no run environment."""
 
@@ -217,6 +233,7 @@ class SessionState(TypedDict):
     finished_turn: NotRequired[str]  # Turn that already emitted run_finished.
     held: NotRequired[HeldStop]  # Root Stop held only by background tasks; idle_prompt sends it.
     released: NotRequired[str]  # Turn whose run_finished came from idle_prompt; one later Stop may supersede it.
+    rejected: NotRequired[bool]  # run_rejected_no_ticket already sent; blocked retries stay quiet.
 
 
 class SessionView(TypedDict):
@@ -271,7 +288,7 @@ class RetryResult(TypedDict):
 
 WEBHOOK_EVENTS = (Event.RUN_FINISHED, Event.NEEDS_INPUT, Event.RUN_REJECTED)
 TERMINAL_STATUSES = (Status.COMPLETED, Status.FAILED, Status.ENDED)
-ROOT_ONLY_FIELDS = ("blocking", "finished_turn", "held", "released")
+ROOT_ONLY_FIELDS = ("blocking", "finished_turn", "held", "released", "rejected")
 # Any of these means the session moved on, so a held Stop is out of date.
 HELD_RESET_EVENTS = (HookEvent.USER_PROMPT_SUBMIT, HookEvent.PRE_TOOL_USE, HookEvent.POST_TOOL_USE,
                      HookEvent.STOP, HookEvent.STOP_FAILURE, HookEvent.SESSION_END)
@@ -643,10 +660,14 @@ def sync_sessions(sessions: dict[str, SessionState], members, current_key=""):
         sync(key, set())
 
 
-def ticket_report(agent: AgentKind) -> tuple[TicketInfo | None, str]:
-    """This run's ticket, or why a Claude run has to be reported as rejected."""
+def ticket_report(agent: AgentKind, *, at_prompt: bool) -> tuple[TicketInfo | None, str]:
+    """This run's ticket, or why a Claude prompt has to be reported as rejected.
+
+    Only a prompt needs an open, fresh record: a run that already started keeps
+    its ticket when the record ages or closes underneath it.
+    """
     try:
-        ticket = ticket_guard.session_ticket()
+        ticket = ticket_guard.session_ticket(current=at_prompt)
     except ticket_guard.TicketError as error:
         return None, str(error) if agent == AgentKind.CLAUDE else ""  # Only Claude runs require tickets.
     brief = os.environ.get("GROKBOT_BRIEF", "")
@@ -658,29 +679,36 @@ def ticket_report(agent: AgentKind) -> tuple[TicketInfo | None, str]:
                       no_pr=os.environ.get("GROKBOT_NO_PR") == "1", blocked=blocked), ""
 
 
-def open_pr(cwd: str, branch: str) -> str | None:
-    """The branch's open PR URL, "" when there is none, None when the lookup failed."""
+def find_pr(cwd: str, branch: str, head_sha: str) -> PullRequest | None:
+    """The branch's open PR, else the merged PR of this head; None when the lookup failed.
+
+    An older merged PR of a reused branch name has another head and is ignored.
+    """
     if not branch:
-        return ""
+        return NO_PR
     try:
-        result = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "url"],
+        result = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "all", "--json", "url,state,headRefOid"],
                                 cwd=cwd, capture_output=True, text=True, timeout=15, check=False)
         if result.returncode:
             return None
         rows = json.loads(result.stdout)
-        return str(rows[0]["url"]) if rows else ""
+        for state in (PrState.OPEN, PrState.MERGED):
+            for row in rows:
+                if row["state"] == state and (state == PrState.OPEN or row["headRefOid"] == head_sha):
+                    return PullRequest(str(row["url"]), state)
+        return NO_PR
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
         return None
 
 
-def suggest_status(status: Status, ticket: TicketInfo, pr: str | None, error: str) -> tuple[TicketStatus, str]:
+def suggest_status(status: Status, ticket: TicketInfo, pr: PullRequest | None, error: str) -> tuple[TicketStatus, str]:
     if status == Status.FAILED:
         return TicketStatus.IN_PROGRESS, f"run failed ({error})" if error else "run failed"
     if ticket["blocked"]:
         return TicketStatus.BLOCKED, "run left a QUESTION.md"
-    if pr or ticket["review"]:
+    if ticket["review"] or (pr and pr.state == PrState.OPEN):
         return TicketStatus.IN_REVIEW, ""
-    if ticket["no_pr"]:
+    if ticket["no_pr"] or (pr and pr.state == PrState.MERGED):
         return TicketStatus.DONE, ""
     return TicketStatus.IN_PROGRESS, "PR lookup failed" if pr is None else "finished without an open PR"
 
@@ -822,11 +850,14 @@ def _notify(agent, data, members):
             if item["parent"]:
                 event = Event.LINEAGE
         ticket, rejection = None, ""
-        if not item["parent"] and (event in WEBHOOK_EVENTS or name == HookEvent.USER_PROMPT_SUBMIT):
-            ticket, rejection = ticket_report(agent)
-            # The guard blocks this prompt, so no Stop will follow: report it now.
-            if rejection and name == HookEvent.USER_PROMPT_SUBMIT:
-                event, item["status"] = Event.RUN_REJECTED, Status.FAILED
+        at_prompt = name == HookEvent.USER_PROMPT_SUBMIT
+        if not item["parent"] and (event in WEBHOOK_EVENTS or at_prompt):
+            ticket, rejection = ticket_report(agent, at_prompt=at_prompt)
+            # The guard blocks this prompt, so no Stop will follow: report it now, once per session.
+            if rejection and at_prompt:
+                event = None if item.get("rejected") else Event.RUN_REJECTED
+                item["rejected"], item["status"] = True, Status.FAILED
+                item["finished_turn"] = item["turn"]  # The rejection is this turn's only report.
         sessions[key] = item
         superseding = False
         if event == Event.RUN_FINISHED and not item["parent"]:
@@ -840,8 +871,6 @@ def _notify(agent, data, members):
                 superseding = True
             else:
                 event = None
-        if rejection and event == Event.RUN_FINISHED:
-            event, item["status"] = Event.RUN_REJECTED, Status.FAILED
         sync_sessions(sessions, members, current_key=key)
         for k, row in sessions.items():
             db.execute("INSERT OR REPLACE INTO sessions VALUES (?,?)", (k, json.dumps(row)))
@@ -1015,11 +1044,13 @@ def payload(envelope) -> Payload:
     if ticket := envelope.get("ticket"):
         body["ticket_id"], body["ticket_url"] = ticket["ticket_id"], ticket["ticket_url"]
         if body["event"] == Event.NEEDS_INPUT:
-            body["suggested_status"] = TicketStatus.BLOCKED
+            # Routine approvals would flap the ticket; Claude asks its questions through a permission request.
+            if body.get("kind") == InputKind.QUESTION or data.get("tool_name") == QuestionTool.CLAUDE_ASK:
+                body["suggested_status"] = TicketStatus.BLOCKED
         elif body["event"] == Event.RUN_FINISHED:
-            pr = open_pr(metadata["repo"] or cwd, metadata["branch"])
-            if pr:
-                body["pr_url"] = pr
+            pr = find_pr(metadata["repo"] or cwd, metadata["branch"], metadata["head_sha"])
+            if pr and pr.url:
+                body["pr_url"] = pr.url
             body["suggested_status"], reason = suggest_status(body["status"], ticket, pr, envelope.get("status_reason", ""))
             if reason:
                 body["status_reason"] = reason
