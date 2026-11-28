@@ -60,11 +60,8 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket) -> str:
                 f"review-output has permission-rule characters: {output}",
             )
         # Case is ignored here too: on APFS another spelling is the same directory.
-        folded, tree = ticket_guard._folded(output), ticket_guard._folded(worktree)
-        if (
-            folded.is_relative_to(tree)
-            or tree.is_relative_to(folded)
-            or ticket_guard.unsafe_review_output(output)
+        if ticket_guard.overlaps(output, worktree) or ticket_guard.unsafe_review_output(
+            output
         ):
             raise TicketError(
                 Refusal.BAD_PATH,

@@ -268,21 +268,27 @@ def _folded(path: str | Path) -> Path:
     return Path(str(path).casefold())
 
 
+def overlaps(first: str | Path, second: str | Path) -> bool:
+    """Either path equals or contains the other, ignoring case. Pass resolved paths."""
+    one, other = _folded(first), _folded(second)
+    return one.is_relative_to(other) or other.is_relative_to(one)
+
+
 def unsafe_review_output(directory: Path) -> bool:
     """$HOME, / or any parent of them, or anything overlapping guard state.
 
     Case is ignored, as on APFS ~/.CLAUDE is ~/.claude. On a case-sensitive volume
     this only refuses more.
     """
-    output = _folded(os.path.realpath(directory))
+    output = os.path.realpath(directory)
     home = Path(os.path.realpath(Path.home()))
-    if _folded(home).is_relative_to(output):
+    if _folded(home).is_relative_to(_folded(output)):
         return True
     # A guard directory may itself be a symlink (dotfile managers): check both ends.
     return any(
-        output.is_relative_to(guard) or guard.is_relative_to(output)
+        overlaps(output, guard)
         for name in GUARD_STATE_DIRS
-        for guard in (_folded(home / name), _folded(os.path.realpath(home / name)))
+        for guard in (home / name, os.path.realpath(home / name))
     )
 
 
