@@ -13,6 +13,7 @@ import json
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -21,6 +22,17 @@ from pathlib import Path
 
 from agent_types import HookEvent
 from question_model import FLAG_ENV
+from ticket_guard import ENFORCING_ENV
+
+GUARD_SCRIPT = "ticket_guard.py"
+# Runs in the host's shell before uv, so a broken runtime cannot block an unenforced session.
+GUARD_PRECHECK = f'[ -n "{"".join("$" + name for name in ENFORCING_ENV)}" ] || exit 0; '
+# Any failure of an enforced guard (no uv, crash) must be exit 2: other codes do not block.
+GUARD_FALLBACK = " || exit 2"
+# Claude Code releases before this ignore onFailure, so a hook timeout is not fail-closed there.
+MINIMUM_CLAUDE_CODE = (2, 1, 295)
+# Names the backup that the install which wrote the current rex-run shim replaced, when it was not ours.
+RESTORE_RECORD = "rex-run.restore"
 
 
 class QuestionEscalation(StrEnum):
@@ -38,6 +50,7 @@ class HookSpec:
     event: HookEvent
     matcher: str | None
     timeout: int
+    fail_closed: bool = False  # Claude Code >= 2.1.295: a crash or timeout blocks.
 
 
 CODEX_QUESTION_TOOL_MATCHER = "^(request_user_input|request_user_input_async)$"
@@ -80,14 +93,17 @@ def marked_block(path, name, text):
 
 def owned_handler(command, script, home, root):
     try:
-        words = shlex.split(command)
+        words = shlex.split(command.removesuffix(GUARD_FALLBACK))
     except ValueError:
         return False
-    try:
-        hook_index = words.index("hook", 2)
-    except ValueError:
-        return False
-    path = Path(words[hook_index - 1])
+    if script == GUARD_SCRIPT and words and Path(words[-1]).name == script:
+        path = Path(words[-1])  # The guard takes no argv; older installs passed "hook".
+    else:
+        try:
+            hook_index = words.index("hook", 2)
+        except ValueError:
+            return False
+        path = Path(words[hook_index - 1])
     if path.name != script or not path.is_absolute():
         return False
     return (
@@ -183,6 +199,22 @@ def _hook_specs(codex):
         specs.append(
             HookSpec("question_hooks.py", HookEvent.PERMISSION_REQUEST, matcher, 60)
         )
+    if not codex:
+        specs.extend(
+            (
+                HookSpec("ticket_guard.py", HookEvent.SESSION_START, None, 10),
+                HookSpec(
+                    "ticket_guard.py",
+                    HookEvent.USER_PROMPT_SUBMIT,
+                    None,
+                    10,
+                    fail_closed=True,
+                ),
+                HookSpec(
+                    "ticket_guard.py", HookEvent.PRE_TOOL_USE, "*", 10, fail_closed=True
+                ),
+            )
+        )
     return [
         (spec, agent if spec.script == "question_hooks.py" else None) for spec in specs
     ]
@@ -202,8 +234,10 @@ def _command(
         "run",
         "--script",
         str(root / spec.script),
-        "hook",
     ]
+    if spec.script == GUARD_SCRIPT:
+        return GUARD_PRECHECK + shlex.join(words) + GUARD_FALLBACK
+    words.append("hook")
     if spec.script == "question_hooks.py":
         words.extend(("--agent", agent))
     return shlex.join(words)
@@ -256,6 +290,8 @@ def _apply_spec(
         keeper_group, keeper = matches[0]
         keeper["command"] = command
         keeper["timeout"] = spec.timeout
+        if spec.fail_closed:
+            keeper["onFailure"] = "block"
         # De-duplicate exact owned handlers in this matcher's group.
         keepers = keeper_group.get("hooks", [])
         seen_keeper = False
@@ -284,9 +320,15 @@ def _apply_spec(
             if not group.get("hooks"):
                 groups.remove(group)
         return
+    handler = {
+        "type": "command",
+        "command": command,
+        "timeout": spec.timeout,
+        **({"onFailure": "block"} if spec.fail_closed else {}),
+    }
     groups.append(
         {
-            "hooks": [{"type": "command", "command": command, "timeout": spec.timeout}],
+            "hooks": [handler],
             **({"matcher": spec.matcher} if spec.matcher is not None else {}),
         }
     )
@@ -351,6 +393,102 @@ def _has_enabled_owned_hook(data, root, home, codex):
     )
 
 
+def claude_code_warning():
+    """Empty when Claude Code honours onFailure, else a warning. Never refuses the install."""
+    try:
+        output = subprocess.run(
+            ["claude", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        output = ""
+    found = re.search(r"\d+\.\d+\.\d+", output)
+    if found and tuple(map(int, found.group().split("."))) >= MINIMUM_CLAUDE_CODE:
+        return ""
+    minimum = ".".join(map(str, MINIMUM_CLAUDE_CODE))
+    return (
+        f"Claude Code {found.group() if found else 'version unknown'} is below {minimum} or could not be read; "
+        f"the ticket guard requires Claude Code >= {minimum} for onFailure: block. Install continues; upgrade Claude Code."
+    )
+
+
+def install_launcher(home, runtime, uv):
+    """~/.local/bin/rex-run, a shim over the installed runtime. True when changed."""
+    shim = home / ".local/bin/rex-run"
+    ours = str(runtime / "rex_run.py").encode()
+    backups = shim.name + ".agent-tooling-backup-*"
+    before = set(shim.parent.glob(backups))
+    changed = write(
+        shim,
+        f'#!/bin/sh\nexec {shlex.join([uv, "run", "--script", str(runtime / "rex_run.py")])} "$@"\n',
+    )
+    shim.chmod(0o755)
+    if changed:
+        replaced = next(iter(set(shim.parent.glob(backups)) - before), None)
+        record = runtime / RESTORE_RECORD
+        if replaced is None:
+            record.unlink(
+                missing_ok=True
+            )  # Nothing was replaced, so uninstall has nothing to restore.
+        elif ours not in replaced.read_bytes():
+            record.write_text(replaced.name)
+        # A backup of our own earlier shim keeps the record of the foreign file it replaced.
+    return changed
+
+
+def uninstall_ticket_guard(home):
+    """Remove the three guard hooks and our rex-run shim, restoring the rex-run that install replaced. Returns changed paths."""
+    runtime = home / ".local/share/agent-tooling/rex"
+    changed = []
+    path = home / ".claude/settings.json"
+    if path.exists():
+        data = json.loads(path.read_text())
+        removed = False
+        hooks = data.get("hooks", {})
+        for event, groups in list(hooks.items()):
+            for group in list(groups):
+                handlers = group.get("hooks", [])
+                kept = [
+                    handler
+                    for handler in handlers
+                    if not owned_handler(
+                        handler.get("command", ""), GUARD_SCRIPT, home, runtime
+                    )
+                ]
+                if len(kept) == len(handlers):
+                    continue
+                removed = True
+                if kept:
+                    group["hooks"] = kept
+                else:
+                    groups.remove(group)
+            if not groups:
+                del hooks[event]
+        if removed and write(path, json.dumps(data, indent=2) + "\n"):
+            changed.append(str(path))
+    shim = home / ".local/bin/rex-run"
+    ours = str(runtime / "rex_run.py").encode()
+    if shim.is_file() and ours in shim.read_bytes():
+        shim.unlink()
+        changed.append(str(shim))
+        record = runtime / RESTORE_RECORD
+        if record.is_file():
+            name = record.read_text().strip()
+            backup = shim.parent / name
+            if (
+                "/" not in name
+                and name.startswith(shim.name + ".agent-tooling-backup-")
+                and backup.is_file()
+                and ours not in backup.read_bytes()
+            ):
+                shutil.copy2(backup, shim)
+        record.unlink(missing_ok=True)
+    return changed
+
+
 def install(
     home, agents, question_escalation: QuestionEscalation = QuestionEscalation.OFF
 ):
@@ -369,7 +507,14 @@ def install(
             ignore=shutil.ignore_patterns("__pycache__", ".state", "*.pyc"),
         )
     changed = []
+    warnings = (
+        [warning]
+        if "claude-code" in agents and (warning := claude_code_warning())
+        else []
+    )
     downgrades_question_escalation = False
+    if "claude-code" in agents and install_launcher(home, runtime, uv):
+        changed.append(str(home / ".local/bin/rex-run"))
     for agent in agents:
         codex = agent == "codex"
         path = home / (".codex/hooks.json" if codex else ".claude/settings.json")
@@ -409,6 +554,7 @@ def install(
     return {
         "runtime": str(runtime),
         "changed": changed,
+        "warnings": warnings,
         "question_escalation": question_escalation.value,
         "GROKBOT_QE": question_escalation.environment_value,
         "downgrades_question_escalation": downgrades_question_escalation,
@@ -434,8 +580,16 @@ if __name__ == "__main__":
         default=QuestionEscalation.OFF,
         help="Operator-controlled question escalation for installed hooks (default: off).",
     )
+    parser.add_argument(
+        "--uninstall-ticket-guard",
+        action="store_true",
+        help="Remove the Claude ticket guard hooks and the rex-run shim (restoring a replaced one), then exit.",
+    )
     args = parser.parse_args()
     home = args.home.expanduser().resolve()
+    if args.uninstall_ticket_guard:
+        print(json.dumps({"changed": uninstall_ticket_guard(home)}, indent=2))
+        sys.exit(0)
     receipt = install(home, args.agents, args.question_escalation)
     if "claude-code" in args.agents:
         import install_claude_agents  # imports this module, so not at the top
@@ -450,6 +604,8 @@ if __name__ == "__main__":
                 "Run the installer from the skills repository.",
                 file=sys.stderr,
             )
+    for warning in receipt["warnings"]:
+        print(f"Warning: {warning}", file=sys.stderr)
     if receipt["downgrades_question_escalation"]:
         print(
             "Warning: reinstalling without --question-escalation changes existing GROKBOT_QE=1 hooks to GROKBOT_QE=0.",

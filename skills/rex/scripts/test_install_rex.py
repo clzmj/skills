@@ -112,7 +112,10 @@ class InstallerTests(unittest.TestCase):
                     self.assertTrue(commands)
                     self.assertTrue(
                         all(
-                            shlex.split(command)[:2] == ["env", expected]
+                            shlex.split(command.removeprefix(installer.GUARD_PRECHECK))[
+                                :2
+                            ]
+                            == ["env", expected]
                             for command in commands
                         )
                     )
