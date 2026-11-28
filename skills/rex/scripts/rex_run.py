@@ -19,7 +19,7 @@ from pathlib import Path
 
 import claude_models
 import rex_autoclose
-import rex_visible as rex
+import rex_client as rex
 import ticket_guard
 from ticket_guard import Refusal, TicketError
 

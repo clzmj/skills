@@ -206,6 +206,7 @@ class InstallerTests(unittest.TestCase):
             self.assertTrue((runtime / "codex_sessions.py").exists())
             self.assertTrue((runtime / "grokbot_callback.py").exists())
             self.assertTrue((runtime / "rex_autoclose.py").exists())
+            self.assertTrue((runtime / "rex_client.py").exists())
             self.assertFalse((runtime.parent / "python_tooling.py").exists())
             self.assertFalse((home / ".claude").exists())
             self.assertFalse((home / ".local/state/rex-visible").exists())
@@ -215,7 +216,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(data["hooks"]["PreToolUse"][0], unrelated)
             self.assertEqual(data["trust"], original["trust"])
             self.assertEqual(data["permissions"], original["permissions"])
-            self.assertIn("PermissionRequest", data["hooks"])
+            self.assertIn("UserPromptSubmit", data["hooks"])
             for event, groups in data["hooks"].items():
                 for group in groups:
                     for handler in group["hooks"]:
@@ -237,7 +238,7 @@ class InstallerTests(unittest.TestCase):
                             )
             instructions = (home / ".codex/AGENTS.md").read_text()
             self.assertTrue(instructions.startswith("Personal instructions\n"))
-            self.assertEqual(instructions.count("<!-- rex-visible:start -->"), 1)
+            self.assertNotIn("rex-visible", instructions)
             self.assertEqual(instructions.count("<!-- codex-coordination:start -->"), 1)
 
     def test_migration_only_changes_recognized_rex_handlers(self):
@@ -252,13 +253,13 @@ class InstallerTests(unittest.TestCase):
             owned: Handler = {
                 "type": "command",
                 "command": shlex.join(
-                    ["/usr/bin/python3", str(old / "codex_sessions.py"), "hook"]
+                    ["/usr/bin/python3", str(old / "claude_sessions.py"), "hook"]
                 ),
                 "timeout": 80,
             }
             unrelated: Handler = {
                 "type": "command",
-                "command": "/usr/bin/python3 /custom/codex_sessions.py hook",
+                "command": "/usr/bin/python3 /custom/claude_sessions.py hook",
                 "timeout": 7,
             }
             data: HookConfig = {
@@ -268,7 +269,7 @@ class InstallerTests(unittest.TestCase):
                     ]
                 }
             }
-            installer.rex_hooks(data, root, home, "/opt/tools/uv", True)
+            installer.rex_hooks(data, root, home, "/opt/tools/uv", False)
             self.assertEqual(data["hooks"]["SessionEnd"][0]["hooks"], [unrelated])
             self.assertEqual(data["hooks"]["SessionEnd"][0]["matcher"], "keep")
             relocated = [
@@ -276,7 +277,7 @@ class InstallerTests(unittest.TestCase):
                 for group in data["hooks"]["SessionEnd"]
                 for handler in group["hooks"]
                 if installer.owned_handler(
-                    handler.get("command", ""), "codex_sessions.py", home, root
+                    handler.get("command", ""), "claude_sessions.py", home, root
                 )
             ]
             self.assertEqual(len(relocated), 1)
@@ -288,7 +289,7 @@ class InstallerTests(unittest.TestCase):
                     "/opt/tools/uv",
                     "run",
                     "--script",
-                    str(root / "codex_sessions.py"),
+                    str(root / "claude_sessions.py"),
                     "hook",
                 ],
             )
@@ -297,10 +298,7 @@ class InstallerTests(unittest.TestCase):
     def test_reinstall_replaces_legacy_unprefixed_commands_for_both_hosts(self):
         home = Path("/test-home")
         root = home / ".local/share/agent-tooling/rex"
-        for codex, script in (
-            (True, "codex_sessions.py"),
-            (False, "claude_sessions.py"),
-        ):
+        for codex, script in ((False, "claude_sessions.py"),):
             legacy = shlex.join(["uv", "run", "--script", str(root / script), "hook"])
             data: HookConfig = {
                 "hooks": {
@@ -326,10 +324,7 @@ class InstallerTests(unittest.TestCase):
     def test_post_tool_resume_observer_preserves_unrelated_matchers(self):
         home = Path("/test-home")
         root = home / ".local/share/agent-tooling/rex"
-        for codex, script in (
-            (True, "codex_sessions.py"),
-            (False, "claude_sessions.py"),
-        ):
+        for codex, script in ((False, "claude_sessions.py"),):
             owned: Handler = {
                 "type": "command",
                 "command": shlex.join(

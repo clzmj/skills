@@ -3,7 +3,8 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Claude lifecycle adapter: shared Rex visibility, native Claude coordination."""
+"""Claude lifecycle adapter: session registry, native Claude coordination."""
+
 import argparse
 import json
 import os
@@ -23,8 +24,15 @@ AgentKind = store.grokbot_callback.AgentKind
 
 
 def native_id(value):
-    if not isinstance(value, str) or not value or len(value) > 256 or re.search(r"[\x00-\x1f\x7f-\x9f]", value):
-        raise ValueError("Claude session and agent identifiers must be nonempty opaque strings without control characters")
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > 256
+        or re.search(r"[\x00-\x1f\x7f-\x9f]", value)
+    ):
+        raise ValueError(
+            "Claude session and agent identifiers must be nonempty opaque strings without control characters"
+        )
     return value
 
 
@@ -36,70 +44,91 @@ def identity(session, agent=""):
     return store.grokbot_callback.actor_key(AgentKind.CLAUDE, session, agent)
 
 
-def register(team, session, agent="", parent_agent=None, cwd=None, transcript="", model="", effort="", name="", provisional=True, parent_session=None, role=None):
+def register(
+    team,
+    session,
+    agent="",
+    parent_agent=None,
+    cwd=None,
+    transcript="",
+    model="",
+    effort="",
+    name="",
+    provisional=True,
+    parent_session=None,
+    role=None,
+):
     root = identity(session)
     actor = identity(session, agent)
     assigned = store.delegated_team(actor) if agent else None
     if assigned and assigned != team:
         raise ValueError("A delegated Claude agent cannot move to another team")
     if agent and parent_session:
-        raise ValueError("--parent-session applies to an independent Claude session; use --parent-agent for a native child")
+        raise ValueError(
+            "--parent-session applies to an independent Claude session; use --parent-agent for a native child"
+        )
     root_parent = identity(parent_session, parent_agent or "") if parent_session else ""
     if root_parent:
         store.member(team, root_parent)
     elif parent_agent:
         store.member(team, identity(session, parent_agent))
-    store.register(team, root, "claude-" + session, cwd=cwd, provider=AgentKind.CLAUDE, native_session=session, model=model if not agent else "",
-                   parent=root_parent, provisional_parent=provisional, role=(role or "coordinator") if not agent else None)
+    store.register(
+        team,
+        root,
+        "claude-" + session,
+        cwd=cwd,
+        provider=AgentKind.CLAUDE,
+        native_session=session,
+        model=model if not agent else "",
+        parent=root_parent,
+        provisional_parent=provisional,
+        role=(role or "coordinator") if not agent else None,
+    )
     if root_parent:
         with store.database() as db:
-            db.execute("INSERT OR IGNORE INTO delegations VALUES (?,?,?)", (root, store.member(team, root)["parent"], team))
+            db.execute(
+                "INSERT OR IGNORE INTO delegations VALUES (?,?,?)",
+                (root, store.member(team, root)["parent"], team),
+            )
     actor = identity(session, agent)
     if agent:
         parent = identity(session, parent_agent) if parent_agent else root
         if parent_agent and not store.groups_for(parent):
             raise ValueError("Register the immediate Claude parent in this team first")
-        store.register(team, actor, (name or "agent") + "-" + agent, mode="native", cwd=cwd, parent=parent,
-                       transcript=transcript, model=model, effort=effort, provisional_parent=provisional, role=role or "worker",
-                       provider=AgentKind.CLAUDE, native_session=session, native_id=agent)
+        store.register(
+            team,
+            actor,
+            (name or "agent") + "-" + agent,
+            mode="native",
+            cwd=cwd,
+            parent=parent,
+            transcript=transcript,
+            model=model,
+            effort=effort,
+            provisional_parent=provisional,
+            role=role or "worker",
+            provider=AgentKind.CLAUDE,
+            native_session=session,
+            native_id=agent,
+        )
         with store.database() as db:
-            db.execute("INSERT OR IGNORE INTO delegations VALUES (?,?,?)", (actor, store.member(team, actor)["parent"], team))
+            db.execute(
+                "INSERT OR IGNORE INTO delegations VALUES (?,?,?)",
+                (actor, store.member(team, actor)["parent"], team),
+            )
     elif transcript:
-        store.register(team, root, "claude-" + session, cwd=cwd, transcript=transcript, model=model, effort=effort,
-                       provider=AgentKind.CLAUDE, native_session=session)
+        store.register(
+            team,
+            root,
+            "claude-" + session,
+            cwd=cwd,
+            transcript=transcript,
+            model=model,
+            effort=effort,
+            provider=AgentKind.CLAUDE,
+            native_session=session,
+        )
     return actor
-
-
-def assistant_lines(path, session="", agent=""):
-    """Parse only explicit Claude JSONL; never guess a subagent transcript from root text."""
-    if not path:
-        return []
-    try:
-        with Path(path).open("rb") as stream:
-            stream.seek(0, 2)
-            stream.seek(max(0, stream.tell() - 100000))
-            rows = stream.read().decode("utf-8", errors="replace").splitlines()
-    except OSError:
-        return []
-    result = []
-    for row in rows:
-        try:
-            record = json.loads(row)
-        except ValueError:
-            continue
-        if not isinstance(record, dict):
-            continue
-        if record.get("type") != "assistant" or (record.get("sessionId") and record["sessionId"] != session):
-            continue
-        if record.get("agentId") and record["agentId"] != agent:
-            continue
-        message = record.get("message") or {}
-        if not isinstance(message, dict):
-            continue
-        for part in message.get("content", []) if isinstance(message.get("content"), list) else []:
-            if isinstance(part, dict) and part.get("type") == "text":
-                result.append(store.public_text(part.get("text", "")))
-    return result[-8:]
 
 
 def bind_environment(session, actor, team):
@@ -107,8 +136,15 @@ def bind_environment(session, actor, team):
     path = os.environ.get("CLAUDE_ENV_FILE")
     if path:
         with Path(path).open("a") as stream:
-            stream.writelines(f"export {key}={shlex.quote(value)}\n" for key, value in (("REX_COORD_PROVIDER", AgentKind.CLAUDE), ("REX_COORD_SESSION", session),
-                               ("REX_COORD_THREAD", actor), ("REX_COORD_TEAM", team)))
+            stream.writelines(
+                f"export {key}={shlex.quote(value)}\n"
+                for key, value in (
+                    ("REX_COORD_PROVIDER", AgentKind.CLAUDE),
+                    ("REX_COORD_SESSION", session),
+                    ("REX_COORD_THREAD", actor),
+                    ("REX_COORD_TEAM", team),
+                )
+            )
             if os.environ.get("GROKBOT_CALLBACK"):
                 stream.write(f"export GROKBOT_PARENT_SESSION={shlex.quote(session)}\n")
 
@@ -138,43 +174,102 @@ def lifecycle_hook(data):
     agent = data.get("agent_id") or ""
     actor = identity(session, agent)
     # A native agent already belongs to its recorded task even if the coordinator switches tasks.
-    callback_parent = store.callback_parent_member(os.environ.get("GROKBOT_PARENT_SESSION", ""))
-    team = store.delegated_team(actor) or store.active_team(root) or (callback_parent["team"] if callback_parent else "") or os.environ.get("REX_COORD_TEAM") or "claude-" + session
+    callback_parent = store.callback_parent_member(
+        os.environ.get("GROKBOT_PARENT_SESSION", "")
+    )
+    team = (
+        store.delegated_team(actor)
+        or store.active_team(root)
+        or (callback_parent["team"] if callback_parent else "")
+        or os.environ.get("REX_COORD_TEAM")
+        or "claude-" + session
+    )
     effort = data.get("effort") or {}
     effort = effort.get("level", "") if isinstance(effort, dict) else ""
-    transcript = data.get("agent_transcript_path", "") if agent else data.get("transcript_path", "")
-    register(team, session, agent, cwd=data.get("cwd"), transcript=transcript,
-             model=data.get("model", "") if name == HookEvent.SESSION_START else data.get("to_model", "") if name == HookEvent.POST_MODEL_SWITCH else "",
-             effort=effort, name=data.get("agent_type", ""))
+    transcript = (
+        data.get("agent_transcript_path", "")
+        if agent
+        else data.get("transcript_path", "")
+    )
+    register(
+        team,
+        session,
+        agent,
+        cwd=data.get("cwd"),
+        transcript=transcript,
+        model=data.get("model", "")
+        if name == HookEvent.SESSION_START
+        else data.get("to_model", "")
+        if name == HookEvent.POST_MODEL_SWITCH
+        else "",
+        effort=effort,
+        name=data.get("agent_type", ""),
+    )
     context = ""
     if name == HookEvent.SESSION_START:
         if callback_parent and not agent and callback_parent["thread"] != root:
-            store.register(team, root, "claude-" + session, cwd=data.get("cwd"), parent=callback_parent["thread"],
-                           provider=AgentKind.CLAUDE, native_session=session)
+            store.register(
+                team,
+                root,
+                "claude-" + session,
+                cwd=data.get("cwd"),
+                parent=callback_parent["thread"],
+                provider=AgentKind.CLAUDE,
+                native_session=session,
+            )
         inherited = os.environ.get("REX_COORD_THREAD", "")
         inherited_session = os.environ.get("REX_COORD_SESSION", "")
-        if not agent and inherited and inherited != root and inherited_session != session:
+        if (
+            not agent
+            and inherited
+            and inherited != root
+            and inherited_session != session
+        ):
             try:
                 parent = store.member(team, inherited)
             except ValueError:
                 parent = None
-            if parent and parent["provider"] == AgentKind.CLAUDE and parent["native_session"] == inherited_session:
-                register(team, session, cwd=data.get("cwd"), transcript=transcript, parent_session=parent["native_session"],
-                         parent_agent=parent["native_id"] or None, model=data.get("model", ""), provisional=True)
+            if (
+                parent
+                and parent["provider"] == AgentKind.CLAUDE
+                and parent["native_session"] == inherited_session
+            ):
+                register(
+                    team,
+                    session,
+                    cwd=data.get("cwd"),
+                    transcript=transcript,
+                    parent_session=parent["native_session"],
+                    parent_agent=parent["native_id"] or None,
+                    model=data.get("model", ""),
+                    provisional=True,
+                )
         bind_environment(session, actor, team)
-    if name in (HookEvent.SESSION_START, HookEvent.USER_PROMPT_SUBMIT, HookEvent.SUBAGENT_START):
-        context = (f"Follow {POLICY}. Provider: Claude; native session: {session}; native agent: {agent or 'main'}; "
-                   f"Rex team: {team}; internal view key: {actor}. Use Claude's native Agent and SendMessage tools when available. "
-                   "Rex records read-only activity; it does not deliver Claude messages or grant permissions. "
-                   "Session-level hook parentage is provisional when the immediate caller is unavailable.")
-    if name in (HookEvent.USER_PROMPT_SUBMIT, HookEvent.SUBAGENT_START, HookEvent.PRE_TOOL_USE):
+    if name in (
+        HookEvent.SESSION_START,
+        HookEvent.USER_PROMPT_SUBMIT,
+        HookEvent.SUBAGENT_START,
+    ):
+        context = (
+            f"Follow {POLICY}. Provider: Claude; native session: {session}; native agent: {agent or 'main'}; "
+            f"Rex team: {team}; internal actor key: {actor}. Use Claude's native Agent and SendMessage tools when available. "
+            "Rex records session activity; it does not deliver Claude messages or grant permissions. "
+            "Session-level hook parentage is provisional when the immediate caller is unavailable."
+        )
+    if name in (
+        HookEvent.USER_PROMPT_SUBMIT,
+        HookEvent.SUBAGENT_START,
+        HookEvent.PRE_TOOL_USE,
+    ):
         store.state(team, actor, MemberState.WORKING)
-        if name != HookEvent.PRE_TOOL_USE:
-            store.reopen_activity(team, actor if agent else "")
     elif name == HookEvent.SUBAGENT_STOP:
         store.state(team, actor, MemberState.REPORTED)
     elif name == HookEvent.STOP:
-        store.state(team, actor, MemberState.WAITING if callback.waiting(data) else MemberState.IDLE)
+        store.state(
+            team,
+            actor,
+            MemberState.WAITING if callback.waiting(data) else MemberState.IDLE,
+        )
     elif name == HookEvent.TEAMMATE_IDLE:
         # Older clients may omit agent_id: preserve the root state instead of attributing a teammate's idleness to it.
         if agent:
@@ -183,8 +278,21 @@ def lifecycle_hook(data):
         store.state(team, actor, MemberState.ENDED)
         if not agent:
             with store.database() as db:
-                active_states = (MemberState.WORKING, MemberState.WAITING, MemberState.BLOCKED)
-                db.execute("UPDATE members SET state=?,updated=? WHERE provider=? AND native_session=? AND state IN (?,?,?)", (MemberState.ENDED, time.time(), AgentKind.CLAUDE, session, *active_states))
+                active_states = (
+                    MemberState.WORKING,
+                    MemberState.WAITING,
+                    MemberState.BLOCKED,
+                )
+                db.execute(
+                    "UPDATE members SET state=?,updated=? WHERE provider=? AND native_session=? AND state IN (?,?,?)",
+                    (
+                        MemberState.ENDED,
+                        time.time(),
+                        AgentKind.CLAUDE,
+                        session,
+                        *active_states,
+                    ),
+                )
     elif name == HookEvent.STOP_FAILURE:
         store.state(team, actor, MemberState.BLOCKED)
     elif callback.input_request(data, AgentKind.CLAUDE):
@@ -211,29 +319,60 @@ def lifecycle_hook(data):
     elif name == HookEvent.PRE_TOOL_USE:
         return {}
     if name == HookEvent.STOP:
-        background = [{key: item[key] for key in ("id", "type", "status", "agent_type", "name") if key in item}
-                      for item in data.get("background_tasks", []) if isinstance(item, dict)]
+        background = [
+            {
+                key: item[key]
+                for key in ("id", "type", "status", "agent_type", "name")
+                if key in item
+            }
+            for item in data.get("background_tasks", [])
+            if isinstance(item, dict)
+        ]
         if background or data.get("session_crons"):
-            text += "\nBackground work: " + json.dumps(background) + f"; scheduled wakeups: {len(data.get('session_crons') or [])}"
+            text += (
+                "\nBackground work: "
+                + json.dumps(background)
+                + f"; scheduled wakeups: {len(data.get('session_crons') or [])}"
+            )
     if name == HookEvent.STOP_FAILURE:
         text = str(data.get("error", "Claude API failure"))
-    unattributed = not agent and (name == HookEvent.TEAMMATE_IDLE or (name in (HookEvent.TASK_CREATED, HookEvent.TASK_COMPLETED) and data.get("teammate_name")))
-    store.event(team, "Claude hook (teammate identity unavailable)" if unattributed else actor, name,
-                store.public_text(text or data.get("agent_type") or name), store.member(team, actor)["parent"] if agent else "")
+    unattributed = not agent and (
+        name == HookEvent.TEAMMATE_IDLE
+        or (
+            name in (HookEvent.TASK_CREATED, HookEvent.TASK_COMPLETED)
+            and data.get("teammate_name")
+        )
+    )
+    store.event(
+        team,
+        "Claude hook (teammate identity unavailable)" if unattributed else actor,
+        name,
+        store.public_text(text or data.get("agent_type") or name),
+        store.member(team, actor)["parent"] if agent else "",
+    )
     if context and os.environ.get("GROKBOT_CALLBACK"):
-        context += (" For a nested Codex or Claude CLI, explicitly set GROKBOT_PARENT_SESSION="
-                    + (agent or session) + " in its launch environment; preserve GROKBOT_TASK_ID and GROKBOT_CALLBACK.")
-    return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": context}} if context else {}
+        context += (
+            " For a nested Codex or Claude CLI, explicitly set GROKBOT_PARENT_SESSION="
+            + (agent or session)
+            + " in its launch environment; preserve GROKBOT_TASK_ID and GROKBOT_CALLBACK."
+        )
+    return (
+        {"hookSpecificOutput": {"hookEventName": name, "additionalContext": context}}
+        if context
+        else {}
+    )
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("hook")
-    for action in ("join", "open", "status", "note"):
+    for action in ("join", "status", "note"):
         command = commands.add_parser(action)
         command.add_argument("--team", required=True)
-        command.add_argument("--session", default=os.environ.get("REX_COORD_SESSION", ""))
+        command.add_argument(
+            "--session", default=os.environ.get("REX_COORD_SESSION", "")
+        )
         command.add_argument("--agent", default="")
         if action == "join":
             command.add_argument("--parent-agent", default=None)
@@ -254,12 +393,24 @@ def main():
         return
     actor = identity(args.session, args.agent)
     if args.action == "join":
-        actor = register(args.team, args.session, args.agent, args.parent_agent, args.cwd, model=args.model, name=args.name, provisional=False, parent_session=args.parent_session, role=args.role)
+        actor = register(
+            args.team,
+            args.session,
+            args.agent,
+            args.parent_agent,
+            args.cwd,
+            model=args.model,
+            name=args.name,
+            provisional=False,
+            parent_session=args.parent_session,
+            role=args.role,
+        )
         with store.database() as db:
-            db.execute("INSERT OR REPLACE INTO active_teams VALUES (?,?)", (identity(args.session), args.team))
+            db.execute(
+                "INSERT OR REPLACE INTO active_teams VALUES (?,?)",
+                (identity(args.session), args.team),
+            )
         print(actor)
-    elif args.action == "open":
-        print(json.dumps(store.open_view(args.team, actor if args.agent else "")))
     else:
         store.member(args.team, actor)
         if args.state:
@@ -272,7 +423,11 @@ if __name__ == "__main__":
         main()
     except (OSError, ValueError, TypeError, RuntimeError, sqlite3.Error) as error:
         if len(sys.argv) > 1 and sys.argv[1] == "hook":
-            print(json.dumps({"systemMessage": f"Claude Rex visibility unavailable: {error}"}))
+            print(
+                json.dumps(
+                    {"systemMessage": f"Claude session registry unavailable: {error}"}
+                )
+            )
         else:
             print(str(error), file=sys.stderr)
             sys.exit(1)

@@ -129,7 +129,7 @@ class HookSpecTests(unittest.TestCase):
         owned: dict[str, Any] = {
             "type": "command",
             "command": shlex.join(
-                ["uv", "run", "--script", str(root / "codex_sessions.py"), "hook"]
+                ["uv", "run", "--script", str(root / "claude_sessions.py"), "hook"]
             ),
             "timeout": 80,
         }
@@ -146,24 +146,22 @@ class HookSpecTests(unittest.TestCase):
         data: dict[str, Any] = {
             "hooks": {installer.HookEvent.PRE_TOOL_USE.value: [mixed]}
         }
-        installer.rex_hooks(data, root, home, "/opt/tools/uv", True)
+        installer.rex_hooks(data, root, home, "/opt/tools/uv", False)
         self.assertEqual(
             mixed,
             {"matcher": "Bash|exec_command", "hooks": [unrelated], "custom": "keep"},
         )
-        codex_groups = [
+        observer_groups = [
             group
             for group in data["hooks"][installer.HookEvent.PRE_TOOL_USE.value]
             if any(
-                "codex_sessions.py" in item.get("command", "")
+                "claude_sessions.py" in item.get("command", "")
                 for item in group.get("hooks", [])
             )
         ]
-        self.assertEqual(len(codex_groups), 1)
-        self.assertEqual(
-            codex_groups[0]["matcher"], installer.CODEX_QUESTION_TOOL_MATCHER
-        )
-        self.assertEqual(codex_groups[0]["hooks"][0]["timeout"], 10)
+        self.assertEqual(len(observer_groups), 1)
+        self.assertNotIn("matcher", observer_groups[0])
+        self.assertEqual(observer_groups[0]["hooks"][0]["timeout"], 5)
 
     def test_mixed_owned_post_observer_is_broadened_without_widening_unrelated_hook(
         self,
@@ -173,7 +171,7 @@ class HookSpecTests(unittest.TestCase):
         owned: dict[str, Any] = {
             "type": "command",
             "command": shlex.join(
-                ["uv", "run", "--script", str(root / "codex_sessions.py"), "hook"]
+                ["uv", "run", "--script", str(root / "claude_sessions.py"), "hook"]
             ),
         }
         unrelated: dict[str, Any] = {
@@ -189,7 +187,7 @@ class HookSpecTests(unittest.TestCase):
         data: dict[str, Any] = {
             "hooks": {installer.HookEvent.POST_TOOL_USE.value: [mixed]}
         }
-        installer.rex_hooks(data, root, home, "/opt/tools/uv", True)
+        installer.rex_hooks(data, root, home, "/opt/tools/uv", False)
         self.assertEqual(
             mixed, {"matcher": "SendMessage", "hooks": [unrelated], "custom": "keep"}
         )
@@ -198,7 +196,7 @@ class HookSpecTests(unittest.TestCase):
             group
             for group in groups
             if any(
-                "codex_sessions.py" in handler.get("command", "")
+                "claude_sessions.py" in handler.get("command", "")
                 for handler in group.get("hooks", [])
             )
         ]
@@ -213,7 +211,9 @@ class HookSpecTests(unittest.TestCase):
             )
         ]
         self.assertEqual(len(questions), 1)
-        self.assertEqual(questions[0]["matcher"], installer.CODEX_QUESTION_TOOL_MATCHER)
+        self.assertEqual(
+            questions[0]["matcher"], installer.CLAUDE_QUESTION_TOOL_MATCHER
+        )
 
     def test_question_post_matcher_survives_rerun_and_owned_duplicates_are_removed(
         self,

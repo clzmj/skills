@@ -44,7 +44,7 @@ from question_model import (
 from question_guard import scan_assumptions
 from question_redact import redact
 import rex_autoclose
-import rex_visible as rex
+import rex_client as rex
 import ticket_guard
 from ticket_guard import TicketStatus
 
