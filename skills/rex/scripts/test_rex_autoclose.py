@@ -8,7 +8,9 @@
 import json
 import os
 import subprocess
+import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -56,13 +58,30 @@ class FakeRex:
         self.closed.append(command)
         return subprocess.CompletedProcess(command, self.close_code, "", "")
 
-    def close(self, session="", block=OWN):
+    def close(self, block=OWN, blocker=lambda: None):
         return rex_autoclose.close_own_tab(
-            session, block, self.json, self.cli, self.run
+            block, self.json, self.cli, self.run, blocker
         )
 
 
 CLOSE_OWN = ["rex", "window", "close", "-s", "s1", "window:own"]
+
+
+def row(kind, offset=60.0, **fields):
+    """A transcript row stamped `offset` seconds from now."""
+    stamp = datetime.fromtimestamp(time.time() + offset, timezone.utc)
+    return {"type": kind, "timestamp": stamp.isoformat(), **fields}
+
+
+def bookkeeping():
+    """What Claude Code appends after every Stop, plus a final reply flushed late."""
+    return [
+        row("assistant", offset=-60),
+        row("attachment", attachment={"type": "hook_success", "hookEvent": "Stop"}),
+        row("system", subtype="stop_hook_summary", preventedContinuation=False),
+        row("system", subtype="turn_duration"),
+        {"type": "last-prompt"},
+    ]
 
 
 class OwnTabTests(unittest.TestCase):
@@ -74,12 +93,12 @@ class OwnTabTests(unittest.TestCase):
         self.assertEqual((result.outcome, result.reason), (Outcome.SKIPPED, reason))
         self.assertEqual(self.rex.closed, [])
 
+    def assert_result(self, result, outcome, reason):
+        self.assertEqual((result.outcome, result.reason), (outcome, reason))
+
     def test_closes_only_the_window_of_the_given_block(self):
-        for session in ("", "s1"):
-            self.rex.closed.clear()
-            result = self.rex.close(session)
-            self.assertEqual((result.outcome, result.reason), (Outcome.CLOSED, None))
-            self.assertEqual(self.rex.closed, [CLOSE_OWN])
+        self.assert_result(self.rex.close(), Outcome.CLOSED, None)
+        self.assertEqual(self.rex.closed, [CLOSE_OWN])
 
     def test_window_with_two_blocks_is_kept(self):
         self.rex.windows["window:own"] = (TASK, [OWN, "block:split"])
@@ -103,20 +122,42 @@ class OwnTabTests(unittest.TestCase):
         self.rex.json = broken
         self.assert_kept(Reason.OWN_TAB_UNVERIFIED)
 
+    def test_missing_rex_binary_has_its_own_reason(self):
+        def missing():
+            raise RuntimeError("Rex CLI is unavailable")
+
+        self.rex.cli = missing
+        self.assert_kept(Reason.REX_UNAVAILABLE)
+
+    def test_blocker_found_just_before_the_close_keeps_the_tab(self):
+        self.assert_kept(Reason.RESUMED, blocker=lambda: Reason.RESUMED)
+
     def test_missing_block_is_success_without_a_close(self):
-        for session in ("", "s1", "session:gone"):
-            result = self.rex.close(session, block="block:gone")
-            self.assertEqual(
-                (result.outcome, result.reason), (Outcome.CLOSED, Reason.ALREADY_GONE)
-            )
+        result = self.rex.close(block="block:gone")
+        self.assert_result(result, Outcome.CLOSED, Reason.ALREADY_GONE)
         self.assertEqual(self.rex.closed, [])
+
+    def vanishing_session(self):
+        inspect = self.rex.json
+
+        def json_(arguments):
+            if "session:other" in arguments:
+                raise RuntimeError("session not found")
+            return inspect(arguments)
+
+        self.rex.json = json_
+
+    def test_another_session_vanishing_does_not_hide_the_own_block(self):
+        self.vanishing_session()
+        self.assert_result(self.rex.close(), Outcome.CLOSED, None)
+
+    def test_gone_is_not_assumed_when_a_session_could_not_be_inspected(self):
+        self.vanishing_session()
+        self.assert_kept(Reason.OWN_TAB_UNVERIFIED, block="block:gone")
 
     def test_failed_close_of_a_present_block_is_reported(self):
         self.rex.close_code = 1
-        result = self.rex.close()
-        self.assertEqual(
-            (result.outcome, result.reason), (Outcome.SKIPPED, Reason.CLOSE_FAILED)
-        )
+        self.assert_result(self.rex.close(), Outcome.SKIPPED, Reason.CLOSE_FAILED)
 
     def test_block_that_vanished_during_a_failed_close_is_success(self):
         def vanish(command, **_):
@@ -124,21 +165,27 @@ class OwnTabTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, 1, "", "")
 
         self.rex.run = vanish
-        result = self.rex.close()
-        self.assertEqual(
-            (result.outcome, result.reason), (Outcome.CLOSED, Reason.ALREADY_GONE)
-        )
+        self.assert_result(self.rex.close(), Outcome.CLOSED, Reason.ALREADY_GONE)
 
 
 class FlowTests(unittest.TestCase):
     """Hook to closer, with the callback suite's local webhook and temp state."""
 
     close_server = host.CallbackTests.close_server
-    data = host.CallbackTests.data
     drain = host.CallbackTests.drain
+
+    def data(self, name="Stop", **fields):
+        fields.setdefault("transcript_path", str(self.transcript))
+        return host.CallbackTests.data(self, name, **fields)
+
+    def append(self, *rows):
+        with self.transcript.open("a") as stream:
+            stream.writelines(json.dumps(entry) + "\n" for entry in rows)
 
     def setUp(self):
         host.CallbackTests.setUp(self)
+        self.transcript = self.root / "transcript.jsonl"
+        self.append(row("assistant", offset=-60))
         self.run_dir = self.root / "run"
         self.run_dir.mkdir()
         self.fake = FakeRex()
@@ -157,13 +204,17 @@ class FlowTests(unittest.TestCase):
             patch.object(callback.rex, "rex_json", self.fake.json),
             patch.object(callback.rex, "rex_cli", self.fake.cli),
             patch.object(rex_autoclose, "WAIT_SECONDS", 0.2),
+            patch.object(rex_autoclose, "SETTLE_SECONDS", 0),
             patch.object(rex_autoclose, "POLL_SECONDS", 0.01),
         ):
             item.start()
             self.addCleanup(item.stop)
 
-    def done(self, text="finished", name="DONE.md"):
+    def done(self, text="finished", name="DONE.md", mtime=None):
+        """Dated ahead by default: written during whichever turn the test runs next."""
         (self.run_dir / name).write_text(text)
+        mtime = time.time() + 60 if mtime is None else mtime
+        os.utime(self.run_dir / name, (mtime, mtime))
 
     def hook(self, name="Stop", **fields):
         """Run one hook and return the argv of each closer it started."""
@@ -181,11 +232,12 @@ class FlowTests(unittest.TestCase):
             rex_autoclose.main(argv)
 
     def receipts(self):
-        lines = (self.root / "state/grokbot-callback-receipts.jsonl").read_text()
+        path = self.root / "state/grokbot-callback-receipts.jsonl"
+        lines = path.read_text() if path.exists() else ""
         return [
-            (row["outcome"], row.get("reason"))
-            for row in map(json.loads, lines.splitlines())
-            if row["outcome"].startswith("autoclose_")
+            (entry["outcome"], entry.get("reason"))
+            for entry in map(json.loads, lines.splitlines())
+            if entry["outcome"].startswith("autoclose_")
         ]
 
     def assert_no_close(self, reason, closers):
@@ -234,7 +286,7 @@ class FlowTests(unittest.TestCase):
 
     def test_stale_done_or_unknown_launch_time_does_not_close(self):
         self.done()
-        os.utime(self.run_dir / "DONE.md", (LAUNCHED - 1, LAUNCHED - 1))
+        self.done(mtime=LAUNCHED - 1)
         self.assert_no_close("stale_done", self.stop_after_prompt())
         self.done()
         for value in ("", "nan", "soon"):
@@ -250,6 +302,7 @@ class FlowTests(unittest.TestCase):
         directory = self.root / ".local/state/egm" / TASK
         directory.mkdir(parents=True)
         (directory / "DONE.md").write_text("finished")
+        os.utime(directory / "DONE.md", (time.time() + 60,) * 2)
         with patch.dict(os.environ, {"HOME": str(self.root), "GROKBOT_RUN_DIR": ""}):
             self.assertEqual(len(self.stop_after_prompt()), 1)
             with patch.dict(os.environ, {"GROKBOT_TASK_ID": f"../egm/{TASK}"}):
@@ -268,10 +321,14 @@ class FlowTests(unittest.TestCase):
         self.done()
         self.hook("UserPromptSubmit")
         self.hook("SubagentStart", agent_id="child")
-        self.assert_no_close("not_root", self.hook("SubagentStop", agent_id="child"))
-        self.assert_no_close("not_root", self.hook(agent_id="child"))
+        self.assertEqual(self.hook("SubagentStop", agent_id="child"), [])
+        self.assertEqual(self.hook(agent_id="child"), [])
+        self.assertEqual(self.receipts(), [])  # Children are not decisions.
         self.assert_no_close("not_clean_stop", self.hook("StopFailure"))
         self.assert_no_close("not_clean_stop", self.stop_after_prompt(error="boom"))
+        self.assert_no_close(
+            "not_clean_stop", self.stop_after_prompt(stop_hook_active=True)
+        )
 
     def test_idle_release_does_not_close_but_a_later_clean_stop_may(self):
         self.done()
@@ -283,7 +340,8 @@ class FlowTests(unittest.TestCase):
     def test_run_without_opt_in_does_not_close(self):
         self.done()
         with patch.dict(os.environ, {"GROKBOT_AUTOCLOSE": ""}):
-            self.assert_no_close("not_opted_in", self.stop_after_prompt())
+            self.assertEqual(self.stop_after_prompt(), [])
+        self.assertEqual(self.receipts(), [])
 
     def test_failed_or_unconfirmed_delivery_keeps_the_tab(self):
         self.done()
@@ -323,6 +381,101 @@ class FlowTests(unittest.TestCase):
         self.finish(closer)
         self.assertEqual(self.receipts()[-1], ("autoclose_skipped", "question"))
         self.assertEqual(self.fake.closed, [])
+
+    def closer_after_clean_stop(self):
+        self.done()
+        (closer,) = self.stop_after_prompt()
+        self.drain()
+        return closer
+
+    def assert_kept(self, closer, reason="resumed"):
+        self.finish(closer)
+        self.assertEqual(self.receipts()[-1], ("autoclose_skipped", reason))
+        self.assertEqual(self.fake.closed, [])
+
+    def test_continuation_after_a_blocked_stop_keeps_the_tab(self):
+        feedback = {"content": "Stop hook feedback: not yet"}
+        for entry in (
+            row("assistant"),
+            row("user", isMeta=True, message=feedback),
+            row("attachment", attachment={"type": "hook_blocking_error"}),
+            row("system", subtype="stop_hook_summary", preventedContinuation=True),
+            {"type": "assistant"},  # No timestamp: assume it is new.
+        ):
+            with self.subTest(entry=entry):
+                closer = self.closer_after_clean_stop()
+                self.append(*bookkeeping(), entry)
+                self.assert_kept(closer)
+
+    def test_the_records_every_stop_appends_do_not_keep_the_tab(self):
+        closer = self.closer_after_clean_stop()
+        self.append(*bookkeeping())
+        self.finish(closer)
+        self.assertEqual(self.fake.closed, [CLOSE_OWN])
+
+    def test_a_reply_that_starts_during_the_settle_keeps_the_tab(self):
+        closer = self.closer_after_clean_stop()
+        with (
+            patch.object(rex_autoclose, "WAIT_SECONDS", 60),
+            patch.object(rex_autoclose, "SETTLE_SECONDS", 5),
+            patch.object(
+                rex_autoclose.time, "sleep", lambda _: self.append(row("assistant"))
+            ),
+        ):
+            self.assert_kept(closer)
+
+    def test_unreadable_or_truncated_transcript_keeps_the_tab(self):
+        closer = self.closer_after_clean_stop()
+        self.transcript.write_text("")
+        self.assert_kept(closer)
+        closer = self.closer_after_clean_stop()
+        self.transcript.unlink()
+        self.assert_kept(closer)
+
+    def test_a_stop_hook_continuation_disarms_the_waiting_closer(self):
+        closer = self.closer_after_clean_stop()
+        self.hook(stop_hook_active=True)
+        self.assert_kept(closer)
+
+    def test_prompt_between_the_lookup_and_the_close_keeps_the_tab(self):
+        closer = self.closer_after_clean_stop()
+        lookup = self.fake.json
+
+        def prompting(arguments):
+            if arguments[0] == "ls":
+                self.hook("UserPromptSubmit")
+            return lookup(arguments)
+
+        with patch.object(callback.rex, "rex_json", prompting):
+            self.assert_kept(closer)
+
+    def test_nested_cli_without_parent_env_does_not_close_the_parents_tab(self):
+        self.done()
+        self.hook("UserPromptSubmit")
+        nested = {"session_id": "0e0e0e0e-nested"}
+        self.hook("UserPromptSubmit", **nested)
+        self.assert_no_close("not_root", self.hook(**nested))
+        self.hook("SessionEnd", **nested)
+        self.assertEqual(len(self.hook()), 1)  # The parent still closes itself.
+        # A parent that already stopped, say with a stale shell, still owns the tab.
+        self.hook("UserPromptSubmit", **nested)
+        self.assert_no_close("not_root", self.hook(**nested))
+
+    def test_done_from_an_earlier_turn_does_not_close_a_later_turn(self):
+        self.done(mtime=LAUNCHED + 1)
+        self.assert_no_close("stale_done", self.stop_after_prompt())
+
+    def test_closer_that_cannot_start_leaves_a_receipt_and_assumptions(self):
+        self.done()
+        self.hook("UserPromptSubmit")
+        with (
+            patch.dict(os.environ, {callback.FLAG_ENV: "1"}),
+            patch.object(callback.rex_autoclose, "start", side_effect=OSError),
+            patch.object(callback, "record_assumptions") as record,
+        ):
+            self.hook()
+        record.assert_called_once()
+        self.assertEqual(self.receipts()[-1], ("autoclose_skipped", "start_failed"))
 
 
 if __name__ == "__main__":

@@ -252,6 +252,7 @@ class SessionState(TypedDict):
     ]  # run_rejected_no_ticket sent; blocked retries stay quiet until a prompt passes.
     autoclose_turn: NotRequired[str]  # Turn that already started a tab closer.
     resumed_turn: NotRequired[str]  # That turn went on working: do not close.
+    turn_started_at: NotRequired[float]  # An older DONE.md is not this turn's.
 
 
 class SessionView(TypedDict):
@@ -315,6 +316,7 @@ ROOT_ONLY_FIELDS = (
     "rejected",
     "autoclose_turn",
     "resumed_turn",
+    "turn_started_at",
 )
 # Any of these means the session moved on, so a held Stop is out of date.
 HELD_RESET_EVENTS = (
@@ -1114,6 +1116,7 @@ def _notify(agent, data, members):
             item.pop("finished_turn", None)
             item.pop("released", None)
             item.pop("autoclose_turn", None)
+            item["turn_started_at"] = time.time()
         native_turn = data.get("turn_id") or data.get("turn-id")
         retired_turns = item.get("retired_turns")
         if not isinstance(retired_turns, list):
@@ -1242,19 +1245,36 @@ def _notify(agent, data, members):
             HookEvent.STOP_FAILURE,
             HookEvent.SUBAGENT_STOP,
         )
-        clean = name == HookEvent.STOP and not failed and not blockers(data)
+        # stop_hook_active: a Stop hook already made Claude go on once.
+        clean = (
+            name == HookEvent.STOP
+            and not failed
+            and not blockers(data)
+            and not data.get("stop_hook_active")
+        )
         if item.get("autoclose_turn") == item["turn"]:
             if (request or name in HELD_RESET_EVENTS) and not clean:
                 item["resumed_turn"] = item["turn"]  # A waiting closer must give up.
         if stopped or idle:
+            own_root = not item["parent"] and name != HookEvent.SUBAGENT_STOP
+            # A CLI nested without GROKBOT_PARENT_SESSION is a root in its parent's
+            # block. A finished turn still holds the tab; only an ended session does not.
+            shared = any(
+                row["key"] != key
+                and not row["parent"]
+                and row["rex_block"] == item["rex_block"]
+                and row["status"] != Status.ENDED
+                for row in sessions.values()
+            )
             decision = rex_autoclose.decide(
                 rex_autoclose.StopFacts(
-                    root=not item["parent"] and name != HookEvent.SUBAGENT_STOP,
+                    root=own_root and not shared,
                     clean=clean
                     and event == Event.RUN_FINISHED
                     and item["status"] == Status.COMPLETED,
                     background=bool(blockers(data)),
                     attempted=item.get("autoclose_turn") == item["turn"],
+                    turn_started_at=item.get("turn_started_at"),
                 ),
                 os.environ,
                 Path.home(),
@@ -1263,7 +1283,7 @@ def _notify(agent, data, members):
             if closing:
                 item["autoclose_turn"] = item["turn"]
                 item.pop("resumed_turn", None)
-            else:
+            elif own_root and os.environ.get(rex_autoclose.OPT_IN_ENV) == "1":
                 autoclose_receipt(
                     rex_autoclose.AutocloseOutcome.SKIPPED,
                     decision.reason,
@@ -1335,7 +1355,22 @@ def _notify(agent, data, members):
         # and concurrent hooks wait on it up to the 5 s sqlite timeout.
         created = spool(envelope)
     if closing:  # After the commit: the closer reads this session record.
-        rex_autoclose.start(delivery_key(envelope), key, envelope["turn"])
+        try:
+            rex_autoclose.start(
+                delivery_key(envelope),
+                key,
+                envelope["turn"],
+                str(data.get("transcript_path") or ""),
+            )
+        except OSError:
+            autoclose_receipt(
+                rex_autoclose.AutocloseOutcome.SKIPPED,
+                rex_autoclose.AutocloseReason.START_FAILED,
+                task_id=envelope["task_id"],
+                turn_id=envelope["turn"],
+                rex_session=envelope["rex_session"],
+                rex_block=envelope["rex_block"],
+            )
     if (
         created is not None
         and event == Event.RUN_FINISHED
