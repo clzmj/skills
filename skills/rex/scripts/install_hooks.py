@@ -12,6 +12,7 @@ import json
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -27,6 +28,10 @@ GUARD_SCRIPT = "ticket_guard.py"
 GUARD_PRECHECK = f'[ -n "{"".join("$" + name for name in ENFORCING_ENV)}" ] || exit 0; '
 # Any failure of an enforced guard (no uv, crash) must be exit 2: other codes do not block.
 GUARD_FALLBACK = " || exit 2"
+# Claude Code releases before this ignore onFailure, so a hook timeout is not fail-closed there.
+MINIMUM_CLAUDE_CODE = (2, 1, 295)
+# Names the backup that the install which wrote the current rex-run shim replaced, when it was not ours.
+RESTORE_RECORD = "rex-run.restore"
 
 
 class QuestionEscalation(StrEnum):
@@ -236,16 +241,41 @@ def _has_enabled_owned_hook(data, root, home, codex):
     )
 
 
+def claude_code_warning():
+    """Empty when Claude Code honours onFailure, else a warning. Never refuses the install."""
+    try:
+        output = subprocess.run(["claude", "--version"], capture_output=True, text=True, timeout=10, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        output = ""
+    found = re.search(r"\d+\.\d+\.\d+", output)
+    if found and tuple(map(int, found.group().split("."))) >= MINIMUM_CLAUDE_CODE:
+        return ""
+    minimum = ".".join(map(str, MINIMUM_CLAUDE_CODE))
+    return (f"Claude Code {found.group() if found else 'version unknown'} is below {minimum} or could not be read; "
+            f"the ticket guard requires Claude Code >= {minimum} for onFailure: block. Install continues; upgrade Claude Code.")
+
+
 def install_launcher(home, runtime, uv):
     """~/.local/bin/rex-run, a shim over the installed runtime. True when changed."""
     shim = home / ".local/bin/rex-run"
+    ours = str(runtime / "rex_run.py").encode()
+    backups = shim.name + ".agent-tooling-backup-*"
+    before = set(shim.parent.glob(backups))
     changed = write(shim, f'#!/bin/sh\nexec {shlex.join([uv, "run", "--script", str(runtime / "rex_run.py")])} "$@"\n')
     shim.chmod(0o755)
+    if changed:
+        replaced = next(iter(set(shim.parent.glob(backups)) - before), None)
+        record = runtime / RESTORE_RECORD
+        if replaced is None:
+            record.unlink(missing_ok=True)  # Nothing was replaced, so uninstall has nothing to restore.
+        elif ours not in replaced.read_bytes():
+            record.write_text(replaced.name)
+        # A backup of our own earlier shim keeps the record of the foreign file it replaced.
     return changed
 
 
 def uninstall_ticket_guard(home):
-    """Remove the three guard hooks and our rex-run shim, restoring a replaced rex-run. Returns changed paths."""
+    """Remove the three guard hooks and our rex-run shim, restoring the rex-run that install replaced. Returns changed paths."""
     runtime = home / ".local/share/agent-tooling/rex"
     changed = []
     path = home / ".claude/settings.json"
@@ -274,10 +304,14 @@ def uninstall_ticket_guard(home):
     if shim.is_file() and ours in shim.read_bytes():
         shim.unlink()
         changed.append(str(shim))
-        # Newest first; backups of our own earlier shims are skipped.
-        backups = sorted(shim.parent.glob(shim.name + ".agent-tooling-backup-*"), reverse=True)
-        if foreign := next((path for path in backups if ours not in path.read_bytes()), None):
-            shutil.copy2(foreign, shim)
+        record = runtime / RESTORE_RECORD
+        if record.is_file():
+            name = record.read_text().strip()
+            backup = shim.parent / name
+            if ("/" not in name and name.startswith(shim.name + ".agent-tooling-backup-") and backup.is_file()
+                    and ours not in backup.read_bytes()):
+                shutil.copy2(backup, shim)
+        record.unlink(missing_ok=True)
     return changed
 
 
@@ -293,6 +327,7 @@ def install(home, agents, question_escalation: QuestionEscalation = QuestionEsca
         shutil.copytree(source, runtime, dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns("__pycache__", ".state", "*.pyc"))
     changed = []
+    warnings = [warning] if "claude-code" in agents and (warning := claude_code_warning()) else []
     downgrades_question_escalation = False
     if "claude-code" in agents and install_launcher(home, runtime, uv):
         changed.append(str(home / ".local/bin/rex-run"))
@@ -313,7 +348,7 @@ def install(home, agents, question_escalation: QuestionEscalation = QuestionEsca
         else:
             marked_block(instructions, "claude-coordination", "## Conversational agent coordination\n\nCoordinate the user's objective using Claude's native Agent and SendMessage tools when available. Before delegation, background work, or session coordination, read " + str(runtime / "COORDINATION.md") + ". Keep clear ownership and use the existing main agent Rex session for read-only activity views. Preserve normal permissions and host trust.")
 
-    return {"runtime": str(runtime), "changed": changed,
+    return {"runtime": str(runtime), "changed": changed, "warnings": warnings,
             "question_escalation": question_escalation.value,
             "GROKBOT_QE": question_escalation.environment_value,
             "downgrades_question_escalation": downgrades_question_escalation,
@@ -345,6 +380,8 @@ if __name__ == "__main__":
         else:
             print("Claude subagents not updated: the runtime copy has no definitions. "
                   "Run the installer from the skills repository.", file=sys.stderr)
+    for warning in receipt["warnings"]:
+        print(f"Warning: {warning}", file=sys.stderr)
     if receipt["downgrades_question_escalation"]:
         print("Warning: reinstalling without --question-escalation changes existing GROKBOT_QE=1 hooks to GROKBOT_QE=0.", file=sys.stderr)
     print(json.dumps(receipt, indent=2))

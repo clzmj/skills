@@ -57,9 +57,10 @@ Refusal exit codes: 3 task id, 4 no record, 5 invalid record, 6 other task,
 invalid or `GROKBOT_TICKET` does not match it. So **a hand-started `claude` in a
 Rex pane is blocked too**; plain terminals outside Rex are not affected: the
 installed command is a shell check that exits before uv starts when none of the
-three variables is set. The blocking hooks use `onFailure: "block"` (Claude Code
-2.1.295 or later). In an enforced session a missing uv or a crashing guard exits
-2, which blocks without that field; only a hook timeout still depends on it. The record
+three variables is set. The blocking hooks use `onFailure: "block"`, so this
+requires Claude Code >= 2.1.295. The installer warns below that version but still
+installs. In an enforced session a missing uv or a crashing guard exits 2, which
+blocks without that field; only a hook timeout still depends on it. The record
 is rechecked on every tool call, so a run stops when it expires until Dinesh
 verifies again. This is a guardrail, not a sandbox: a process running as the same
 user can write records. Codex is not guarded.

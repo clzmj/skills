@@ -572,7 +572,29 @@ class CallbackTicketTests(Sandbox):
         self.assert_suggested(asked, "Blocked", reason=True)
         self.assert_suggested(finished, "In review", reason=True)
         for body in (asked, finished):
-            self.assertIn("no ticket record", body["status_reason"])
+            self.assertIn("refusal NO_RECORD", body["status_reason"])
+            self.assertNotIn(str(self.home), body["status_reason"])
+
+    def finish_after_record_deleted(self, session):
+        path = write_record(self.home)
+        base = {"session_id": session, "cwd": str(self.worktree)}
+        callback.notify("claude", {**base, "hook_event_name": "UserPromptSubmit"})
+        path.unlink()
+        self.spooled.clear()
+        callback.notify("claude", {**base, "hook_event_name": "Stop", "last_assistant_message": "ok"})
+        return self.body(gh=(0, '[{"url": "u", "state": "OPEN"}]'))
+
+    def test_launch_fallback_counts_only_a_question_newer_than_the_brief(self):
+        question = self.brief.parent / "QUESTION.md"
+        os.utime(self.brief, (2_000_000_000, 2_000_000_000))
+        question.write_text("?")
+        with patch.dict(os.environ, {"GROKBOT_TICKET_URL": URL}):
+            os.utime(question, (1_000_000_000, 1_000_000_000))  # left by an earlier run in this state dir
+            stale = self.finish_after_record_deleted("a")
+            os.utime(question, (2_000_000_001, 2_000_000_001))  # written by this run
+            current = self.finish_after_record_deleted("b")
+        self.assert_suggested(stale, "In review", reason=True)
+        self.assert_suggested(current, "Blocked", reason=True)
 
     def test_launch_ticket_fallback_needs_a_matching_id_and_url(self):
         other = "https://app.notion.com/p/" + "0" * 32
@@ -828,6 +850,41 @@ class InstallTests(unittest.TestCase):
                 ],
                 ["mine"],
             )
+
+    def test_uninstall_does_not_restore_a_backup_from_an_earlier_install(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            shim = home / ".local/bin/rex-run"
+            shim.parent.mkdir(parents=True)
+            shim.write_text("mine")
+            with patch.object(installer.shutil, "which", return_value="/opt/tools/uv"):
+                installer.install(home, ["claude-code"])
+            installer.uninstall_ticket_guard(home)
+            self.assertEqual(shim.read_text(), "mine")
+            shim.unlink()  # Removed on purpose; the old backup must not come back.
+            with patch.object(installer.shutil, "which", return_value="/opt/tools/uv"):
+                installer.install(home, ["claude-code"])
+            installer.uninstall_ticket_guard(home)
+            self.assertFalse(shim.exists())
+
+    def test_install_warns_below_claude_code_minimum_and_still_installs(self):
+        for output, expected in (
+            ("2.1.295 (Claude Code)", []),
+            ("2.1.294 (Claude Code)", ["2.1.294"]),
+            ("", ["version unknown"]),
+        ):
+            with tempfile.TemporaryDirectory() as folder:
+                home = Path(folder).resolve()
+                completed = subprocess.CompletedProcess([], 0, output, "")
+                with (
+                    patch.object(installer.shutil, "which", return_value="/opt/tools/uv"),
+                    patch.object(installer.subprocess, "run", return_value=completed),
+                ):
+                    receipt = installer.install(home, ["claude-code"])
+                self.assertEqual(len(receipt["warnings"]), len(expected), output)
+                for text in expected:
+                    self.assertIn(text, receipt["warnings"][0])
+                self.assertTrue((home / ".local/bin/rex-run").exists())
 
     def test_codex_only_install_adds_no_guard_or_shim(self):
         with tempfile.TemporaryDirectory() as folder:

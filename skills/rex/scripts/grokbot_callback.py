@@ -9,6 +9,7 @@ import fcntl
 import hashlib
 import http.client
 import json
+import math
 import os
 import sqlite3
 import stat
@@ -670,6 +671,7 @@ def ticket_report(agent: AgentKind, *, at_prompt: bool) -> tuple[TicketInfo | No
     is gone or unreadable by then, the ids rex-run exported are reported.
     """
     unverified = ""
+    brief = os.environ.get("GROKBOT_BRIEF", "")
     try:
         ticket = ticket_guard.session_ticket(current=at_prompt)
         identifier, url, since = ticket.id, ticket.url, ticket.verified_at.timestamp()
@@ -680,9 +682,12 @@ def ticket_report(agent: AgentKind, *, at_prompt: bool) -> tuple[TicketInfo | No
         page = ticket_guard.page_id(identifier)
         if not page or ticket_guard.page_id(url) != page:
             return None, ""
-        # Without verified_at an old QUESTION.md cannot be told apart, so any one counts.
-        since, unverified = 0.0, f"{error}; ticket taken from the launch environment"
-    brief = os.environ.get("GROKBOT_BRIEF", "")
+        # The brief is written before launch, so a QUESTION.md older than it was left by an earlier run.
+        try:
+            since = Path(brief).stat().st_mtime
+        except OSError:
+            since = math.inf
+        unverified = f"refusal {error.refusal.name}; ticket taken from the launch environment"
     try:
         blocked = bool(brief) and (Path(brief).parent / "QUESTION.md").stat().st_mtime >= since
     except OSError:
