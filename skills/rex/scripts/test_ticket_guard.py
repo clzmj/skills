@@ -307,6 +307,18 @@ class LauncherTests(Sandbox):
                 self.assertEqual(result.returncode, 13, result.stderr)
                 self.assertIn("guard state", result.stderr)
 
+    def test_review_output_refusal_ignores_letter_case(self):
+        write_record(self.home)
+        for name in (".claude", ".local/bin"):
+            (self.home / name).mkdir(parents=True)
+        for name in (".CLAUDE", ".Local/BIN"):
+            path = self.home / name
+            path.mkdir(parents=True, exist_ok=True)  # the same directory on APFS
+            with self.subTest(name=name):
+                result = self.launch("--review", "--review-output", str(path))
+                self.assertEqual(result.returncode, 13, result.stderr)
+                self.assertIn("guard state", result.stderr)
+
     def test_rex_failure_is_reported(self):
         write_record(self.home)
         self.fake("rex", "echo boom >&2\nexit 1\n")
@@ -511,6 +523,10 @@ class ReviewWriteTests(Sandbox):
             self.home / ".local/share/agent-tooling",
             self.home / ".local/state/agent-tickets",
             dotfiles,
+            self.home / ".CLAUDE",
+            self.home / ".AGENTS",  # guard directory spelled in another case
+            self.home / ".local/BIN",  # does not exist yet
+            str(self.home).upper(),
         ):
             self.session["GROKBOT_REVIEW_OUTPUT"] = str(output)
             with self.subTest(output=output):

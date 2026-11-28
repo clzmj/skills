@@ -27,6 +27,11 @@ STATE = Path(
 ).expanduser()
 KINDS = ("server", "logs", "infra", "deploy", "test", "build", "install", "job")
 POLICY = ROOT / "POLICY.md"
+# "uv run" flags that take no value, so no other command can hide behind them.
+UV_RUN_FLAGS = frozenset(
+    "--script -s -q --quiet -v --verbose --no-project --isolated --offline "
+    "--no-config --frozen --locked --no-sync".split()
+)
 
 
 def uv_executable():
@@ -72,13 +77,22 @@ def classify(command):
         # The runner must be the script being run, not an argument to something else.
         runner = str(ROOT / "rex_visible.py")
         at = paths.index(runner) if runner in paths else -1
+        interpreters = ("python", "python3")
+        options = words[2:at]  # between "uv run" and the runner
+        if options and options[-1] in interpreters:
+            options = options[:-1]
         launches_runner = (
             at >= 0
             and words[at + 1 : at + 2] == ["run"]
             and (
                 at == 0
-                or (at == 1 and exe in ("python", "python3"))
-                or (at == 3 and exe == "uv" and words[1:3] == ["run", "--script"])
+                or (at == 1 and exe in interpreters)
+                or (
+                    at >= 2
+                    and exe == "uv"
+                    and words[1] == "run"
+                    and UV_RUN_FLAGS.issuperset(options)
+                )
             )
         )
         if exe in ("rex", "ssh", "mosh") or launches_runner:

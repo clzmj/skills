@@ -264,16 +264,25 @@ def hook(event: object, environment: Mapping[str, str] = os.environ) -> dict | N
     return None
 
 
+def _folded(path: str | Path) -> Path:
+    return Path(str(path).casefold())
+
+
 def unsafe_review_output(directory: Path) -> bool:
-    """$HOME, / or any parent of them, or anything overlapping guard state."""
-    home = Path.home().resolve()
-    if home.is_relative_to(directory):
+    """$HOME, / or any parent of them, or anything overlapping guard state.
+
+    Case is ignored, as on APFS ~/.CLAUDE is ~/.claude. On a case-sensitive volume
+    this only refuses more.
+    """
+    output = _folded(os.path.realpath(directory))
+    home = Path(os.path.realpath(Path.home()))
+    if _folded(home).is_relative_to(output):
         return True
     # A guard directory may itself be a symlink (dotfile managers): check both ends.
     return any(
-        directory.is_relative_to(path) or path.is_relative_to(directory)
+        output.is_relative_to(guard) or guard.is_relative_to(output)
         for name in GUARD_STATE_DIRS
-        for path in (home / name, (home / name).resolve())
+        for guard in (_folded(home / name), _folded(os.path.realpath(home / name)))
     )
 
 

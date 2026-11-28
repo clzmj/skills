@@ -31,4 +31,6 @@ export GROKBOT_REVIEW=1
 export GROKBOT_REVIEW_OUTPUT="$(cd /path/to/review-dir && pwd -P)"
 ```
 
+Review runs use `--setting-sources user`, so they do not load the worktree's `AGENTS.md`, `CLAUDE.md` or skills: when you write a reviewer's brief, name `AGENTS.md`, `CLAUDE.md` and any other instruction files it must read.
+
 See "Review runs" in [README.md](README.md) for the full launcher, the refused directories and the project instructions a reviewer does not load.

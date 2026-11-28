@@ -97,7 +97,8 @@ disable hooks, set `env` or add permissions through `.claude/settings*.json`.
 With Claude Code 2.1.332 the same flag also drops, from the worktree:
 `CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules`, `AGENTS.md`, skills, subagents,
 commands and `.mcp.json` servers. **A reviewer does not see project
-instructions** unless the brief tells it to read them. User-level instructions,
+instructions** unless the brief tells it to read them. **Brief writers: name
+`AGENTS.md`, `CLAUDE.md` and any other instruction files the reviewer must read.** User-level instructions,
 skills and hooks, and managed settings, still apply. Runs without `--review` load
 project settings as before.
 

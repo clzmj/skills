@@ -107,6 +107,35 @@ class RoutingTests(unittest.TestCase):
         ):
             self.assertEqual(rv.classify(command), kind, command)
 
+    def test_common_runner_launches_are_skipped(self):
+        runner = str(rv.ROOT / "rex_visible.py")
+        run = " run --task t --kind test --command 'cargo test'"
+        for launch in (
+            "uv run",
+            "uv run --script",
+            "uv run -q --script",
+            "uv run --quiet --script",
+            "uv run --no-project",
+            "uv run python",
+            "uv run --no-project python3",
+            "/opt/tools/uv run --script",
+        ):
+            self.assertIsNone(rv.classify(f"{launch} {runner}{run}"), launch)
+
+    def test_words_before_the_runner_must_be_uv_flags(self):
+        runner = str(rv.ROOT / "rex_visible.py")
+        for launch in (
+            "uv run terraform apply",
+            "uv run -q terraform apply",
+            "uv run terraform apply python",
+            "uv run --with terraform",
+            "uv run -m pytest",
+            "uv run python other.py",
+            "uv run python -m pytest",
+        ):
+            command = f"{launch} {runner} run"
+            self.assertIsNotNone(rv.classify(command), command)
+
     def test_quick_reads_and_quoted_text_are_ignored(self):
         for command in [
             "rg terraform .",
