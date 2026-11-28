@@ -196,7 +196,9 @@ class LauncherTests(Sandbox):
             (TASK, "dinesh"),
         )
         self.assertEqual(environment["GROKBOT_BRIEF"], str(self.brief))
-        self.assertAlmostEqual(int(environment["GROKBOT_LAUNCHED_AT"]), time.time(), delta=60)
+        self.assertAlmostEqual(
+            int(environment["GROKBOT_LAUNCHED_AT"]), time.time(), delta=60
+        )
         self.assertNotIn("GROKBOT_NO_PR", environment)
         arguments = (self.home / "claude.args").read_text().splitlines()
         self.assertEqual(arguments[:4], ["--model", "sonnet", "--effort", "medium"])
@@ -218,7 +220,11 @@ class LauncherTests(Sandbox):
             "GROKBOT_NO_PR=1",
         ):
             self.assertIn(expected, script)
-        for absent in ("--permission-mode", "--allowedTools", "export GROKBOT_REVIEW_OUTPUT"):
+        for absent in (
+            "--permission-mode",
+            "--allowedTools",
+            "export GROKBOT_REVIEW_OUTPUT",
+        ):
             self.assertNotIn(absent, script)
 
     def test_review_output_allows_write_only_under_the_directory(self):
@@ -748,7 +754,10 @@ class CallbackTicketTests(Sandbox):
         callback.notify("claude", {**base, "hook_event_name": "UserPromptSubmit"})
         path.unlink()
         self.spooled.clear()
-        callback.notify("claude", {**base, "hook_event_name": "Stop", "last_assistant_message": "ok"})
+        callback.notify(
+            "claude",
+            {**base, "hook_event_name": "Stop", "last_assistant_message": "ok"},
+        )
         return self.body(gh=(0, '[{"url": "u", "state": "OPEN"}]'))
 
     def test_launch_fallback_counts_only_a_question_newer_than_the_brief(self):
@@ -756,7 +765,9 @@ class CallbackTicketTests(Sandbox):
         os.utime(self.brief, (2_000_000_000, 2_000_000_000))
         question.write_text("?")
         with patch.dict(os.environ, {"GROKBOT_TICKET_URL": URL}):
-            os.utime(question, (1_000_000_000, 1_000_000_000))  # left by an earlier run in this state dir
+            os.utime(
+                question, (1_000_000_000, 1_000_000_000)
+            )  # left by an earlier run in this state dir
             stale = self.finish_after_record_deleted("a")
             os.utime(question, (2_000_000_001, 2_000_000_001))  # written by this run
             current = self.finish_after_record_deleted("b")
@@ -766,7 +777,9 @@ class CallbackTicketTests(Sandbox):
     def test_launch_fallback_prefers_the_launch_time_over_the_brief(self):
         question = self.brief.parent / "QUESTION.md"
         question.write_text("?")
-        os.utime(self.brief, (2_000_000_000, 2_000_000_000))  # edited after the question
+        os.utime(
+            self.brief, (2_000_000_000, 2_000_000_000)
+        )  # edited after the question
         launched = {"GROKBOT_TICKET_URL": URL, "GROKBOT_LAUNCHED_AT": "1500000000"}
         with patch.dict(os.environ, launched):
             os.utime(question, (1_000_000_000, 1_000_000_000))
@@ -1099,7 +1112,9 @@ class InstallTests(unittest.TestCase):
                 home = Path(folder).resolve()
                 completed = subprocess.CompletedProcess([], 0, output, "")
                 with (
-                    patch.object(installer.shutil, "which", return_value="/opt/tools/uv"),
+                    patch.object(
+                        installer.shutil, "which", return_value="/opt/tools/uv"
+                    ),
                     patch.object(installer.subprocess, "run", return_value=completed),
                     patch.object(installer, "claude_code_warning", claude_code_warning),
                 ):

@@ -7,6 +7,7 @@
 
 With claude-code selected, also install the Rex Claude subagents.
 """
+
 import argparse
 import json
 import re
@@ -64,7 +65,8 @@ def write(path, content):
     if path.exists():
         stem = path.name + ".agent-tooling-backup-" + time.strftime("%Y%m%d-%H%M%S")
         backup, number = path.with_name(stem), 0
-        while backup.exists():  # Stamps have one-second resolution; never overwrite a backup.
+        # Stamps have one-second resolution; never overwrite a backup.
+        while backup.exists():
             number += 1
             backup = path.with_name(f"{stem}-{number}")
         shutil.copy2(path, backup)
@@ -79,7 +81,12 @@ def marked_block(path, name, text):
     begin, end = f"<!-- {name}:start -->", f"<!-- {name}:end -->"
     addition = f"{begin}\n{text.strip()}\n{end}"
     if begin in before and end in before:
-        after = re.sub(re.escape(begin) + r".*?" + re.escape(end), lambda _: addition, before, flags=re.DOTALL)
+        after = re.sub(
+            re.escape(begin) + r".*?" + re.escape(end),
+            lambda _: addition,
+            before,
+            flags=re.DOTALL,
+        )
     else:
         after = before.rstrip() + ("\n\n" if before.strip() else "") + addition + "\n"
     write(path, after)
@@ -100,53 +107,135 @@ def owned_handler(command, script, home, root):
         path = Path(words[hook_index - 1])
     if path.name != script or not path.is_absolute():
         return False
-    return (path.parent == root or path.parent == home / "Developer/tools/rex-visible"
-            or path.parent == Path(__file__).resolve().parent
-            or str(path.parent).endswith(("/skills/python-tooling/scripts/rex", "/skills/rex/scripts")))
+    return (
+        path.parent == root
+        or path.parent == home / "Developer/tools/rex-visible"
+        or path.parent == Path(__file__).resolve().parent
+        or str(path.parent).endswith(
+            ("/skills/python-tooling/scripts/rex", "/skills/rex/scripts")
+        )
+    )
 
 
 def _hook_specs(codex):
     specs = []
-    visible = (HookEvent.SESSION_START, HookEvent.USER_PROMPT_SUBMIT, HookEvent.PRE_TOOL_USE)
-    specs.extend(HookSpec("rex_visible.py", event,
-                          "Bash|exec_command|shell|shell_command" if event == HookEvent.PRE_TOOL_USE else None,
-                          5) for event in visible)
+    visible = (
+        HookEvent.SESSION_START,
+        HookEvent.USER_PROMPT_SUBMIT,
+        HookEvent.PRE_TOOL_USE,
+    )
+    specs.extend(
+        HookSpec(
+            "rex_visible.py",
+            event,
+            "Bash|exec_command|shell|shell_command"
+            if event == HookEvent.PRE_TOOL_USE
+            else None,
+            5,
+        )
+        for event in visible
+    )
     script = "codex_sessions.py" if codex else "claude_sessions.py"
-    events = ((HookEvent.SESSION_START, HookEvent.USER_PROMPT_SUBMIT, HookEvent.SUBAGENT_START,
-               HookEvent.SUBAGENT_STOP, HookEvent.STOP, HookEvent.SESSION_END, HookEvent.POST_TOOL_USE,
-               HookEvent.PERMISSION_REQUEST) if codex else
-              (HookEvent.SESSION_START, HookEvent.USER_PROMPT_SUBMIT, HookEvent.SUBAGENT_START,
-               HookEvent.SUBAGENT_STOP, HookEvent.PRE_TOOL_USE, HookEvent.POST_TOOL_USE, HookEvent.STOP,
-               HookEvent.STOP_FAILURE, HookEvent.SESSION_END, HookEvent.TEAMMATE_IDLE,
-               HookEvent.TASK_CREATED, HookEvent.TASK_COMPLETED, HookEvent.NOTIFICATION,
-               HookEvent.PERMISSION_REQUEST, HookEvent.POST_MODEL_SWITCH))
+    events = (
+        (
+            HookEvent.SESSION_START,
+            HookEvent.USER_PROMPT_SUBMIT,
+            HookEvent.SUBAGENT_START,
+            HookEvent.SUBAGENT_STOP,
+            HookEvent.STOP,
+            HookEvent.SESSION_END,
+            HookEvent.POST_TOOL_USE,
+            HookEvent.PERMISSION_REQUEST,
+        )
+        if codex
+        else (
+            HookEvent.SESSION_START,
+            HookEvent.USER_PROMPT_SUBMIT,
+            HookEvent.SUBAGENT_START,
+            HookEvent.SUBAGENT_STOP,
+            HookEvent.PRE_TOOL_USE,
+            HookEvent.POST_TOOL_USE,
+            HookEvent.STOP,
+            HookEvent.STOP_FAILURE,
+            HookEvent.SESSION_END,
+            HookEvent.TEAMMATE_IDLE,
+            HookEvent.TASK_CREATED,
+            HookEvent.TASK_COMPLETED,
+            HookEvent.NOTIFICATION,
+            HookEvent.PERMISSION_REQUEST,
+            HookEvent.POST_MODEL_SWITCH,
+        )
+    )
     for event in events:
-        timeout = 3 if event == HookEvent.SESSION_END else (20 if event == HookEvent.SUBAGENT_START else 5)
+        timeout = (
+            3
+            if event == HookEvent.SESSION_END
+            else (20 if event == HookEvent.SUBAGENT_START else 5)
+        )
         # PostToolUse remains a broad lifecycle observer; only these two scripts
         # participate in the legacy matcher broadening migration below.
         specs.append(HookSpec(script, event, None, timeout))
     if codex:
-        specs.append(HookSpec(script, HookEvent.PRE_TOOL_USE, CODEX_QUESTION_TOOL_MATCHER, 10))
+        specs.append(
+            HookSpec(script, HookEvent.PRE_TOOL_USE, CODEX_QUESTION_TOOL_MATCHER, 10)
+        )
     agent = "codex" if codex else "claude"
     matcher = CODEX_QUESTION_TOOL_MATCHER if codex else CLAUDE_QUESTION_TOOL_MATCHER
-    specs.extend((HookSpec("question_hooks.py", HookEvent.PRE_TOOL_USE, matcher, 60 if not codex else 10),
-                  HookSpec("question_hooks.py", HookEvent.POST_TOOL_USE, matcher, 10),
-                  HookSpec("question_hooks.py", HookEvent.USER_PROMPT_SUBMIT, None, 5),
-                  HookSpec("question_hooks.py", HookEvent.STOP, None, 5),
-                  HookSpec("question_hooks.py", HookEvent.SESSION_END, None, 5),
-                  HookSpec("question_hooks.py", HookEvent.SUBAGENT_STOP, None, 5)))
+    specs.extend(
+        (
+            HookSpec(
+                "question_hooks.py",
+                HookEvent.PRE_TOOL_USE,
+                matcher,
+                60 if not codex else 10,
+            ),
+            HookSpec("question_hooks.py", HookEvent.POST_TOOL_USE, matcher, 10),
+            HookSpec("question_hooks.py", HookEvent.USER_PROMPT_SUBMIT, None, 5),
+            HookSpec("question_hooks.py", HookEvent.STOP, None, 5),
+            HookSpec("question_hooks.py", HookEvent.SESSION_END, None, 5),
+            HookSpec("question_hooks.py", HookEvent.SUBAGENT_STOP, None, 5),
+        )
+    )
     if not codex:
-        specs.append(HookSpec("question_hooks.py", HookEvent.PERMISSION_REQUEST, matcher, 60))
+        specs.append(
+            HookSpec("question_hooks.py", HookEvent.PERMISSION_REQUEST, matcher, 60)
+        )
     if not codex:
-        specs.extend((HookSpec("ticket_guard.py", HookEvent.SESSION_START, None, 10),
-                      HookSpec("ticket_guard.py", HookEvent.USER_PROMPT_SUBMIT, None, 10, fail_closed=True),
-                      HookSpec("ticket_guard.py", HookEvent.PRE_TOOL_USE, "*", 10, fail_closed=True)))
-    return [(spec, agent if spec.script == "question_hooks.py" else None) for spec in specs]
+        specs.extend(
+            (
+                HookSpec("ticket_guard.py", HookEvent.SESSION_START, None, 10),
+                HookSpec(
+                    "ticket_guard.py",
+                    HookEvent.USER_PROMPT_SUBMIT,
+                    None,
+                    10,
+                    fail_closed=True,
+                ),
+                HookSpec(
+                    "ticket_guard.py", HookEvent.PRE_TOOL_USE, "*", 10, fail_closed=True
+                ),
+            )
+        )
+    return [
+        (spec, agent if spec.script == "question_hooks.py" else None) for spec in specs
+    ]
 
 
-def _command(spec, root, uv, agent, question_escalation: QuestionEscalation = QuestionEscalation.OFF):
-    words = ["env", f"{FLAG_ENV}={question_escalation.environment_value}",
-             uv, "run", "--script", str(root / spec.script)]
+def _command(
+    spec,
+    root,
+    uv,
+    agent,
+    question_escalation: QuestionEscalation = QuestionEscalation.OFF,
+):
+    words = [
+        "env",
+        f"{FLAG_ENV}={question_escalation.environment_value}",
+        uv,
+        "run",
+        "--script",
+        str(root / spec.script),
+    ]
     if spec.script == GUARD_SCRIPT:
         return GUARD_PRECHECK + shlex.join(words) + GUARD_FALLBACK
     words.append("hook")
@@ -159,8 +248,16 @@ def _matches_spec(group, spec):
     return group.get("matcher") == spec.matcher
 
 
-def _apply_spec(data, spec, root, home, uv, agent, sibling_matchers=None,
-                question_escalation: QuestionEscalation = QuestionEscalation.OFF):
+def _apply_spec(
+    data,
+    spec,
+    root,
+    home,
+    uv,
+    agent,
+    sibling_matchers=None,
+    question_escalation: QuestionEscalation = QuestionEscalation.OFF,
+):
     groups = data.setdefault("hooks", {}).setdefault(spec.event.value, [])
     command = _command(spec, root, uv, agent, question_escalation)
     matches = []
@@ -168,8 +265,11 @@ def _apply_spec(data, spec, root, home, uv, agent, sibling_matchers=None,
     # A script/event pair can own several matcher groups. Move only handlers
     # that belong to this spec; leave mixed groups and their matchers intact.
     for group in list(groups):
-        owned = [handler for handler in group.get("hooks", [])
-                 if owned_handler(handler.get("command", ""), spec.script, home, root)]
+        owned = [
+            handler
+            for handler in group.get("hooks", [])
+            if owned_handler(handler.get("command", ""), spec.script, home, root)
+        ]
         if not owned:
             continue
         if _matches_spec(group, spec):
@@ -178,7 +278,11 @@ def _apply_spec(data, spec, root, home, uv, agent, sibling_matchers=None,
             continue
         else:
             owned_ids = {id(handler) for handler in owned}
-            remaining = [handler for handler in group.get("hooks", []) if id(handler) not in owned_ids]
+            remaining = [
+                handler
+                for handler in group.get("hooks", [])
+                if id(handler) not in owned_ids
+            ]
             if remaining:
                 group["hooks"] = remaining
             else:
@@ -197,42 +301,83 @@ def _apply_spec(data, spec, root, home, uv, agent, sibling_matchers=None,
                 if not seen_keeper:
                     seen_keeper = True
                 else:
-                    duplicate_index = next(index for index, candidate in enumerate(keepers)
-                                           if candidate is handler)
+                    duplicate_index = next(
+                        index
+                        for index, candidate in enumerate(keepers)
+                        if candidate is handler
+                    )
                     keepers.pop(duplicate_index)
         for group, handler in matches[1:]:
-            match_index = next((index for index, candidate in enumerate(group.get("hooks", []))
-                                if candidate is handler), None)
+            match_index = next(
+                (
+                    index
+                    for index, candidate in enumerate(group.get("hooks", []))
+                    if candidate is handler
+                ),
+                None,
+            )
             if match_index is not None:
                 group["hooks"].pop(match_index)
             if not group.get("hooks"):
                 groups.remove(group)
         return
-    handler = {"type": "command", "command": command, "timeout": spec.timeout,
-               **({"onFailure": "block"} if spec.fail_closed else {})}
-    groups.append({"hooks": [handler],
-                   **({"matcher": spec.matcher} if spec.matcher is not None else {})})
+    handler = {
+        "type": "command",
+        "command": command,
+        "timeout": spec.timeout,
+        **({"onFailure": "block"} if spec.fail_closed else {}),
+    }
+    groups.append(
+        {
+            "hooks": [handler],
+            **({"matcher": spec.matcher} if spec.matcher is not None else {}),
+        }
+    )
 
 
-def rex_hooks(data, root, home, uv, codex, question_escalation: QuestionEscalation = QuestionEscalation.OFF):
+def rex_hooks(
+    data,
+    root,
+    home,
+    uv,
+    codex,
+    question_escalation: QuestionEscalation = QuestionEscalation.OFF,
+):
     all_specs = _hook_specs(codex)
     for spec, agent in all_specs:
         # The legacy observer behavior intentionally makes these scripts global
         # PostToolUse observers, while question_hooks retain exact ownership.
-        if spec.event == HookEvent.POST_TOOL_USE and spec.script in BROADEN_POST_TOOL_USE:
+        if (
+            spec.event == HookEvent.POST_TOOL_USE
+            and spec.script in BROADEN_POST_TOOL_USE
+        ):
             groups = data.setdefault("hooks", {}).setdefault(spec.event.value, [])
             for group in list(groups):
-                owned = [handler for handler in group.get("hooks", [])
-                         if owned_handler(handler.get("command", ""), spec.script, home, root)]
+                owned = [
+                    handler
+                    for handler in group.get("hooks", [])
+                    if owned_handler(
+                        handler.get("command", ""), spec.script, home, root
+                    )
+                ]
                 if owned and group.get("matcher"):
                     if len(owned) == len(group["hooks"]):
                         group.pop("matcher")
                     else:
-                        group["hooks"] = [handler for handler in group["hooks"] if handler not in owned]
+                        group["hooks"] = [
+                            handler
+                            for handler in group["hooks"]
+                            if handler not in owned
+                        ]
                         groups.append({"hooks": owned})
-        sibling_matchers = {other.matcher for other, _ in all_specs
-                            if other.script == spec.script and other.event == spec.event}
-        _apply_spec(data, spec, root, home, uv, agent, sibling_matchers, question_escalation)
+        sibling_matchers = {
+            other.matcher
+            for other, _ in all_specs
+            if other.script == spec.script and other.event == spec.event
+        }
+        _apply_spec(
+            data, spec, root, home, uv, agent, sibling_matchers, question_escalation
+        )
 
 
 def _has_enabled_owned_hook(data, root, home, codex):
@@ -242,22 +387,34 @@ def _has_enabled_owned_hook(data, root, home, codex):
         for groups in data.get("hooks", {}).values()
         for group in groups
         for handler in group.get("hooks", [])
-        if any(owned_handler(handler.get("command", ""), script, home, root) for script in scripts)
+        if any(
+            owned_handler(handler.get("command", ""), script, home, root)
+            for script in scripts
+        )
     )
 
 
 def claude_code_warning():
     """Empty when Claude Code honours onFailure, else a warning. Never refuses the install."""
     try:
-        output = subprocess.run(["claude", "--version"], capture_output=True, text=True, errors="replace", timeout=10, check=False).stdout
+        output = subprocess.run(
+            ["claude", "--version"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=10,
+            check=False,
+        ).stdout
     except (OSError, subprocess.TimeoutExpired):
         output = ""
     found = re.search(r"\d+\.\d+\.\d+", output)
     if found and tuple(map(int, found.group().split("."))) >= MINIMUM_CLAUDE_CODE:
         return ""
     minimum = ".".join(map(str, MINIMUM_CLAUDE_CODE))
-    return (f"Claude Code {found.group() if found else 'version unknown'} is below {minimum} or could not be read; "
-            f"the ticket guard requires Claude Code >= {minimum} for onFailure: block. Install continues; upgrade Claude Code.")
+    return (
+        f"Claude Code {found.group() if found else 'version unknown'} is below {minimum} or could not be read; "
+        f"the ticket guard requires Claude Code >= {minimum} for onFailure: block. Install continues; upgrade Claude Code."
+    )
 
 
 def install_launcher(home, runtime, uv):
@@ -265,17 +422,23 @@ def install_launcher(home, runtime, uv):
     shim = home / ".local/bin/rex-run"
     ours = str(runtime / "rex_run.py").encode()
     before = shim.read_bytes() if shim.exists() else None
-    changed = write(shim, f'#!/bin/sh\nexec {shlex.join([uv, "run", "--script", str(runtime / "rex_run.py")])} "$@"\n')
+    changed = write(
+        shim,
+        f'#!/bin/sh\nexec {shlex.join([uv, "run", "--script", str(runtime / "rex_run.py")])} "$@"\n',
+    )
     shim.chmod(0o755)
     if changed:
         record = runtime / RESTORE_RECORD
         if before is None or ours not in before:
             backups = shim.parent.glob(shim.name + ".agent-tooling-backup-*")
-            replaced = next((path.name for path in backups if path.read_bytes() == before), None)
+            replaced = next(
+                (path.name for path in backups if path.read_bytes() == before), None
+            )
             if replaced:
                 record.write_text(replaced)
             else:
-                record.unlink(missing_ok=True)  # Nothing was replaced, so uninstall has nothing to restore.
+                # Nothing was replaced, so uninstall has nothing to restore.
+                record.unlink(missing_ok=True)
         # A backup of our own earlier shim keeps the record of the foreign file it replaced.
     return changed
 
@@ -292,8 +455,13 @@ def uninstall_ticket_guard(home):
         for event, groups in list(hooks.items()):
             for group in list(groups):
                 handlers = group.get("hooks", [])
-                kept = [handler for handler in handlers
-                        if not owned_handler(handler.get("command", ""), GUARD_SCRIPT, home, runtime)]
+                kept = [
+                    handler
+                    for handler in handlers
+                    if not owned_handler(
+                        handler.get("command", ""), GUARD_SCRIPT, home, runtime
+                    )
+                ]
                 if len(kept) == len(handlers):
                     continue
                 removed = True
@@ -314,14 +482,20 @@ def uninstall_ticket_guard(home):
         if record.is_file():
             name = record.read_text().strip()
             backup = shim.parent / name
-            if ("/" not in name and name.startswith(shim.name + ".agent-tooling-backup-") and backup.is_file()
-                    and ours not in backup.read_bytes()):
+            if (
+                "/" not in name
+                and name.startswith(shim.name + ".agent-tooling-backup-")
+                and backup.is_file()
+                and ours not in backup.read_bytes()
+            ):
                 shutil.copy2(backup, shim)
         record.unlink(missing_ok=True)
     return changed
 
 
-def install(home, agents, question_escalation: QuestionEscalation = QuestionEscalation.OFF):
+def install(
+    home, agents, question_escalation: QuestionEscalation = QuestionEscalation.OFF
+):
     uv = shutil.which("uv")
     if not uv:
         raise RuntimeError("uv is required; install uv and ensure it is on PATH")
@@ -330,10 +504,18 @@ def install(home, agents, question_escalation: QuestionEscalation = QuestionEsca
     runtime = home / ".local/share/agent-tooling/rex"
     if source != runtime.resolve():
         # Include the callback used by the existing lifecycle handlers; no extra hooks.
-        shutil.copytree(source, runtime, dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns("__pycache__", ".state", "*.pyc"))
+        shutil.copytree(
+            source,
+            runtime,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__", ".state", "*.pyc"),
+        )
     changed = []
-    warnings = [warning] if "claude-code" in agents and (warning := claude_code_warning()) else []
+    warnings = (
+        [warning]
+        if "claude-code" in agents and (warning := claude_code_warning())
+        else []
+    )
     downgrades_question_escalation = False
     if "claude-code" in agents and install_launcher(home, runtime, uv):
         changed.append(str(home / ".local/bin/rex-run"))
@@ -341,35 +523,72 @@ def install(home, agents, question_escalation: QuestionEscalation = QuestionEsca
         codex = agent == "codex"
         path = home / (".codex/hooks.json" if codex else ".claude/settings.json")
         data = json.loads(path.read_text()) if path.exists() else {}
-        if (question_escalation is QuestionEscalation.OFF
-                and _has_enabled_owned_hook(data, runtime, home, codex)):
+        if question_escalation is QuestionEscalation.OFF and _has_enabled_owned_hook(
+            data, runtime, home, codex
+        ):
             downgrades_question_escalation = True
         rex_hooks(data, runtime, home, uv, codex, question_escalation)
         if write(path, json.dumps(data, indent=2) + "\n"):
             changed.append(str(path))
         instructions = home / (".codex/AGENTS.md" if codex else ".claude/CLAUDE.md")
-        marked_block(instructions, "rex-visible", "## Visible terminal work\n\nRun important commands in the existing main agent Rex session. Reuse its tabs and owned panes; never create task or team sessions for visibility. Before important terminal work, read " + str(runtime / "POLICY.md") + " and follow its runner, layout, verification, and retention rules. Keep quick reads in ordinary tools. Preserve normal permissions and explicitly requested machines. Access other machines through their configured Rex connection directly, never SSH.")
+        marked_block(
+            instructions,
+            "rex-visible",
+            "## Visible terminal work\n\nRun important commands in the existing main agent Rex session. Reuse its tabs and owned panes; never create task or team sessions for visibility. Before important terminal work, read "
+            + str(runtime / "POLICY.md")
+            + " and follow its runner, layout, verification, and retention rules. Keep quick reads in ordinary tools. Preserve normal permissions and explicitly requested machines. Access other machines through their configured Rex connection directly, never SSH.",
+        )
         if codex:
-            marked_block(instructions, "codex-coordination", "## Conversational agent coordination\n\nUse direct tools for small deterministic work. Delegate bounded work to fresh focused workers with compact context. Read " + str(runtime / "COORDINATION.md") + " once before coordinating, then consult changed sections. Keep ownership clear and views in the main agent Rex session.")
+            marked_block(
+                instructions,
+                "codex-coordination",
+                "## Conversational agent coordination\n\nUse direct tools for small deterministic work. Delegate bounded work to fresh focused workers with compact context. Read "
+                + str(runtime / "COORDINATION.md")
+                + " once before coordinating, then consult changed sections. Keep ownership clear and views in the main agent Rex session.",
+            )
         else:
-            marked_block(instructions, "claude-coordination", "## Conversational agent coordination\n\nCoordinate the user's objective using Claude's native Agent and SendMessage tools when available. Before delegation, background work, or session coordination, read " + str(runtime / "COORDINATION.md") + ". Keep clear ownership and use the existing main agent Rex session for read-only activity views. Preserve normal permissions and host trust.")
+            marked_block(
+                instructions,
+                "claude-coordination",
+                "## Conversational agent coordination\n\nCoordinate the user's objective using Claude's native Agent and SendMessage tools when available. Before delegation, background work, or session coordination, read "
+                + str(runtime / "COORDINATION.md")
+                + ". Keep clear ownership and use the existing main agent Rex session for read-only activity views. Preserve normal permissions and host trust.",
+            )
 
-    return {"runtime": str(runtime), "changed": changed, "warnings": warnings,
-            "question_escalation": question_escalation.value,
-            "GROKBOT_QE": question_escalation.environment_value,
-            "downgrades_question_escalation": downgrades_question_escalation,
-            "hook_review": "Review new or changed hooks in the host's /hooks menu. This installer never changes hook trust or tool permissions."}
+    return {
+        "runtime": str(runtime),
+        "changed": changed,
+        "warnings": warnings,
+        "question_escalation": question_escalation.value,
+        "GROKBOT_QE": question_escalation.environment_value,
+        "downgrades_question_escalation": downgrades_question_escalation,
+        "hook_review": "Review new or changed hooks in the host's /hooks menu. This installer never changes hook trust or tool permissions.",
+    }
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--agents", nargs="+", choices=("codex", "claude-code"), default=["codex", "claude-code"])
-    parser.add_argument("--home", type=Path, default=Path.home(), help=argparse.SUPPRESS)
-    parser.add_argument("--question-escalation", type=QuestionEscalation,
-                        choices=list(QuestionEscalation), default=QuestionEscalation.OFF,
-                        help="Operator-controlled question escalation for installed hooks (default: off).")
-    parser.add_argument("--uninstall-ticket-guard", action="store_true",
-                        help="Remove the Claude ticket guard hooks and the rex-run shim (restoring a replaced one), then exit.")
+    parser.add_argument(
+        "--agents",
+        nargs="+",
+        choices=("codex", "claude-code"),
+        default=["codex", "claude-code"],
+    )
+    parser.add_argument(
+        "--home", type=Path, default=Path.home(), help=argparse.SUPPRESS
+    )
+    parser.add_argument(
+        "--question-escalation",
+        type=QuestionEscalation,
+        choices=list(QuestionEscalation),
+        default=QuestionEscalation.OFF,
+        help="Operator-controlled question escalation for installed hooks (default: off).",
+    )
+    parser.add_argument(
+        "--uninstall-ticket-guard",
+        action="store_true",
+        help="Remove the Claude ticket guard hooks and the rex-run shim (restoring a replaced one), then exit.",
+    )
     args = parser.parse_args()
     home = args.home.expanduser().resolve()
     if args.uninstall_ticket_guard:
@@ -384,10 +603,16 @@ if __name__ == "__main__":
             receipt["changed"] += changed
             receipt["skipped_agents"] = skipped
         else:
-            print("Claude subagents not updated: the runtime copy has no definitions. "
-                  "Run the installer from the skills repository.", file=sys.stderr)
+            print(
+                "Claude subagents not updated: the runtime copy has no definitions. "
+                "Run the installer from the skills repository.",
+                file=sys.stderr,
+            )
     for warning in receipt["warnings"]:
         print(f"Warning: {warning}", file=sys.stderr)
     if receipt["downgrades_question_escalation"]:
-        print("Warning: reinstalling without --question-escalation changes existing GROKBOT_QE=1 hooks to GROKBOT_QE=0.", file=sys.stderr)
+        print(
+            "Warning: reinstalling without --question-escalation changes existing GROKBOT_QE=1 hooks to GROKBOT_QE=0.",
+            file=sys.stderr,
+        )
     print(json.dumps(receipt, indent=2))
