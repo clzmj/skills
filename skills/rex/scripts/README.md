@@ -8,7 +8,7 @@ Question escalation is operator-controlled: `--question-escalation on` enables i
 
 After installing or updating the Rex hooks, review the resulting hooks in the host's `/hooks` menu and re-trust the project if the host asks. The installer preserves host trust settings and does not grant trust or tool permissions.
 
-Jobs and read-only agent views use the existing main agent Rex session. Successful jobs and inactive views close after 30 seconds; failed jobs and infrastructure/deployment output close after 120 seconds. Running services remain until they exit. `--close-after -1` explicitly pins a job. Cleanup only closes owned panes and verified empty legacy tool sessions.
+Jobs and read-only agent views use the existing main agent Rex session. Successful jobs and inactive views close after 30 seconds; failed jobs and infrastructure/deployment output close after 120 seconds. Running services remain until they exit. `--close-after -1` explicitly pins a job. Cleanup only closes owned panes and verified empty legacy tool sessions. A `rex-run` run's own tab also closes once its task is done (`DONE.md` plus a clean Stop, see [Closing a finished run's tab](#closing-a-finished-runs-tab)); a plain Stop never closes a tab.
 
 The hooks inspect commands and record lifecycle events. They never launch model tasks, approve tools, or invoke Computer Use. The agent runs substantial commands through `rex_visible.py run` under ordinary permissions. Codex uses native messaging or supported `codex queue` for independent sessions. Claude uses native Agent/SendMessage; its adapter records read-only lifecycle and transcript views, never Codex queues.
 
@@ -256,6 +256,30 @@ Which background work holds a root Stop:
 - Upgrading: a root already waiting has no stored task ids, so its next Stop with
   running tasks holds again. `idle_prompt` can release that one; without it, a
   second Stop is needed.
+
+### Closing a finished run's tab
+
+A tab runs one Claude session for one task. `DONE.md` plus a clean Stop closes
+it; a tab is never closed on a plain Stop. All of these must hold:
+
+- `GROKBOT_AUTOCLOSE=1`. `rex-run` exports it, except for `--review` runs.
+- A completed Stop of the root session that sends `run_finished`: not
+  `SubagentStop`, `StopFailure`, a failed turn, an `idle_prompt` release or a
+  held Stop.
+- No running background task or scheduled wakeup on that Stop, stale ones included.
+- `DONE.md` in `$GROKBOT_RUN_DIR`, else `~/.local/state/egm/$GROKBOT_TASK_ID`, is
+  a non-empty regular file written since `GROKBOT_LAUNCHED_AT`, and no
+  `QUESTION.md` is next to it.
+
+A detached closer then waits up to 60 seconds for the `run_finished` delivery,
+checks that the session stayed idle and the files still agree, and closes the
+window holding `REX_BLOCK` only if that block is alone in it and the window is
+neither `home` nor the session's last. A turn starts at most one closer. Every
+decision is a receipt, `autoclose_closed` or `autoclose_skipped` with a `reason`:
+`not_opted_in`, `not_root`, `background`, `not_clean_stop`, `already_attempted`,
+`no_done`, `stale_done`, `question`, `own_tab_unverified`, `delivery_failed`,
+`resumed`, `close_failed`, or `already_gone` (closed: nothing was left to close).
+A kept tab is not retried by `retry`; close it by hand.
 
 Only the root posts `run_finished`
 (`completed` or `failed`). A root
