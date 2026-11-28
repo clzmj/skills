@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -26,6 +27,7 @@ PAGE = "4233f9dc5b7981c3ba8dd57a99b94956"
 TICKET_ID = "4233f9dc-5b79-81c3-ba8d-d57a99b94956"
 URL = "https://app.notion.com/p/" + PAGE
 TASK = "demo-task"
+claude_code_warning = installer.claude_code_warning  # unpatched, for its own tests
 
 
 def write_record(home, task=TASK, raw=None, age_hours=0.0, **fields):
@@ -194,11 +196,21 @@ class LauncherTests(Sandbox):
             (TASK, "dinesh"),
         )
         self.assertEqual(environment["GROKBOT_BRIEF"], str(self.brief))
+        self.assertAlmostEqual(
+            int(environment["GROKBOT_LAUNCHED_AT"]), time.time(), delta=60
+        )
         self.assertNotIn("GROKBOT_NO_PR", environment)
         arguments = (self.home / "claude.args").read_text().splitlines()
         self.assertEqual(arguments[:4], ["--model", "sonnet", "--effort", "medium"])
         self.assertIn(str(self.brief.parent), arguments)
-        self.assertNotIn("--disallowedTools", arguments)
+        for flag in (
+            "--disallowedTools",
+            "--permission-mode",
+            "--allowedTools",
+            "--setting-sources",
+        ):
+            self.assertNotIn(flag, arguments)
+        self.assertNotIn("GROKBOT_REVIEW_OUTPUT", environment)
 
     def test_review_and_no_pr_and_model_override(self):
         write_record(self.home)
@@ -209,10 +221,123 @@ class LauncherTests(Sandbox):
         for expected in (
             "--model opus",
             "--disallowedTools",
+            "--setting-sources user ",
             "GROKBOT_REVIEW=1",
             "GROKBOT_NO_PR=1",
         ):
             self.assertIn(expected, script)
+        for absent in (
+            "--permission-mode",
+            "--allowedTools",
+            "export GROKBOT_REVIEW_OUTPUT",
+        ):
+            self.assertNotIn(absent, script)
+
+    def test_review_output_allows_write_only_under_the_directory(self):
+        write_record(self.home)
+        output = self.home / "review out"
+        output.mkdir()
+        result = self.launch("--review", "--review-output", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        script = self.home / "state" / f"rex-run-{TASK}-review.sh"
+        subprocess.run(["/bin/sh", str(script)], env=self.environment, check=True)
+        arguments = (self.home / "claude.args").read_text().splitlines()
+        resolved = output.resolve()
+        self.assertEqual(
+            arguments[arguments.index("--setting-sources") : -2],
+            [
+                "--setting-sources",
+                "user",
+                "--allowedTools",
+                f"Edit(/{resolved}/**)",
+                "--disallowedTools",
+                "Edit",
+                "NotebookEdit",
+            ],
+        )
+        self.assertIn(str(resolved), arguments)
+        self.assertNotIn("--permission-mode", arguments)
+        environment = (self.home / "claude.env").read_text().splitlines()
+        self.assertIn(f"GROKBOT_REVIEW_OUTPUT={resolved}", environment)
+
+    def test_review_output_refusals(self):
+        write_record(self.home)
+        self.assert_refused(
+            self.launch("--review-output", str(self.home)), 2, "requires --review"
+        )
+        globbed = self.home / "a*b"
+        globbed.mkdir()
+        for value, text in (
+            (str(self.home / "none"), "not a directory"),
+            (str(globbed), "permission-rule characters"),
+        ):
+            self.assert_refused(
+                self.launch("--review", "--review-output", value), 13, text
+            )
+
+    def test_review_output_must_be_apart_from_worktree_home_and_root(self):
+        write_record(self.home)
+        inside = self.worktree / "out"
+        inside.mkdir()
+        link = self.home / "link"
+        link.symlink_to(inside)
+        for value in (self.worktree, inside, link, self.home, self.home.parent, "/"):
+            self.assert_refused(
+                self.launch("--review", "--review-output", str(value)),
+                13,
+                "must be apart",
+            )
+
+    def test_review_output_refuses_guard_state(self):
+        write_record(self.home)
+        for name in (
+            ".claude",
+            ".claude/agents",
+            ".agents",
+            ".local",
+            ".local/bin",
+            ".local/share",
+            ".local/share/agent-tooling/rex",
+            ".local/state/agent-tickets",
+        ):
+            path = self.home / name
+            path.mkdir(parents=True, exist_ok=True)
+            with self.subTest(name=name):
+                result = self.launch("--review", "--review-output", str(path))
+                self.assertEqual(result.returncode, 13, result.stderr)
+                self.assertIn("guard state", result.stderr)
+
+    def test_review_output_refusal_ignores_letter_case(self):
+        write_record(self.home)
+        for name in (".claude", ".local/bin"):
+            (self.home / name).mkdir(parents=True)
+        for name in (".CLAUDE", ".Local/BIN"):
+            path = self.home / name
+            path.mkdir(parents=True, exist_ok=True)  # the same directory on APFS
+            with self.subTest(name=name):
+                result = self.launch("--review", "--review-output", str(path))
+                self.assertEqual(result.returncode, 13, result.stderr)
+                self.assertIn("guard state", result.stderr)
+
+    def test_review_output_overlapping_the_worktree_in_another_case_is_refused(self):
+        write_record(self.home)
+        nested = self.home / "outer" / "tree"
+        nested.mkdir(parents=True)
+        for worktree, output in (
+            (self.worktree, self.home / "WORK TREE"),
+            (self.worktree, self.home / "WORK TREE" / "x"),
+            (nested, self.home / "OUTER"),
+        ):
+            output.mkdir(parents=True, exist_ok=True)  # the same directory on APFS
+            with self.subTest(output=output):
+                result = self.launch(
+                    "--review",
+                    "--review-output",
+                    str(output),
+                    worktree=str(worktree),
+                )
+                self.assertEqual(result.returncode, 13, result.stderr)
+                self.assertIn("must be apart", result.stderr)
 
     def test_rex_failure_is_reported(self):
         write_record(self.home)
@@ -326,6 +451,137 @@ class HookTests(Sandbox):
     def test_guard_crash_fails_closed_when_enforced(self):
         for raw in ("not json", "[]"):
             self.assertEqual(self.hook("", raw=raw, REX_BLOCK="block:1").returncode, 2)
+
+
+class ReviewWriteTests(Sandbox):
+    def setUp(self):
+        super().setUp()
+        write_record(self.home)
+        self.output = self.home / "review out"
+        self.outside = self.home / "outside"
+        (self.output / "sub").mkdir(parents=True)
+        (self.outside / "deep").mkdir(parents=True)
+        (self.output / "escape").symlink_to(self.outside)
+        (self.output / "dangling").symlink_to(self.outside / "new.md")
+        (self.outside / "back").symlink_to(self.output / "sub")
+        self.session = {
+            "GROKBOT_TASK_ID": TASK,
+            "GROKBOT_TICKET": TICKET_ID,
+            "GROKBOT_REVIEW": "1",
+            "GROKBOT_REVIEW_OUTPUT": str(self.output),
+        }
+
+    def call(self, tool, target, raw=None, **environment):
+        key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+        data = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": tool,
+            "tool_input": {key: str(target)},
+        }
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS / "ticket_guard.py")],
+            input=raw or json.dumps(data),
+            env={"HOME": str(self.home), "PATH": "/usr/bin:/bin", **environment},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def denied(self, tool, target, **environment):
+        result = self.call(tool, target, **environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        if not result.stdout:
+            return False
+        decision = json.loads(result.stdout)["hookSpecificOutput"]
+        self.assertEqual(decision["permissionDecision"], "deny")
+        return True
+
+    TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+
+    def test_writes_inside_the_directory_are_allowed(self):
+        for tool in self.TOOLS:
+            for target in (
+                self.output / "a.md",
+                self.output / "new" / "a.md",
+                self.output / "sub" / ".." / "a.md",
+            ):
+                with self.subTest(tool=tool, target=target):
+                    self.assertFalse(self.denied(tool, target, **self.session))
+
+    def test_writes_outside_the_directory_are_denied(self):
+        for tool in self.TOOLS:
+            for target in (
+                self.outside / "a.md",
+                f"{self.output}/../outside/a.md",
+                f"{self.output}-sibling/a.md",
+                self.output / "escape" / "a.md",
+                self.output / "dangling",
+                f"{self.output}/escape/deep/../../a.md",
+                f"{self.outside}/back/../a.md",  # lexically outside, physically inside
+                "relative.md",
+            ):
+                with self.subTest(tool=tool, target=target):
+                    self.assertTrue(self.denied(tool, target, **self.session))
+
+    def test_directory_swapped_for_a_symlink_is_denied(self):
+        moved = self.home / "moved"
+        self.output.rename(moved)
+        self.output.symlink_to(self.outside)
+        self.assertTrue(self.denied("Write", self.output / "a.md", **self.session))
+
+    def test_unsafe_output_directory_denies_every_write(self):
+        dotfiles = self.home / "dotfiles"
+        dotfiles.mkdir()
+        (self.home / ".agents").symlink_to(dotfiles)
+        for output in (
+            "/",
+            self.home,
+            self.home.parent,
+            self.home / ".claude",
+            self.home / ".claude" / "agents",
+            self.home / ".local",
+            self.home / ".local/share/agent-tooling",
+            self.home / ".local/state/agent-tickets",
+            dotfiles,
+            self.home / ".CLAUDE",
+            self.home / ".AGENTS",  # guard directory spelled in another case
+            self.home / ".local/BIN",  # does not exist yet
+            str(self.home).upper(),
+        ):
+            self.session["GROKBOT_REVIEW_OUTPUT"] = str(output)
+            with self.subTest(output=output):
+                target = Path(output) / "a.md"
+                self.assertTrue(self.denied("Write", target, **self.session))
+
+    def test_output_directory_alone_is_enough_to_guard(self):
+        del self.session["GROKBOT_REVIEW"]
+        self.assertTrue(self.denied("Write", self.outside / "a.md", **self.session))
+
+    def test_review_without_an_output_directory_denies_every_write(self):
+        del self.session["GROKBOT_REVIEW_OUTPUT"]
+        for tool in self.TOOLS:
+            self.assertTrue(
+                self.denied(tool, self.output / "a.md", **self.session), tool
+            )
+        self.assertFalse(self.denied("Bash", "x", **self.session))
+
+    def test_other_sessions_and_tools_are_untouched(self):
+        plain = {"GROKBOT_TASK_ID": TASK, "GROKBOT_TICKET": TICKET_ID}
+        self.assertFalse(self.denied("Write", self.outside / "a.md", **plain))
+        self.assertFalse(self.denied("Read", self.outside / "a.md", **self.session))
+
+    def test_malformed_input_fails_closed(self):
+        event = '"hook_event_name": "PreToolUse"'
+        for raw in (
+            "not json",
+            f"{{{event}}}",
+            f'{{{event}, "tool_name": "Write"}}',
+            f'{{{event}, "tool_name": "Write", "tool_input": {{"file_path": 1}}}}',
+            f'{{{event}, "tool_name": "Write", "tool_input": {{"file_path": "/a\\u0000"}}}}',
+        ):
+            with self.subTest(raw=raw):
+                result = self.call("Write", "", raw=raw, **self.session)
+                self.assertEqual(result.returncode, 2, result.stdout)
 
 
 class CallbackTicketTests(Sandbox):
@@ -601,6 +857,32 @@ class CallbackTicketTests(Sandbox):
         self.assert_suggested(stale, "In review", reason=True)
         self.assert_suggested(current, "Blocked", reason=True)
 
+    def test_launch_fallback_prefers_the_launch_time_over_the_brief(self):
+        question = self.brief.parent / "QUESTION.md"
+        question.write_text("?")
+        os.utime(
+            self.brief, (2_000_000_000, 2_000_000_000)
+        )  # edited after the question
+        launched = {"GROKBOT_TICKET_URL": URL, "GROKBOT_LAUNCHED_AT": "1500000000"}
+        with patch.dict(os.environ, launched):
+            os.utime(question, (1_000_000_000, 1_000_000_000))
+            stale = self.finish_after_record_deleted("a")
+            os.utime(question, (1_600_000_000, 1_600_000_000))
+            current = self.finish_after_record_deleted("b")
+        self.assert_suggested(stale, "In review", reason=True)
+        self.assert_suggested(current, "Blocked", reason=True)
+
+    def test_unusable_launch_time_falls_back_to_the_brief(self):
+        question = self.brief.parent / "QUESTION.md"
+        question.write_text("?")
+        os.utime(self.brief, (1_000_000_000, 1_000_000_000))
+        os.utime(question, (1_500_000_000, 1_500_000_000))
+        for number, value in enumerate(("soon", "nan", "inf", "-inf")):
+            launched = {"GROKBOT_TICKET_URL": URL, "GROKBOT_LAUNCHED_AT": value}
+            with self.subTest(value=value), patch.dict(os.environ, launched):
+                body = self.finish_after_record_deleted(f"s{number}")
+                self.assert_suggested(body, "Blocked", reason=True)
+
     def test_launch_ticket_fallback_needs_a_matching_id_and_url(self):
         other = "https://app.notion.com/p/" + "0" * 32
         with patch.dict(os.environ, {"GROKBOT_TICKET_URL": other}):
@@ -614,8 +896,18 @@ class CallbackTicketTests(Sandbox):
         self.assertEqual(self.finish(agent="codex")["event"], "run_finished")
 
 
+def without_claude(test):
+    stub = patch.object(installer, "claude_code_warning", return_value="")
+    stub.start()
+    test.addCleanup(stub.stop)
+
+
 class InstalledCommandTests(Sandbox):
     """Runs the exact command strings written to settings.json, as the host shell would."""
+
+    def setUp(self):
+        super().setUp()
+        without_claude(self)
 
     def commands(self, uv):
         with patch.object(installer.shutil, "which", return_value=str(uv)):
@@ -691,6 +983,9 @@ class InstalledCommandTests(Sandbox):
 
 
 class InstallTests(unittest.TestCase):
+    def setUp(self):
+        without_claude(self)
+
     def test_installs_guard_fail_closed_and_launcher_shim(self):
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder)
@@ -838,6 +1133,24 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(shim.stat().st_mode), 0o700)
             self.assertEqual(installer.uninstall_ticket_guard(home), [])
 
+    def test_backups_made_in_the_same_second_keep_the_foreign_rex_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            shim = home / ".local/bin/rex-run"
+            shim.parent.mkdir(parents=True)
+            stale = shim.with_name("rex-run.agent-tooling-backup-1")
+            stale.write_text("stale")
+            shim.write_text("mine")
+            for uv in ("/opt/tools/uv", "/opt/other/uv"):
+                with (
+                    patch.object(installer.shutil, "which", return_value=uv),
+                    patch.object(installer.time, "strftime", return_value="1"),
+                ):
+                    installer.install(home, ["claude-code"])
+            self.assertEqual(stale.read_text(), "stale")
+            installer.uninstall_ticket_guard(home)
+            self.assertEqual(shim.read_text(), "mine")
+
     def test_foreign_rex_run_is_backed_up_and_survives_uninstall(self):
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder).resolve()
@@ -886,12 +1199,21 @@ class InstallTests(unittest.TestCase):
                         installer.shutil, "which", return_value="/opt/tools/uv"
                     ),
                     patch.object(installer.subprocess, "run", return_value=completed),
+                    patch.object(installer, "claude_code_warning", claude_code_warning),
                 ):
                     receipt = installer.install(home, ["claude-code"])
                 self.assertEqual(len(receipt["warnings"]), len(expected), output)
                 for text in expected:
                     self.assertIn(text, receipt["warnings"][0])
                 self.assertTrue((home / ".local/bin/rex-run").exists())
+
+    def test_non_utf8_version_output_does_not_abort(self):
+        with tempfile.TemporaryDirectory() as folder:
+            fake = Path(folder) / "claude"
+            fake.write_text("#!/bin/sh\nprintf '2.1.294 \\377\\376'\n")
+            fake.chmod(0o755)
+            with patch.dict(os.environ, {"PATH": folder}):
+                self.assertIn("2.1.294", claude_code_warning())
 
     def test_codex_only_install_adds_no_guard_or_shim(self):
         with tempfile.TemporaryDirectory() as folder:

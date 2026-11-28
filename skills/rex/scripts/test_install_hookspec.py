@@ -241,6 +241,9 @@ class HookSpecTests(unittest.TestCase):
         self.assertEqual(data, before)
 
     def test_host_hook_specs_include_agent_cli_value(self):
+        stub = patch.object(installer, "claude_code_warning", return_value="")
+        stub.start()
+        self.addCleanup(stub.stop)
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder)
             with patch.object(installer.shutil, "which", return_value="/opt/tools/uv"):

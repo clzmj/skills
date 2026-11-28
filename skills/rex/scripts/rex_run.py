@@ -14,6 +14,7 @@ import os
 import shlex
 import shutil
 import sys
+import time
 from pathlib import Path
 
 import claude_models
@@ -50,6 +51,23 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket) -> str:
     if not brief.is_file():
         raise TicketError(Refusal.BAD_PATH, f"brief is not a file: {brief}")
     add_dirs = [brief.parent, *(directory(value, "add-dir") for value in args.add_dir)]
+    output = None
+    if args.review_output is not None:
+        output = directory(args.review_output, "review-output")
+        if set("*?[]()\\") & set(str(output)):
+            raise TicketError(
+                Refusal.BAD_PATH,
+                f"review-output has permission-rule characters: {output}",
+            )
+        # Case is ignored here too: on APFS another spelling is the same directory.
+        if ticket_guard.overlaps(output, worktree) or ticket_guard.unsafe_review_output(
+            output
+        ):
+            raise TicketError(
+                Refusal.BAD_PATH,
+                f"review-output must be apart from the worktree, $HOME, / and guard state: {output}",
+            )
+        add_dirs.append(output)
     claude = shutil.which("claude")
     if not claude:
         raise TicketError(Refusal.BAD_PATH, "claude is not on PATH")
@@ -60,11 +78,14 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket) -> str:
         "GROKBOT_TASK_ID": ticket.task_id,
         "GROKBOT_CALLBACK": args.callback,
         "GROKBOT_BRIEF": str(brief),
+        "GROKBOT_LAUNCHED_AT": str(int(time.time())),  # UTC epoch seconds
     }
     if parent := os.environ.get("GROKBOT_PARENT_SESSION"):
         environment["GROKBOT_PARENT_SESSION"] = parent
     if args.review:
-        environment["GROKBOT_REVIEW"] = "1"
+        environment[ticket_guard.REVIEW_ENV] = "1"
+    if output:
+        environment[ticket_guard.REVIEW_OUTPUT_ENV] = str(output)
     if args.no_pr:
         environment["GROKBOT_NO_PR"] = "1"
     command = [
@@ -77,13 +98,22 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket) -> str:
     for path in add_dirs:
         command += ["--add-dir", str(path)]
     if args.review:
-        # ponytail: removes the edit tools only; Bash still asks the host for permission. Sandbox if that is not enough.
-        command += ["--disallowedTools", *WRITE_TOOLS]
+        # ponytail: removes the edit tools only; Bash is not restricted. Sandbox if that is not enough.
+        # The worktree under review must not configure its own reviewer: project and local
+        # settings can disable hooks or set env. This also drops project instructions and skills.
+        command += ["--setting-sources", "user"]
+        denied = WRITE_TOOLS
+        if output:
+            # So writes in DIR do not prompt; ticket_guard denies the rest. Claude Code
+            # matches file writes against Edit(path) rules only, and "//" is absolute.
+            command += ["--allowedTools", f"Edit(/{output}/**)"]
+            denied = tuple(tool for tool in WRITE_TOOLS if tool != "Write")
+        command += ["--disallowedTools", *denied]
     command += ["--", f"Read and carry out the brief at {brief}."]
     return "\n".join(
         [
             "#!/bin/sh",
-            "unset GROKBOT_REVIEW GROKBOT_NO_PR GROKBOT_PARENT_SESSION",
+            "unset GROKBOT_REVIEW GROKBOT_REVIEW_OUTPUT GROKBOT_NO_PR GROKBOT_PARENT_SESSION",
             *(
                 f"export {key}={shlex.quote(value)}"
                 for key, value in environment.items()
@@ -164,7 +194,15 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="the brief needs no PR, so finishing means Done",
     )
+    parser.add_argument(
+        "--review-output",
+        metavar="DIR",
+        help="with --review: let Write create files under DIR only. User and managed "
+        "settings allow rules still apply, and Bash is not restricted",
+    )
     args = parser.parse_args(argv)
+    if args.review_output is not None and not args.review:
+        parser.error("--review-output requires --review")
     try:
         requested = ticket_guard.page_id(args.ticket)
         if not requested:

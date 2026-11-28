@@ -63,12 +63,13 @@ def write(path, content):
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
-        shutil.copy2(
-            path,
-            path.with_name(
-                path.name + ".agent-tooling-backup-" + time.strftime("%Y%m%d-%H%M%S")
-            ),
-        )
+        stem = path.name + ".agent-tooling-backup-" + time.strftime("%Y%m%d-%H%M%S")
+        backup, number = path.with_name(stem), 0
+        # Stamps have one-second resolution; never overwrite a backup.
+        while backup.exists():
+            number += 1
+            backup = path.with_name(f"{stem}-{number}")
+        shutil.copy2(path, backup)
     temporary = path.with_name(path.name + ".agent-tooling.tmp")
     temporary.write_text(content)
     temporary.replace(path)
@@ -400,6 +401,7 @@ def claude_code_warning():
             ["claude", "--version"],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=10,
             check=False,
         ).stdout
@@ -419,22 +421,24 @@ def install_launcher(home, runtime, uv):
     """~/.local/bin/rex-run, a shim over the installed runtime. True when changed."""
     shim = home / ".local/bin/rex-run"
     ours = str(runtime / "rex_run.py").encode()
-    backups = shim.name + ".agent-tooling-backup-*"
-    before = set(shim.parent.glob(backups))
+    before = shim.read_bytes() if shim.exists() else None
     changed = write(
         shim,
         f'#!/bin/sh\nexec {shlex.join([uv, "run", "--script", str(runtime / "rex_run.py")])} "$@"\n',
     )
     shim.chmod(0o755)
     if changed:
-        replaced = next(iter(set(shim.parent.glob(backups)) - before), None)
         record = runtime / RESTORE_RECORD
-        if replaced is None:
-            record.unlink(
-                missing_ok=True
-            )  # Nothing was replaced, so uninstall has nothing to restore.
-        elif ours not in replaced.read_bytes():
-            record.write_text(replaced.name)
+        if before is None or ours not in before:
+            backups = shim.parent.glob(shim.name + ".agent-tooling-backup-*")
+            replaced = next(
+                (path.name for path in backups if path.read_bytes() == before), None
+            )
+            if replaced:
+                record.write_text(replaced)
+            else:
+                # Nothing was replaced, so uninstall has nothing to restore.
+                record.unlink(missing_ok=True)
         # A backup of our own earlier shim keeps the record of the foreign file it replaced.
     return changed
 

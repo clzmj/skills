@@ -4,6 +4,7 @@
 # dependencies = []
 # ///
 """Opt-in, durable lifecycle webhooks for Grok Bot."""
+
 import argparse
 import fcntl
 import hashlib
@@ -140,7 +141,9 @@ class TicketInfo(TypedDict):
     review: bool
     no_pr: bool
     blocked: bool  # The run left a QUESTION.md next to its brief.
-    unverified: NotRequired[str]  # Why the ids come from the launch environment, not the record.
+    unverified: NotRequired[
+        str
+    ]  # Why the ids come from the launch environment, not the record.
 
 
 class Payload(GitMetadata):
@@ -165,7 +168,9 @@ class Payload(GitMetadata):
     revision: NotRequired[int]  # run_finished only.
     ticket_id: NotRequired[str]
     ticket_url: NotRequired[str]
-    suggested_status: NotRequired[TicketStatus]  # Dinesh applies it; this machine never writes to Notion.
+    suggested_status: NotRequired[
+        TicketStatus
+    ]  # Dinesh applies it; this machine never writes to Notion.
     status_reason: NotRequired[str]
     pr_url: NotRequired[str]
 
@@ -231,11 +236,19 @@ class SessionState(TypedDict):
     updated_at: NotRequired[str]
     native_turn: NotRequired[str]
     retired_turns: NotRequired[list[str]]
-    blocking: NotRequired[list[str]]  # Task ids listed by the previous Stop (crons excluded), for the stale rule.
+    blocking: NotRequired[
+        list[str]
+    ]  # Task ids listed by the previous Stop (crons excluded), for the stale rule.
     finished_turn: NotRequired[str]  # Turn that already emitted run_finished.
-    held: NotRequired[HeldStop]  # Root Stop held only by background tasks; idle_prompt sends it.
-    released: NotRequired[str]  # Turn whose run_finished came from idle_prompt; one later Stop may supersede it.
-    rejected: NotRequired[bool]  # run_rejected_no_ticket sent; blocked retries stay quiet until a prompt passes.
+    held: NotRequired[
+        HeldStop
+    ]  # Root Stop held only by background tasks; idle_prompt sends it.
+    released: NotRequired[
+        str
+    ]  # Turn whose run_finished came from idle_prompt; one later Stop may supersede it.
+    rejected: NotRequired[
+        bool
+    ]  # run_rejected_no_ticket sent; blocked retries stay quiet until a prompt passes.
 
 
 class SessionView(TypedDict):
@@ -292,15 +305,39 @@ WEBHOOK_EVENTS = (Event.RUN_FINISHED, Event.NEEDS_INPUT, Event.RUN_REJECTED)
 TERMINAL_STATUSES = (Status.COMPLETED, Status.FAILED, Status.ENDED)
 ROOT_ONLY_FIELDS = ("blocking", "finished_turn", "held", "released", "rejected")
 # Any of these means the session moved on, so a held Stop is out of date.
-HELD_RESET_EVENTS = (HookEvent.USER_PROMPT_SUBMIT, HookEvent.PRE_TOOL_USE, HookEvent.POST_TOOL_USE,
-                     HookEvent.STOP, HookEvent.STOP_FAILURE, HookEvent.SESSION_END)
-NOTIFY_EVENTS = frozenset((HookEvent.SESSION_START, HookEvent.USER_PROMPT_SUBMIT, HookEvent.SUBAGENT_START,
-                           HookEvent.SUBAGENT_STOP, HookEvent.STOP, HookEvent.STOP_FAILURE, HookEvent.SESSION_END,
-                           HookEvent.POST_TOOL_USE, HookEvent.PRE_TOOL_USE))
+HELD_RESET_EVENTS = (
+    HookEvent.USER_PROMPT_SUBMIT,
+    HookEvent.PRE_TOOL_USE,
+    HookEvent.POST_TOOL_USE,
+    HookEvent.STOP,
+    HookEvent.STOP_FAILURE,
+    HookEvent.SESSION_END,
+)
+NOTIFY_EVENTS = frozenset(
+    (
+        HookEvent.SESSION_START,
+        HookEvent.USER_PROMPT_SUBMIT,
+        HookEvent.SUBAGENT_START,
+        HookEvent.SUBAGENT_STOP,
+        HookEvent.STOP,
+        HookEvent.STOP_FAILURE,
+        HookEvent.SESSION_END,
+        HookEvent.POST_TOOL_USE,
+        HookEvent.PRE_TOOL_USE,
+    )
+)
 STATUS_HISTORY_LIMIT = 100
 RECEIPT_MAX_BYTES = 1024 * 1024
 ORPHAN_TMP_AGE_SECONDS = 24 * 60 * 60
-UNTRUSTED_FIELDS = ("last_message", "prompt_text", "cwd", "repo", "branch", "head_sha", "task_id")
+UNTRUSTED_FIELDS = (
+    "last_message",
+    "prompt_text",
+    "cwd",
+    "repo",
+    "branch",
+    "head_sha",
+    "task_id",
+)
 
 
 def private_fd(path: Path, flags: int) -> int:
@@ -316,7 +353,9 @@ def private_fd(path: Path, flags: int) -> int:
 
 @contextmanager
 def receipt_lock(exclusive):
-    with os.fdopen(private_fd(rex.STATE / "grokbot-receipts.lock", os.O_RDWR | os.O_CREAT), "r+") as lock:
+    with os.fdopen(
+        private_fd(rex.STATE / "grokbot-receipts.lock", os.O_RDWR | os.O_CREAT), "r+"
+    ) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
         yield
 
@@ -324,12 +363,17 @@ def receipt_lock(exclusive):
 def receipt(outcome, **fields):
     """Only fixed diagnostics and delivery metadata, never exception/config text."""
     rex.state_dir()
-    row = DeliveryRecord(finished_at=datetime.now().astimezone().isoformat(), outcome=outcome, **fields)
+    row = DeliveryRecord(
+        finished_at=datetime.now().astimezone().isoformat(), outcome=outcome, **fields
+    )
     encoded = json.dumps(row) + "\n"
     path = rex.STATE / "grokbot-callback-receipts.jsonl"
     with receipt_lock(exclusive=True):
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
-        if path.exists() and path.stat().st_size + len(encoded.encode()) > RECEIPT_MAX_BYTES:
+        if (
+            path.exists()
+            and path.stat().st_size + len(encoded.encode()) > RECEIPT_MAX_BYTES
+        ):
             # Keep one bounded archive, including when upgrading an oversized old log.
             with path.open("rb") as previous:
                 size = path.stat().st_size
@@ -338,7 +382,9 @@ def receipt(outcome, **fields):
                     previous.readline()  # Discard a partial oldest record.
                 tail = previous.read()
             archive = path.with_suffix(".jsonl.1")
-            with os.fdopen(private_fd(archive, os.O_WRONLY | os.O_CREAT | os.O_TRUNC), "wb") as backup:
+            with os.fdopen(
+                private_fd(archive, os.O_WRONLY | os.O_CREAT | os.O_TRUNC), "wb"
+            ) as backup:
                 backup.write(tail)
                 backup.flush()
                 os.fsync(backup.fileno())
@@ -350,7 +396,10 @@ def receipt(outcome, **fields):
 def receipt_lines():
     """Read both log generations under the writer's lock for a consistent snapshot."""
     with receipt_lock(exclusive=False):
-        for name in ("grokbot-callback-receipts.jsonl.1", "grokbot-callback-receipts.jsonl"):
+        for name in (
+            "grokbot-callback-receipts.jsonl.1",
+            "grokbot-callback-receipts.jsonl",
+        ):
             try:
                 with (rex.STATE / name).open() as stream:
                     yield from stream
@@ -376,7 +425,11 @@ def cleanup_orphan_temps():
 def config():
     with CONFIG.open() as stream:
         info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.getuid():
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_uid != os.getuid()
+        ):
             raise ValueError("Config must be an owned regular file with mode 600")
         values = {}
         for line in stream:
@@ -388,8 +441,17 @@ def config():
     url = urlsplit(values.get("GROKBOT_WEBHOOK_URL", ""))
     header = values.get("GROKBOT_WEBHOOK_HEADER", "")
     name, separator, value = header.partition(":")
-    if (url.scheme not in ("http", "https") or not url.hostname or url.username or url.password
-            or not separator or not name or not value.strip() or "\r" in header or "\n" in header):
+    if (
+        url.scheme not in ("http", "https")
+        or not url.hostname
+        or url.username
+        or url.password
+        or not separator
+        or not name
+        or not value.strip()
+        or "\r" in header
+        or "\n" in header
+    ):
         raise ValueError("Invalid callback configuration")
     return url, name, value.removeprefix(" ")
 
@@ -400,7 +462,11 @@ ACTIVE_TASK_STATUSES = ("running", "pending", "in_progress")
 def fallback_id(entry):
     """Content id from stable keys only: elapsed time or output size would make every Stop look new."""
     if isinstance(entry, dict):
-        entry = {key: entry[key] for key in ("command", "description", "type") if key in entry} or entry
+        entry = {
+            key: entry[key]
+            for key in ("command", "description", "type")
+            if key in entry
+        } or entry
     return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -414,12 +480,22 @@ def blockers(data):
         if not isinstance(task, dict):
             found.append("task:" + fallback_id(task))
             continue
-        status = str(task.get("status") or "running").lower()  # A missing status is unknown, so fail safe.
+        status = str(
+            task.get("status") or "running"
+        ).lower()  # A missing status is unknown, so fail safe.
         if task.get("type") == "monitor" or status not in ACTIVE_TASK_STATUSES:
             continue  # Monitors re-wake through UserPromptSubmit.
-        found.append(str(task.get("id") or task.get("name") or "task:" + fallback_id(task)))
+        found.append(
+            str(task.get("id") or task.get("name") or "task:" + fallback_id(task))
+        )
     for cron in data.get("session_crons") or []:
-        found.append("cron:" + str((cron.get("id") if isinstance(cron, dict) else None) or fallback_id(cron)))
+        found.append(
+            "cron:"
+            + str(
+                (cron.get("id") if isinstance(cron, dict) else None)
+                or fallback_id(cron)
+            )
+        )
     return found
 
 
@@ -437,25 +513,42 @@ def database():
     path = rex.STATE / "grokbot-callback.sqlite3"
     os.close(private_fd(path, os.O_RDWR | os.O_CREAT))
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
-        db.execute("CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, record TEXT)")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, record TEXT)"
+        )
         yield db
 
 
 def actor_key(agent, session, child=""):
     if agent == AgentKind.CODEX:
         return child or session
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([AgentKind.CLAUDE, session, child], separators=(",", ":"))))
+    return str(
+        uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            json.dumps([AgentKind.CLAUDE, session, child], separators=(",", ":")),
+        )
+    )
 
 
 def git_metadata(cwd):
     def git(*args):
         try:
-            result = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=1, check=False)
+            result = subprocess.run(
+                ["git", "-C", cwd, *args],
+                capture_output=True,
+                text=True,
+                timeout=1,
+                check=False,
+            )
             return result.stdout.strip() if result.returncode == 0 else ""
         except (OSError, subprocess.TimeoutExpired):
             return ""
-    return GitMetadata(repo=git("rev-parse", "--show-toplevel"), branch=git("branch", "--show-current"),
-                       head_sha=git("rev-parse", "HEAD"))
+
+    return GitMetadata(
+        repo=git("rev-parse", "--show-toplevel"),
+        branch=git("branch", "--show-current"),
+        head_sha=git("rev-parse", "HEAD"),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -466,13 +559,22 @@ class ValidatedQuestion:
 
 def validate_question_input(value: object) -> tuple[ValidatedQuestion, ...] | None:
     """Salvage valid native items without coercing non-string question fields."""
-    if not isinstance(value, dict) or not isinstance(value.get(CodexQuestionField.QUESTIONS), list):
+    if not isinstance(value, dict) or not isinstance(
+        value.get(CodexQuestionField.QUESTIONS), list
+    ):
         return None
     questions = []
     for item in value[CodexQuestionField.QUESTIONS]:
         if not isinstance(item, dict):
             continue
-        text = next((item[key] for key in (CodexQuestionField.QUESTION, CodexQuestionField.TITLE) if isinstance(item.get(key), str)), None)
+        text = next(
+            (
+                item[key]
+                for key in (CodexQuestionField.QUESTION, CodexQuestionField.TITLE)
+                if isinstance(item.get(key), str)
+            ),
+            None,
+        )
         if text is not None:
             questions.append(ValidatedQuestion(text, item))
     return tuple(questions) or None
@@ -484,22 +586,38 @@ def input_request(data, agent=AgentKind.CODEX) -> tuple[InputKind, str] | None:
     tool = data.get("tool_name")
     if os.environ.get(FLAG_ENV) == "1" and tool in tuple(QuestionTool):
         return None
-    if agent == AgentKind.CODEX and name == HookEvent.PRE_TOOL_USE and tool in (QuestionTool.CODEX_BLOCKING, QuestionTool.CODEX_ASYNC):
+    if (
+        agent == AgentKind.CODEX
+        and name == HookEvent.PRE_TOOL_USE
+        and tool in (QuestionTool.CODEX_BLOCKING, QuestionTool.CODEX_ASYNC)
+    ):
         questions = validate_question_input(data.get("tool_input"))
         prompt = "\n".join(q.text for q in questions or () if q.text.strip())
         return (InputKind.QUESTION, prompt[:1000]) if prompt else None
     if name == HookEvent.PERMISSION_REQUEST:
         kind = InputKind.APPROVAL
-    elif name == HookEvent.NOTIFICATION and notification == NotificationType.ELICITATION_DIALOG:
+    elif (
+        name == HookEvent.NOTIFICATION
+        and notification == NotificationType.ELICITATION_DIALOG
+    ):
         kind = InputKind.QUESTION
-    elif name == HookEvent.NOTIFICATION and notification == NotificationType.TRUST_PROMPT:
+    elif (
+        name == HookEvent.NOTIFICATION and notification == NotificationType.TRUST_PROMPT
+    ):
         kind = InputKind.TRUST
-    elif name == HookEvent.NOTIFICATION and notification == NotificationType.INPUT_PROMPT:
+    elif (
+        name == HookEvent.NOTIFICATION and notification == NotificationType.INPUT_PROMPT
+    ):
         kind = InputKind.OTHER
     else:
         return None
     inputs = data.get("tool_input") or {}
-    prompt = data.get("message") or data.get("prompt") or (inputs.get("description") if isinstance(inputs, dict) else "") or inputs
+    prompt = (
+        data.get("message")
+        or data.get("prompt")
+        or (inputs.get("description") if isinstance(inputs, dict) else "")
+        or inputs
+    )
     if not isinstance(prompt, str):
         prompt = json.dumps(prompt, ensure_ascii=False)
     return kind, prompt[:1000]
@@ -507,38 +625,73 @@ def input_request(data, agent=AgentKind.CODEX) -> tuple[InputKind, str] | None:
 
 def resumes_input(data) -> bool:
     """Async tool acceptance is not an answer; wait for later host activity."""
-    return (data.get("hook_event_name") in (HookEvent.PRE_TOOL_USE, HookEvent.POST_TOOL_USE)
-            and not (data.get("hook_event_name") == HookEvent.POST_TOOL_USE
-                     and data.get("tool_name") == QuestionTool.CODEX_ASYNC))
+    return data.get("hook_event_name") in (
+        HookEvent.PRE_TOOL_USE,
+        HookEvent.POST_TOOL_USE,
+    ) and not (
+        data.get("hook_event_name") == HookEvent.POST_TOOL_USE
+        and data.get("tool_name") == QuestionTool.CODEX_ASYNC
+    )
 
 
 def input_blocked(agent, data):
     """Keep adapter lifecycle writes from reopening a terminal callback session."""
     path = rex.STATE / "grokbot-callback.sqlite3"
-    if not input_request(data, agent) or not data.get("session_id") or not path.exists():
+    if (
+        not input_request(data, agent)
+        or not data.get("session_id")
+        or not path.exists()
+    ):
         return False
     try:
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
-            row = db.execute("SELECT record FROM sessions WHERE key=?",
-                             (actor_key(agent, data["session_id"], data.get("agent_id") or ""),)).fetchone()
+        with closing(
+            sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+        ) as db:
+            row = db.execute(
+                "SELECT record FROM sessions WHERE key=?",
+                (actor_key(agent, data["session_id"], data.get("agent_id") or ""),),
+            ).fetchone()
         return bool(row and json.loads(row[0]).get("status") in TERMINAL_STATUSES)
     except (OSError, ValueError, TypeError, AttributeError, sqlite3.Error):
-        return False  # The transactional notifier still guards delivery; hooks stay open.
+        return (
+            False  # The transactional notifier still guards delivery; hooks stay open.
+        )
 
 
 def request_identity(data):
-    identifier = data.get("request_id") or data.get("permission_request_id") or data.get("tool_use_id") or data.get("tool_call_id")
-    identity = ["id", identifier] if identifier else ["content", data.get("tool_name") or "", data.get("tool_input") or {},
-                                                    data.get("message") or data.get("prompt") or ""]
-    return hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    identifier = (
+        data.get("request_id")
+        or data.get("permission_request_id")
+        or data.get("tool_use_id")
+        or data.get("tool_call_id")
+    )
+    identity = (
+        ["id", identifier]
+        if identifier
+        else [
+            "content",
+            data.get("tool_name") or "",
+            data.get("tool_input") or {},
+            data.get("message") or data.get("prompt") or "",
+        ]
+    )
+    return hashlib.sha256(
+        json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()
 
 
 def lineage(item: SessionState, sessions: dict[str, SessionState]) -> Lineage:
     root = sessions.get(item["root"], item)
     parent = sessions.get(item["parent"])
-    return Lineage(requester_bot=item["requester"], root_session_id=root["id"],
-                   parent_session_id=parent["id"] if parent else "", agent_session_id=item["id"],
-                   depth=item["depth"], agent_kind=item["agent"], role=Role.SUBAGENT if item["parent"] else Role.AGENT)
+    return Lineage(
+        requester_bot=item["requester"],
+        root_session_id=root["id"],
+        parent_session_id=parent["id"] if parent else "",
+        agent_session_id=item["id"],
+        depth=item["depth"],
+        agent_kind=item["agent"],
+        role=Role.SUBAGENT if item["parent"] else Role.AGENT,
+    )
 
 
 def _parse_session_state(record: str) -> SessionState:
@@ -605,9 +758,15 @@ def session_lineage(state: SessionState) -> Lineage:
     if path.exists():
         keys = {key for key in (state["root"], state["parent"]) if key}
         try:
-            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            with closing(
+                sqlite3.connect(
+                    path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1
+                )
+            ) as db:
                 for key in keys:
-                    row = db.execute("SELECT record FROM sessions WHERE key=?", (key,)).fetchone()
+                    row = db.execute(
+                        "SELECT record FROM sessions WHERE key=?", (key,)
+                    ).fetchone()
                     if row:
                         sessions[key] = _parse_session_state(row[0])
         except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
@@ -634,25 +793,52 @@ def sync_sessions(sessions: dict[str, SessionState], members, current_key=""):
         # A delegated session keeps its original task when its controller switches.
         if existing and existing["task_id"] != parent["task_id"]:
             return
-        status = {MemberState.WORKING: Status.RUNNING, MemberState.WAITING: Status.WAITING, MemberState.BLOCKED: Status.WAITING,
-                  MemberState.REPORTED: Status.COMPLETED, MemberState.ACCEPTED: Status.COMPLETED,
-                  MemberState.IDLE: Status.COMPLETED, MemberState.ENDED: Status.ENDED}.get(member.get("state"), Status.RUNNING)
+        status = {
+            MemberState.WORKING: Status.RUNNING,
+            MemberState.WAITING: Status.WAITING,
+            MemberState.BLOCKED: Status.WAITING,
+            MemberState.REPORTED: Status.COMPLETED,
+            MemberState.ACCEPTED: Status.COMPLETED,
+            MemberState.IDLE: Status.COMPLETED,
+            MemberState.ENDED: Status.ENDED,
+        }.get(member.get("state"), Status.RUNNING)
         if key == current_key and existing:
             status = existing["status"]
-        if existing and existing.get("status") == Status.FAILED and member.get("state") in (MemberState.BLOCKED, MemberState.REPORTED, MemberState.ACCEPTED, MemberState.IDLE):
+        if (
+            existing
+            and existing.get("status") == Status.FAILED
+            and member.get("state")
+            in (
+                MemberState.BLOCKED,
+                MemberState.REPORTED,
+                MemberState.ACCEPTED,
+                MemberState.IDLE,
+            )
+        ):
             status = Status.FAILED
         child = parent.copy()
         for field in ROOT_ONLY_FIELDS:
             child.pop(field, None)
         if existing:
             child.update(existing)
-        child.update(key=key, id=member.get("native_id") or member.get("native_session") or key,
-                     agent=AgentKind(member.get("provider", AgentKind.CODEX)), parent=member["parent"],
-                     root=parent["root"], depth=parent["depth"] + 1, status=status,
-                     native_turn=existing.get("native_turn", "") if existing else "",
-                     retired_turns=existing.get("retired_turns", []) if existing else [])
+        child.update(
+            key=key,
+            id=member.get("native_id") or member.get("native_session") or key,
+            agent=AgentKind(member.get("provider", AgentKind.CODEX)),
+            parent=member["parent"],
+            root=parent["root"],
+            depth=parent["depth"] + 1,
+            status=status,
+            native_turn=existing.get("native_turn", "") if existing else "",
+            retired_turns=existing.get("retired_turns", []) if existing else [],
+        )
         sessions[key] = child
-        if status == Status.RUNNING and existing and existing.get("status") in (Status.COMPLETED, Status.FAILED, Status.ENDED):
+        if (
+            status == Status.RUNNING
+            and existing
+            and existing.get("status")
+            in (Status.COMPLETED, Status.FAILED, Status.ENDED)
+        ):
             # Native followup tools can resume a child without UserPromptSubmit.
             sessions[key]["turn"] = uuid.uuid4().hex
             sessions[key]["native_turn"] = ""
@@ -662,7 +848,9 @@ def sync_sessions(sessions: dict[str, SessionState], members, current_key=""):
         sync(key, set())
 
 
-def ticket_report(agent: AgentKind, *, at_prompt: bool) -> tuple[TicketInfo | None, str]:
+def ticket_report(
+    agent: AgentKind, *, at_prompt: bool
+) -> tuple[TicketInfo | None, str]:
     """This run's ticket, or why a Claude prompt has to be reported as rejected.
 
     Only a prompt needs an open, fresh record: a run that already started keeps
@@ -677,23 +865,44 @@ def ticket_report(agent: AgentKind, *, at_prompt: bool) -> tuple[TicketInfo | No
         identifier, url, since = ticket.id, ticket.url, ticket.verified_at.timestamp()
     except ticket_guard.TicketError as error:
         if at_prompt:
-            return None, str(error) if agent == AgentKind.CLAUDE else ""  # Only Claude runs require tickets.
-        identifier, url = os.environ.get("GROKBOT_TICKET", ""), os.environ.get("GROKBOT_TICKET_URL", "")
+            return None, str(
+                error
+            ) if agent == AgentKind.CLAUDE else ""  # Only Claude runs require tickets.
+        identifier, url = (
+            os.environ.get("GROKBOT_TICKET", ""),
+            os.environ.get("GROKBOT_TICKET_URL", ""),
+        )
         page = ticket_guard.page_id(identifier)
         if not page or ticket_guard.page_id(url) != page:
             return None, ""
-        # The brief is written before launch, so a QUESTION.md older than it was left by an earlier run.
+        # A QUESTION.md older than this launch was left by an earlier run. Without rex-run's
+        # timestamp the brief mtime stands in: only a guess, as the caller may reuse or edit it.
         try:
-            since = Path(brief).stat().st_mtime
-        except OSError:
-            since = math.inf
-        unverified = f"refusal {error.refusal.name}; ticket taken from the launch environment"
+            since = float(os.environ.get("GROKBOT_LAUNCHED_AT", ""))
+        except ValueError:
+            since = math.nan
+        if not math.isfinite(since):
+            try:
+                since = Path(brief).stat().st_mtime
+            except OSError:
+                since = math.inf
+        unverified = (
+            f"refusal {error.refusal.name}; ticket taken from the launch environment"
+        )
     try:
-        blocked = bool(brief) and (Path(brief).parent / "QUESTION.md").stat().st_mtime >= since
+        blocked = (
+            bool(brief)
+            and (Path(brief).parent / "QUESTION.md").stat().st_mtime >= since
+        )
     except OSError:
         blocked = False
-    info = TicketInfo(ticket_id=identifier, ticket_url=url, review=os.environ.get("GROKBOT_REVIEW") == "1",
-                      no_pr=os.environ.get("GROKBOT_NO_PR") == "1", blocked=blocked)
+    info = TicketInfo(
+        ticket_id=identifier,
+        ticket_url=url,
+        review=os.environ.get("GROKBOT_REVIEW") == "1",
+        no_pr=os.environ.get("GROKBOT_NO_PR") == "1",
+        blocked=blocked,
+    )
     if unverified:
         info["unverified"] = unverified
     return info, ""
@@ -707,30 +916,56 @@ def find_pr(cwd: str, branch: str, head_sha: str) -> PullRequest | None:
     if not branch:
         return NO_PR
     try:
-        result = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "all", "--json", "url,state,headRefOid"],
-                                cwd=cwd, capture_output=True, text=True, timeout=15, check=False)
+        result = subprocess.run(
+            [
+                "gh",
+                "pr",
+                "list",
+                "--head",
+                branch,
+                "--state",
+                "all",
+                "--json",
+                "url,state,headRefOid",
+            ],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
         if result.returncode:
             return None
         rows = json.loads(result.stdout)
         for state in (PrState.OPEN, PrState.MERGED):
             for row in rows:
-                if row["state"] == state and (state == PrState.OPEN or row["headRefOid"] == head_sha):
+                if row["state"] == state and (
+                    state == PrState.OPEN or row["headRefOid"] == head_sha
+                ):
                     return PullRequest(str(row["url"]), state)
         return NO_PR
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
         return None
 
 
-def suggest_status(status: Status, ticket: TicketInfo, pr: PullRequest | None, error: str) -> tuple[TicketStatus, str]:
+def suggest_status(
+    status: Status, ticket: TicketInfo, pr: PullRequest | None, error: str
+) -> tuple[TicketStatus, str]:
     if status == Status.FAILED:
-        return TicketStatus.IN_PROGRESS, f"run failed ({error})" if error else "run failed"
+        return (
+            TicketStatus.IN_PROGRESS,
+            f"run failed ({error})" if error else "run failed",
+        )
     if ticket["blocked"]:
         return TicketStatus.BLOCKED, "run left a QUESTION.md"
     if ticket["review"] or (pr and pr.state == PrState.OPEN):
         return TicketStatus.IN_REVIEW, ""
     if ticket["no_pr"] or (pr and pr.state == PrState.MERGED):
         return TicketStatus.DONE, ""
-    return TicketStatus.IN_PROGRESS, "PR lookup failed" if pr is None else "finished without an open PR"
+    return (
+        TicketStatus.IN_PROGRESS,
+        "PR lookup failed" if pr is None else "finished without an open PR",
+    )
 
 
 def notify(agent, data, members=()):
@@ -748,32 +983,52 @@ def _notify(agent, data, members):
     agent = AgentKind(agent)
     name = data.get("hook_event_name")
     request = input_request(data, agent)
-    idle = name == HookEvent.NOTIFICATION and data.get("notification_type") == NotificationType.IDLE_PROMPT
+    idle = (
+        name == HookEvent.NOTIFICATION
+        and data.get("notification_type") == NotificationType.IDLE_PROMPT
+    )
     if name not in NOTIFY_EVENTS and not request and not idle:
         return
     session = data.get("session_id")
-    if not session or (name in (HookEvent.SUBAGENT_START, HookEvent.SUBAGENT_STOP) and not data.get("agent_id")):
+    if not session or (
+        name in (HookEvent.SUBAGENT_START, HookEvent.SUBAGENT_STOP)
+        and not data.get("agent_id")
+    ):
         return
     child = data.get("agent_id") or ""
     key = actor_key(agent, session, child)
     # Ordinary sessions never create callback state, including inherited env-less roots.
-    if not os.environ.get("GROKBOT_CALLBACK") and not (rex.STATE / "grokbot-callback.sqlite3").exists():
+    if (
+        not os.environ.get("GROKBOT_CALLBACK")
+        and not (rex.STATE / "grokbot-callback.sqlite3").exists()
+    ):
         return
     metadata = None
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
-        sessions: dict[str, SessionState] = {k: json.loads(row) for k, row in db.execute("SELECT key,record FROM sessions")}
+        sessions: dict[str, SessionState] = {
+            k: json.loads(row)
+            for k, row in db.execute("SELECT key,record FROM sessions")
+        }
         if request and sessions.get(key, {}).get("status") in TERMINAL_STATUSES:
             return  # Reject before coordination snapshots can overwrite a child's terminal state.
         sync_sessions(sessions, members)
         item = sessions.get(key)
-        if idle and (not item or item["parent"] or item.get("held", {}).get("turn") != item["turn"]
-                     or item.get("finished_turn") == item["turn"]):
+        if idle and (
+            not item
+            or item["parent"]
+            or item.get("held", {}).get("turn") != item["turn"]
+            or item.get("finished_turn") == item["turn"]
+        ):
             return
         inherited = os.environ.get("GROKBOT_PARENT_SESSION", "")
         parent_key = actor_key(agent, session) if child else ""
         if not child and inherited:
-            matches = [k for k, row in sessions.items() if row["id"] == inherited or k == inherited]
+            matches = [
+                k
+                for k, row in sessions.items()
+                if row["id"] == inherited or k == inherited
+            ]
             parent_key = matches[0] if len(matches) == 1 else "unknown-parent"
         parent = sessions.get(parent_key)
         if item and item["parent"]:
@@ -783,17 +1038,40 @@ def _notify(agent, data, members):
                 item = parent.copy()
                 for field in ROOT_ONLY_FIELDS:
                     item.pop(field, None)
-                item.update(key=key, id=child or session, agent=agent, parent=parent["key"],
-                            depth=parent["depth"] + 1, status=Status.RUNNING, native_turn="", retired_turns=[])
-            elif child or inherited or any(m["thread"] == key and m.get("parent") for m in members):
+                item.update(
+                    key=key,
+                    id=child or session,
+                    agent=agent,
+                    parent=parent["key"],
+                    depth=parent["depth"] + 1,
+                    status=Status.RUNNING,
+                    native_turn="",
+                    retired_turns=[],
+                )
+            elif (
+                child
+                or inherited
+                or any(m["thread"] == key and m.get("parent") for m in members)
+            ):
                 return  # A delegated session without a known opted-in ancestor cannot become a root.
             elif os.environ.get("GROKBOT_CALLBACK"):
                 cwd = data.get("cwd") or os.getcwd()
                 metadata = git_metadata(cwd)
-                item = SessionState(key=key, id=session, agent=agent, parent="", root=key, depth=0,
-                                    task_id=os.environ.get("GROKBOT_TASK_ID") or f"{metadata['repo'] or cwd}:{metadata['branch']}",
-                                    requester=os.environ["GROKBOT_CALLBACK"], turn=uuid.uuid4().hex, status=Status.IDLE,
-                                    rex_session=os.environ.get("REX_SESSION", ""), rex_block=os.environ.get("REX_BLOCK", ""))
+                item = SessionState(
+                    key=key,
+                    id=session,
+                    agent=agent,
+                    parent="",
+                    root=key,
+                    depth=0,
+                    task_id=os.environ.get("GROKBOT_TASK_ID")
+                    or f"{metadata['repo'] or cwd}:{metadata['branch']}",
+                    requester=os.environ["GROKBOT_CALLBACK"],
+                    turn=uuid.uuid4().hex,
+                    status=Status.IDLE,
+                    rex_session=os.environ.get("REX_SESSION", ""),
+                    rex_block=os.environ.get("REX_BLOCK", ""),
+                )
             else:
                 return
         if not item["parent"] and not os.environ.get("GROKBOT_CALLBACK"):
@@ -805,7 +1083,10 @@ def _notify(agent, data, members):
             if not os.environ.get("GROKBOT_CALLBACK"):
                 return
             metadata = metadata or git_metadata(data.get("cwd") or os.getcwd())
-            item["task_id"] = os.environ.get("GROKBOT_TASK_ID") or f"{metadata['repo'] or data.get('cwd') or os.getcwd()}:{metadata['branch']}"
+            item["task_id"] = (
+                os.environ.get("GROKBOT_TASK_ID")
+                or f"{metadata['repo'] or data.get('cwd') or os.getcwd()}:{metadata['branch']}"
+            )
             item["requester"] = os.environ["GROKBOT_CALLBACK"]
             item["turn"] = uuid.uuid4().hex
             item.pop("finished_turn", None)
@@ -822,8 +1103,14 @@ def _notify(agent, data, members):
             if previous and previous != native_turn:
                 retired_turns.append(previous)
             item["native_turn"] = native_turn or ""
-        elif not item["parent"] and native_turn and (native_turn in retired_turns or
-                (item.get("native_turn") and native_turn != item["native_turn"])):
+        elif (
+            not item["parent"]
+            and native_turn
+            and (
+                native_turn in retired_turns
+                or (item.get("native_turn") and native_turn != item["native_turn"])
+            )
+        ):
             return  # A delayed old-turn hook cannot change the active task's owner.
         if native_turn:
             item["native_turn"] = native_turn
@@ -832,20 +1119,38 @@ def _notify(agent, data, members):
         # Native children share the controller's block; nested CLIs have their own.
         item["rex_session"] = os.environ.get("REX_SESSION") or item["rex_session"]
         item["rex_block"] = os.environ.get("REX_BLOCK") or item["rex_block"]
-        failed = name == HookEvent.STOP_FAILURE or data.get("status") in (Status.FAILED, Status.ERROR) or bool(data.get("error"))
+        failed = (
+            name == HookEvent.STOP_FAILURE
+            or data.get("status") in (Status.FAILED, Status.ERROR)
+            or bool(data.get("error"))
+        )
         event: Event | None = None
-        held = item.pop("held", None) if idle or request or name in HELD_RESET_EVENTS else None
+        held = (
+            item.pop("held", None)
+            if idle or request or name in HELD_RESET_EVENTS
+            else None
+        )
         if idle:
-            event, item["status"] = Event.RUN_FINISHED, held["status"]  # `held` is guarded above.
+            event, item["status"] = (
+                Event.RUN_FINISHED,
+                held["status"],
+            )  # `held` is guarded above.
         elif request:
             event, item["status"] = Event.NEEDS_INPUT, Status.WAITING
         # `released` is Claude-only (Codex sends no idle_prompt), so the CODEX_ASYNC exemption never meets it.
-        elif resumes_input(data) and (item["status"] == Status.WAITING or
-                (item.get("released") == item["turn"] and item["status"] != Status.ENDED)):  # The released turn woke up.
+        elif resumes_input(data) and (
+            item["status"] == Status.WAITING
+            or (item.get("released") == item["turn"] and item["status"] != Status.ENDED)
+        ):  # The released turn woke up.
             item["status"] = Status.RUNNING
         elif name == HookEvent.USER_PROMPT_SUBMIT:
-            event, item["status"] = (Event.LINEAGE if item["parent"] else Event.HEARTBEAT), Status.RUNNING
-        elif name == HookEvent.SUBAGENT_START or (name == HookEvent.SESSION_START and item["parent"]):
+            event, item["status"] = (
+                (Event.LINEAGE if item["parent"] else Event.HEARTBEAT),
+                Status.RUNNING,
+            )
+        elif name == HookEvent.SUBAGENT_START or (
+            name == HookEvent.SESSION_START and item["parent"]
+        ):
             event, item["status"] = Event.LINEAGE, Status.RUNNING
         elif name in (HookEvent.STOP, HookEvent.STOP_FAILURE, HookEvent.SUBAGENT_STOP):
             ids = blockers(data)
@@ -853,18 +1158,31 @@ def _notify(agent, data, members):
             previous = item.get("blocking")
             # A shell can stay listed `running` after it died. Crons are meant to stay listed, so they never go stale.
             stale = previous is not None and tasks <= set(previous)
-            hold = len(tasks) < len(ids) or (bool(tasks) and (bool(item["parent"]) or not stale))
+            hold = len(tasks) < len(ids) or (
+                bool(tasks) and (bool(item["parent"]) or not stale)
+            )
             if tasks:
                 item["blocking"] = sorted(tasks)
             else:
                 item.pop("blocking", None)
-            item["status"] = Status.WAITING if hold else Status.FAILED if failed else Status.COMPLETED
+            item["status"] = (
+                Status.WAITING
+                if hold
+                else Status.FAILED
+                if failed
+                else Status.COMPLETED
+            )
             if not hold:
                 event = Event.LINEAGE if item["parent"] else Event.RUN_FINISHED
-            elif not item["parent"] and len(tasks) == len(ids):  # Crons are never released by idle_prompt.
+            elif not item["parent"] and len(tasks) == len(
+                ids
+            ):  # Crons are never released by idle_prompt.
                 # Untruncated: a release also records ASSUMPTION lines from it.
-                item["held"] = HeldStop(turn=item["turn"], last_message=final_message(agent, data, limit=None),
-                                        status=Status.FAILED if failed else Status.COMPLETED)
+                item["held"] = HeldStop(
+                    turn=item["turn"],
+                    last_message=final_message(agent, data, limit=None),
+                    status=Status.FAILED if failed else Status.COMPLETED,
+                )
         elif name == HookEvent.SESSION_END:
             item["status"] = Status.ENDED
             if item["parent"]:
@@ -877,7 +1195,9 @@ def _notify(agent, data, members):
             if rejection and at_prompt:
                 event = None if item.get("rejected") else Event.RUN_REJECTED
                 item["rejected"], item["status"] = True, Status.FAILED
-                item["finished_turn"] = item["turn"]  # The rejection is this turn's only report.
+                item["finished_turn"] = item[
+                    "turn"
+                ]  # The rejection is this turn's only report.
             elif at_prompt:
                 item.pop("rejected", None)  # A later expiry is news again.
         sessions[key] = item
@@ -895,21 +1215,53 @@ def _notify(agent, data, members):
                 event = None
         sync_sessions(sessions, members, current_key=key)
         for k, row in sessions.items():
-            db.execute("INSERT OR REPLACE INTO sessions VALUES (?,?)", (k, json.dumps(row)))
+            db.execute(
+                "INSERT OR REPLACE INTO sessions VALUES (?,?)", (k, json.dumps(row))
+            )
         if name == HookEvent.USER_PROMPT_SUBMIT:
-            receipt(Outcome.STARTED, agent=agent, agent_session_id=item["id"], task_id=item["task_id"],
-                    turn_id=item["turn"], rex_session=item["rex_session"], rex_block=item["rex_block"])
+            receipt(
+                Outcome.STARTED,
+                agent=agent,
+                agent_session_id=item["id"],
+                task_id=item["task_id"],
+                turn_id=item["turn"],
+                rex_session=item["rex_session"],
+                rex_block=item["rex_block"],
+            )
         if event not in WEBHOOK_EVENTS:
             return
-        envelope = Envelope(agent=agent, data=data, turn=item["turn"], requester=item["requester"],
-                            task_id=item["task_id"], rex_session=item["rex_session"], rex_block=item["rex_block"],
-                            finished_at=now(), event=event, status=item["status"], lineage=lineage(item, sessions),
-                            last_message=held["last_message"][:2000] if idle else final_message(agent, data) if event == Event.RUN_FINISHED else "",
-                            metadata=metadata or git_metadata(data.get("cwd") or os.getcwd()),
-                            children=[ChildSummary(id=row["id"], depth=row["depth"], status=row["status"])
-                                      for row in sessions.values() if row["root"] == item["root"] and row["parent"] and row["task_id"] == item["task_id"]])
+        envelope = Envelope(
+            agent=agent,
+            data=data,
+            turn=item["turn"],
+            requester=item["requester"],
+            task_id=item["task_id"],
+            rex_session=item["rex_session"],
+            rex_block=item["rex_block"],
+            finished_at=now(),
+            event=event,
+            status=item["status"],
+            lineage=lineage(item, sessions),
+            last_message=held["last_message"][:2000]
+            if idle
+            else final_message(agent, data)
+            if event == Event.RUN_FINISHED
+            else "",
+            metadata=metadata or git_metadata(data.get("cwd") or os.getcwd()),
+            children=[
+                ChildSummary(id=row["id"], depth=row["depth"], status=row["status"])
+                for row in sessions.values()
+                if row["root"] == item["root"]
+                and row["parent"]
+                and row["task_id"] == item["task_id"]
+            ],
+        )
         if request:
-            envelope.update(kind=request[0], prompt_text=request[1], request_key=request_identity(data))
+            envelope.update(
+                kind=request[0],
+                prompt_text=request[1],
+                request_key=request_identity(data),
+            )
         if superseding:
             envelope["revision"] = 1
         if ticket:
@@ -922,20 +1274,32 @@ def _notify(agent, data, members):
         # Cost: BEGIN IMMEDIATE holds the write lock across the fsync and Popen for every webhook event,
         # and concurrent hooks wait on it up to the 5 s sqlite timeout.
         created = spool(envelope)
-    if created is not None and event == Event.RUN_FINISHED and os.environ.get(FLAG_ENV) == "1":
+    if (
+        created is not None
+        and event == Event.RUN_FINISHED
+        and os.environ.get(FLAG_ENV) == "1"
+    ):
         try:
             source_metadata = envelope["metadata"]
             record_assumptions(
                 envelope["task_id"],
-                held["last_message"] if idle else final_message(agent, data, limit=None),
-                DigestMetadata(requester=envelope["requester"], repo=source_metadata["repo"], branch=source_metadata["branch"]),
+                held["last_message"]
+                if idle
+                else final_message(agent, data, limit=None),
+                DigestMetadata(
+                    requester=envelope["requester"],
+                    repo=source_metadata["repo"],
+                    branch=source_metadata["branch"],
+                ),
                 turn=envelope["turn"],
             )
         except Exception:  # noqa: BLE001, S110 - optional L0 reporting must not affect completion delivery.
             pass
 
 
-def record_assumptions(task_id: str, text: str, metadata: DigestMetadata | None = None, *, turn: str) -> None:
+def record_assumptions(
+    task_id: str, text: str, metadata: DigestMetadata | None = None, *, turn: str
+) -> None:
     """Write leaf event files; the ledger ingests them on its next tick or hook."""
     for line in text.splitlines():
         if not line.startswith(ASSUMPTION_PREFIX) or not scan_assumptions(line):
@@ -948,10 +1312,17 @@ def record_assumptions(task_id: str, text: str, metadata: DigestMetadata | None 
         # The stem is the ledger's notice id, keyed on (task, turn, line). Deliberate: a repeated ASSUMPTION line
         # within one message, or across an idle release and its superseding Stop (same turn), yields one notice.
         # A still-pending file is overwritten in place by the same stem.
-        path = directory / f"{uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([task_id, turn, line]))}.json"
-        temporary = directory / f"{uuid.uuid4()}.tmp"  # Unique, so overlapping writers of one line cannot collide.
+        path = (
+            directory
+            / f"{uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([task_id, turn, line]))}.json"
+        )
+        temporary = (
+            directory / f"{uuid.uuid4()}.tmp"
+        )  # Unique, so overlapping writers of one line cannot collide.
         try:
-            with os.fdopen(private_fd(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "w") as stream:
+            with os.fdopen(
+                private_fd(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "w"
+            ) as stream:
                 json.dump(event, stream)
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -968,9 +1339,14 @@ def spool(envelope: Envelope | DigestEnvelope) -> Path | None:
     if path.exists() or (rex.STATE / ("grokbot-sent-" + key)).exists():
         return None
     write_spool(path, envelope)
-    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "deliver", str(path)],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True, close_fds=True)
+    subprocess.Popen(
+        [sys.executable, str(Path(__file__).resolve()), "deliver", str(path)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        close_fds=True,
+    )
     return path
 
 
@@ -978,7 +1354,13 @@ def write_spool(path: Path, envelope: Envelope | DigestEnvelope):
     """Publish atomically; tempfile creates the file with mode 0600, even at umask 0."""
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", dir=rex.STATE, prefix="grokbot-pending-", suffix=".tmp", delete=False) as stream:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            dir=rex.STATE,
+            prefix="grokbot-pending-",
+            suffix=".tmp",
+            delete=False,
+        ) as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
             temporary = Path(stream.name)
             json.dump(envelope, stream)
@@ -1015,22 +1397,31 @@ def final_message(agent, data, limit: int | None = 2000):
                     item = row.get("payload") or {}
                     if not isinstance(item, dict):
                         continue
-                    if item.get("role") != "assistant" or item.get("phase") != "final_answer":
+                    if (
+                        item.get("role") != "assistant"
+                        or item.get("phase") != "final_answer"
+                    ):
                         continue
                     content = item.get("content", [])
                 elif agent == AgentKind.CODEX and row.get("type") == "event_msg":
                     item = row.get("payload") or {}
                     if not isinstance(item, dict):
                         continue
-                    if item.get("type") == "task_complete" and isinstance(item.get("last_agent_message"), str):
+                    if item.get("type") == "task_complete" and isinstance(
+                        item.get("last_agent_message"), str
+                    ):
                         message = item["last_agent_message"]
                     continue
                 else:
                     continue
                 if not isinstance(content, list):
                     continue
-                text = "\n".join(part.get("text", "") for part in content
-                                 if isinstance(part, dict) and part.get("type") in ("text", "output_text"))
+                text = "\n".join(
+                    part.get("text", "")
+                    for part in content
+                    if isinstance(part, dict)
+                    and part.get("type") in ("text", "output_text")
+                )
                 if text:
                     message = text
     except OSError:
@@ -1042,21 +1433,50 @@ def payload(envelope) -> Payload:
     data = envelope["data"]
     cwd = data.get("cwd") or os.getcwd()
     metadata = envelope.get("metadata") or git_metadata(cwd)
-    failed = data.get("hook_event_name") == HookEvent.STOP_FAILURE or data.get("status") in (Status.FAILED, Status.ERROR) or bool(data.get("error"))
-    ancestry = envelope.get("lineage") or Lineage(requester_bot=envelope["requester"], root_session_id=data["session_id"],
-                parent_session_id="", agent_session_id=data["session_id"], depth=0,
-                agent_kind=AgentKind(envelope["agent"]), role=Role.AGENT)
-    body = Payload(event=Event(envelope.get("event", Event.RUN_FINISHED)),
-                   status=Status(envelope.get("status", Status.FAILED if failed else Status.COMPLETED)),
-                   agent=AgentKind(envelope["agent"]), requester=envelope["requester"],
-                   task_id=envelope.get("task_id") or f"{metadata['repo'] or cwd}:{metadata['branch']}",
-                   turn_id=envelope["turn"], lineage=ancestry, children=envelope.get("children", []),
-                   untrusted=list(UNTRUSTED_FIELDS), prompt_text=envelope.get("prompt_text", "")[:1000],
-                   agent_session_id=ancestry["agent_session_id"], rex_session=envelope["rex_session"],
-                   rex_block=envelope["rex_block"], cwd=cwd, repo=metadata["repo"], branch=metadata["branch"], head_sha=metadata["head_sha"],
-                   last_message=(envelope.get("last_message", str(data.get("last_assistant_message") or ""))[:2000]
-                                 if envelope.get("event", Event.RUN_FINISHED) == Event.RUN_FINISHED else ""),
-                   finished_at=envelope["finished_at"])
+    failed = (
+        data.get("hook_event_name") == HookEvent.STOP_FAILURE
+        or data.get("status") in (Status.FAILED, Status.ERROR)
+        or bool(data.get("error"))
+    )
+    ancestry = envelope.get("lineage") or Lineage(
+        requester_bot=envelope["requester"],
+        root_session_id=data["session_id"],
+        parent_session_id="",
+        agent_session_id=data["session_id"],
+        depth=0,
+        agent_kind=AgentKind(envelope["agent"]),
+        role=Role.AGENT,
+    )
+    body = Payload(
+        event=Event(envelope.get("event", Event.RUN_FINISHED)),
+        status=Status(
+            envelope.get("status", Status.FAILED if failed else Status.COMPLETED)
+        ),
+        agent=AgentKind(envelope["agent"]),
+        requester=envelope["requester"],
+        task_id=envelope.get("task_id")
+        or f"{metadata['repo'] or cwd}:{metadata['branch']}",
+        turn_id=envelope["turn"],
+        lineage=ancestry,
+        children=envelope.get("children", []),
+        untrusted=list(UNTRUSTED_FIELDS),
+        prompt_text=envelope.get("prompt_text", "")[:1000],
+        agent_session_id=ancestry["agent_session_id"],
+        rex_session=envelope["rex_session"],
+        rex_block=envelope["rex_block"],
+        cwd=cwd,
+        repo=metadata["repo"],
+        branch=metadata["branch"],
+        head_sha=metadata["head_sha"],
+        last_message=(
+            envelope.get("last_message", str(data.get("last_assistant_message") or ""))[
+                :2000
+            ]
+            if envelope.get("event", Event.RUN_FINISHED) == Event.RUN_FINISHED
+            else ""
+        ),
+        finished_at=envelope["finished_at"],
+    )
     if body["event"] == Event.RUN_FINISHED:
         body["revision"] = envelope.get("revision", 0)
     if "kind" in envelope:
@@ -1064,20 +1484,32 @@ def payload(envelope) -> Payload:
     if body["event"] == Event.RUN_REJECTED:
         body["status_reason"] = envelope.get("status_reason", "")
     if ticket := envelope.get("ticket"):
-        body["ticket_id"], body["ticket_url"] = ticket["ticket_id"], ticket["ticket_url"]
+        body["ticket_id"], body["ticket_url"] = (
+            ticket["ticket_id"],
+            ticket["ticket_url"],
+        )
         if body["event"] == Event.NEEDS_INPUT:
             # Routine approvals would flap the ticket; Claude asks its questions through a permission request.
-            if body.get("kind") == InputKind.QUESTION or data.get("tool_name") == QuestionTool.CLAUDE_ASK:
+            if (
+                body.get("kind") == InputKind.QUESTION
+                or data.get("tool_name") == QuestionTool.CLAUDE_ASK
+            ):
                 body["suggested_status"] = TicketStatus.BLOCKED
         elif body["event"] == Event.RUN_FINISHED:
-            pr = find_pr(metadata["repo"] or cwd, metadata["branch"], metadata["head_sha"])
+            pr = find_pr(
+                metadata["repo"] or cwd, metadata["branch"], metadata["head_sha"]
+            )
             if pr and pr.url:
                 body["pr_url"] = pr.url
-            body["suggested_status"], reason = suggest_status(body["status"], ticket, pr, envelope.get("status_reason", ""))
+            body["suggested_status"], reason = suggest_status(
+                body["status"], ticket, pr, envelope.get("status_reason", "")
+            )
             if reason:
                 body["status_reason"] = reason
         if unverified := ticket.get("unverified"):
-            body["status_reason"] = "; ".join(filter(None, (body.get("status_reason"), unverified)))
+            body["status_reason"] = "; ".join(
+                filter(None, (body.get("status_reason"), unverified))
+            )
     return body
 
 
@@ -1087,16 +1519,26 @@ def post(body):
     url, name, value = config()
     # Apply current safety metadata to cached legacy payloads as well as new ones.
     outgoing = body.copy()
-    fields = DIGEST_UNTRUSTED_FIELDS if body.get("schema") == DIGEST_SCHEMA else UNTRUSTED_FIELDS
+    fields = (
+        DIGEST_UNTRUSTED_FIELDS
+        if body.get("schema") == DIGEST_SCHEMA
+        else UNTRUSTED_FIELDS
+    )
     outgoing["untrusted"] = [field for field in fields if field in body]
     encoded = json.dumps(outgoing).encode()
     status = 0
     for _ in range(3):
         connection = None
         try:
-            connection_type = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+            connection_type = (
+                http.client.HTTPSConnection
+                if url.scheme == "https"
+                else http.client.HTTPConnection
+            )
             connection = connection_type(url.hostname, url.port, timeout=5)
-            connection.putrequest("POST", (url.path or "/") + ("?" + url.query if url.query else ""))
+            connection.putrequest(
+                "POST", (url.path or "/") + ("?" + url.query if url.query else "")
+            )
             connection.putheader("Content-Type", "application/json")
             connection.putheader("Content-Length", str(len(encoded)))
             connection.putheader(name, value)
@@ -1114,14 +1556,26 @@ def post(body):
 
 def delivery_key(envelope):
     cached = (envelope.get("body") or {}).get("delivery_key")
-    if isinstance(cached, str) and len(cached) == 64 and all(c in "0123456789abcdef" for c in cached):
+    if (
+        isinstance(cached, str)
+        and len(cached) == 64
+        and all(c in "0123456789abcdef" for c in cached)
+    ):
         return cached  # Retries, including pre-upgrade spools, keep the original key.
-    identity = [envelope.get("task_id", ""), envelope["agent"],
-                envelope.get("lineage", {}).get("agent_session_id") or envelope["data"]["session_id"],
-                envelope["turn"], envelope.get("event", Event.RUN_FINISHED), envelope.get("kind", ""),
-                envelope.get("status", "") if envelope.get("event") == Event.LINEAGE else ""]
+    identity = [
+        envelope.get("task_id", ""),
+        envelope["agent"],
+        envelope.get("lineage", {}).get("agent_session_id")
+        or envelope["data"]["session_id"],
+        envelope["turn"],
+        envelope.get("event", Event.RUN_FINISHED),
+        envelope.get("kind", ""),
+        envelope.get("status", "") if envelope.get("event") == Event.LINEAGE else "",
+    ]
     if envelope.get("event") == Event.NEEDS_INPUT:
-        identity.append(envelope.get("request_key") or request_identity(envelope["data"]))
+        identity.append(
+            envelope.get("request_key") or request_identity(envelope["data"])
+        )
     if "revision" in envelope:  # Appended only when set, so other keys are unchanged.
         identity.append(envelope["revision"])
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
@@ -1140,15 +1594,23 @@ def deliver(path):
         path.unlink(missing_ok=True)
         return None
     # A lock survives crashes without becoming a permanent failed-delivery claim.
-    with os.fdopen(private_fd(rex.STATE / ("grokbot-lock-" + key), os.O_RDWR | os.O_CREAT), "r+") as lock:
+    with os.fdopen(
+        private_fd(rex.STATE / ("grokbot-lock-" + key), os.O_RDWR | os.O_CREAT), "r+"
+    ) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         sent = rex.STATE / ("grokbot-sent-" + key)
         if sent.exists():
             path.unlink(missing_ok=True)
             return True
-        fields = DeliveryFields(key=key, event=envelope.get("event", Event.RUN_FINISHED), task_id=envelope.get("task_id", ""),
-                                agent_session_id=envelope.get("lineage", {}).get("agent_session_id") or envelope.get("data", {}).get("session_id", ""),
-                                rex_session=envelope.get("rex_session", ""), rex_block=envelope.get("rex_block", ""))
+        fields = DeliveryFields(
+            key=key,
+            event=envelope.get("event", Event.RUN_FINISHED),
+            task_id=envelope.get("task_id", ""),
+            agent_session_id=envelope.get("lineage", {}).get("agent_session_id")
+            or envelope.get("data", {}).get("session_id", ""),
+            rex_session=envelope.get("rex_session", ""),
+            rex_block=envelope.get("rex_block", ""),
+        )
         try:
             # Freeze payload on first attempt: retries preserve task metadata and text.
             if "body" not in envelope:
@@ -1189,8 +1651,15 @@ def deliver(path):
 
 
 def session_view(row: SessionState) -> SessionView:
-    view = SessionView(id=row["id"], agent=row["agent"], task_id=row["task_id"], requester=row["requester"],
-                       status=row["status"], rex_session=row["rex_session"], rex_block=row["rex_block"])
+    view = SessionView(
+        id=row["id"],
+        agent=row["agent"],
+        task_id=row["task_id"],
+        requester=row["requester"],
+        status=row["status"],
+        rex_session=row["rex_session"],
+        rex_block=row["rex_block"],
+    )
     if "updated_at" in row:
         view["updated_at"] = row["updated_at"]
     return view
@@ -1214,7 +1683,9 @@ def health() -> Health:
             if key not in spools and not (rex.STATE / ("grokbot-sent-" + key)).exists():
                 spools[key] = (path, envelope)
         except (OSError, ValueError, KeyError, TypeError):
-            pending.append(DeliveryRecord(spool=str(path), outcome=Outcome.SPOOL_INVALID))
+            pending.append(
+                DeliveryRecord(spool=str(path), outcome=Outcome.SPOOL_INVALID)
+            )
     # Stream the log; only pending-spool receipts and bounded history stay in memory.
     receipts: dict[str, DeliveryRecord] = {}
     history: OrderedDict[str, DeliveryRecord] = OrderedDict()
@@ -1231,9 +1702,12 @@ def health() -> Health:
                 receipts[key] = row
             else:
                 history.pop(key, None)
-                if (row.get("outcome") in (Outcome.DELIVERY_FAILED, Outcome.CONFIG_INVALID)
-                        and row.get("event", Event.RUN_FINISHED) in WEBHOOK_EVENTS
-                        and not (rex.STATE / ("grokbot-sent-" + key)).exists()):
+                if (
+                    row.get("outcome")
+                    in (Outcome.DELIVERY_FAILED, Outcome.CONFIG_INVALID)
+                    and row.get("event", Event.RUN_FINISHED) in WEBHOOK_EVENTS
+                    and not (rex.STATE / ("grokbot-sent-" + key)).exists()
+                ):
                     history[key] = row
                     if len(history) > STATUS_HISTORY_LIMIT:
                         history.popitem(last=False)
@@ -1241,25 +1715,53 @@ def health() -> Health:
             continue
     for key, (path, envelope) in spools.items():
         row = receipts.get(key, {})
-        item = DeliveryRecord(key=key, spool=str(path), event=envelope.get("event", Event.RUN_FINISHED),
-                              agent_session_id=envelope.get("lineage", {}).get("agent_session_id") or envelope.get("data", {}).get("session_id", ""),
-                              task_id=envelope.get("task_id", ""), rex_session=envelope.get("rex_session", ""), rex_block=envelope.get("rex_block", ""),
-                              outcome=row.get("outcome", envelope.get("delivery_outcome", Outcome.PENDING)))
-        (failed if item["outcome"] in (Outcome.DELIVERY_FAILED, Outcome.CONFIG_INVALID) else pending).append(item)
+        item = DeliveryRecord(
+            key=key,
+            spool=str(path),
+            event=envelope.get("event", Event.RUN_FINISHED),
+            agent_session_id=envelope.get("lineage", {}).get("agent_session_id")
+            or envelope.get("data", {}).get("session_id", ""),
+            task_id=envelope.get("task_id", ""),
+            rex_session=envelope.get("rex_session", ""),
+            rex_block=envelope.get("rex_block", ""),
+            outcome=row.get(
+                "outcome", envelope.get("delivery_outcome", Outcome.PENDING)
+            ),
+        )
+        (
+            failed
+            if item["outcome"] in (Outcome.DELIVERY_FAILED, Outcome.CONFIG_INVALID)
+            else pending
+        ).append(item)
     failed.extend(history.values())
     with database() as db:
-        sessions: list[SessionState] = [json.loads(row[0]) for row in db.execute("SELECT record FROM sessions")]
-    active = [row for row in sessions if row["status"] in (Status.RUNNING, Status.WAITING)]
-    inactive = sorted((row for row in sessions if row["status"] not in (Status.RUNNING, Status.WAITING)),
-                      key=lambda row: row.get("updated_at", ""))[-STATUS_HISTORY_LIMIT:]
+        sessions: list[SessionState] = [
+            json.loads(row[0]) for row in db.execute("SELECT record FROM sessions")
+        ]
+    active = [
+        row for row in sessions if row["status"] in (Status.RUNNING, Status.WAITING)
+    ]
+    inactive = sorted(
+        (
+            row
+            for row in sessions
+            if row["status"] not in (Status.RUNNING, Status.WAITING)
+        ),
+        key=lambda row: row.get("updated_at", ""),
+    )[-STATUS_HISTORY_LIMIT:]
     by_key = {row["key"]: row for row in sessions}
     local_sessions = []
     for session in active + inactive:
         view = session_view(session)
         view.update(turn_id=session["turn"], lineage=lineage(session, by_key))
         local_sessions.append(view)
-    return Health(pending=pending, failed=failed, running=[session_view(row) for row in active],
-                  started=list(started), sessions=local_sessions)
+    return Health(
+        pending=pending,
+        failed=failed,
+        running=[session_view(row) for row in active],
+        started=list(started),
+        sessions=local_sessions,
+    )
 
 
 def retry():
@@ -1278,7 +1780,9 @@ def retry():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("test", "doctor", "deliver", "status", "retry"))
+    parser.add_argument(
+        "action", choices=("test", "doctor", "deliver", "status", "retry")
+    )
     parser.add_argument("path", nargs="?")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
@@ -1297,15 +1801,24 @@ def main():
             print("Callback config OK (owned file, mode 600)")
             return 0
         metadata = git_metadata(os.getcwd())
-        status = post(TestPayload(event=Event.TEST, task_id=os.environ.get("GROKBOT_TASK_ID") or
-                                  f"{metadata['repo'] or os.getcwd()}:{metadata['branch']}",
-                                  requester=os.environ.get("GROKBOT_CALLBACK", ""), untrusted=["task_id"]))
+        status = post(
+            TestPayload(
+                event=Event.TEST,
+                task_id=os.environ.get("GROKBOT_TASK_ID")
+                or f"{metadata['repo'] or os.getcwd()}:{metadata['branch']}",
+                requester=os.environ.get("GROKBOT_CALLBACK", ""),
+                untrusted=["task_id"],
+            )
+        )
         print(f"HTTP {status}" if status else "HTTP request failed")
         return 0 if 200 <= status < 300 else 1
     except (OSError, ValueError):
         receipt(Outcome.CONFIG_INVALID)
         if args.action != "deliver":
-            print("Callback config missing or invalid; require an owned file with mode 600", file=sys.stderr)
+            print(
+                "Callback config missing or invalid; require an owned file with mode 600",
+                file=sys.stderr,
+            )
         return 1
 
 

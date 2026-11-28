@@ -45,8 +45,8 @@ rex-run --ticket https://app.notion.com/p/<id> --label <task id> --role normal \
 ```
 
 Optional: `--model` (must be in `claude_models.toml`), `--add-dir`, `--session`,
-`--review` (same label and ticket; disables the edit tools but does **not** block
-writes made through Bash),
+`--review` (same label and ticket; disables the edit tools),
+`--review-output DIR` (with `--review`; see below),
 `--no-pr` (the brief needs no PR). It prints `{window_id, block_id, ticket}`.
 Refusal exit codes: 3 task id, 4 no record, 5 invalid record, 6 other task,
 7 closed status, 8 stale, 10 ticket mismatch, 11 bad `--ticket`, 12 model,
@@ -65,12 +65,76 @@ is rechecked on every tool call, so a run stops when it expires until Dinesh
 verifies again. This is a guardrail, not a sandbox: a process running as the same
 user can write records. Codex is not guarded.
 
-To remove the guard hooks and the `rex-run` shim (other hooks stay, a `rex-run`
+To remove the guard hooks (including the review write limit) and the `rex-run` shim (other hooks stay, a `rex-run`
 that the install replaced is restored, and reinstalling adds the guard back):
 
 ```sh
 uv run --script ~/.local/share/agent-tooling/rex/install_hooks.py --uninstall-ticket-guard
 ```
+
+### Review runs
+
+`--review` disables `Edit`, `Write` and `NotebookEdit`. `--review-output DIR`
+re-enables `Write` for an existing DIR, pre-approved with `Edit(//DIR/**)`
+(Claude Code ignores `Write(path)` rules). DIR is refused if it equals, contains
+or sits inside the worktree or guard state (`~/.claude`, `~/.agents`,
+`~/.local/bin`, `~/.local/share/agent-tooling`,
+`~/.local/state/agent-tickets`), or is `$HOME`, `/` or another parent of `$HOME`.
+The run keeps your own permission mode.
+
+The `ticket_guard.py` PreToolUse hook enforces the limit: with
+`GROKBOT_REVIEW_OUTPUT` set it denies `Write`, `Edit`, `MultiEdit` and
+`NotebookEdit` outside DIR (symlinks and `..` resolved). **With
+`GROKBOT_REVIEW=1` and no `GROKBOT_REVIEW_OUTPUT` it denies every one of those
+writes, on purpose.** A `GROKBOT_REVIEW_OUTPUT` that is `$HOME`, `/` or guard
+state also denies them all. It fails closed, and like the ticket check runs only
+in enforced sessions, which every `rex-run` session is.
+
+### Project settings are not loaded
+
+Review runs add `--setting-sources user`, so the worktree under review cannot
+disable hooks, set `env` or add permissions through `.claude/settings*.json`.
+With Claude Code 2.1.332 the same flag also drops, from the worktree:
+`CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules`, `AGENTS.md`, skills, subagents,
+commands and `.mcp.json` servers. **A reviewer does not see project
+instructions** unless the brief tells it to read them. **Brief writers: name
+`AGENTS.md`, `CLAUDE.md` and any other instruction files the reviewer must read.** User-level instructions,
+skills and hooks, and managed settings, still apply. Runs without `--review` load
+project settings as before.
+
+### Hand-written reviewer launchers
+
+A launcher that does not use `rex-run` must set the output directory itself, or
+the reviewer cannot write its review file:
+
+```sh
+export GROKBOT_TASK_ID=<task id> GROKBOT_TICKET=<ticket id>
+export GROKBOT_REVIEW=1
+export GROKBOT_REVIEW_OUTPUT="$(cd /path/to/review-dir && pwd -P)"
+cd /path/to/worktree
+exec claude --setting-sources user --add-dir "$GROKBOT_REVIEW_OUTPUT" \
+  --allowedTools "Edit(/$GROKBOT_REVIEW_OUTPUT/**)" \
+  --disallowedTools Edit NotebookEdit -- "Read and carry out the brief at <path>."
+```
+
+The directory must be outside the worktree and guard state. `GROKBOT_TASK_ID`
+also needs a valid ticket record, owner-only (e.g. `0600`), at
+`~/.local/state/agent-tickets/<task id>.json` (see
+[Ticket guardrail](#ticket-guardrail)), or the reviewer is blocked at its first
+prompt.
+
+### What review mode does not restrict
+
+This does **not** make a review read-only:
+
+- **User and managed settings allow rules still apply.** The hook's deny wins
+  over them for the four file tools; they still pre-approve other tools.
+- **Bash is not restricted**, and neither are MCP tools that write files.
+- Hooks are themselves settings, so user or managed settings that disable hooks
+  disable this guard.
+
+For a stronger guard, optionally enable Claude Code's Bash sandbox through
+`--settings`. `rex-run` does not do this.
 
 ## Grok Bot callbacks
 
@@ -106,7 +170,8 @@ current head is already merged. A Claude prompt without a valid ticket sends
 A run that already started still reports its finish if the record ages or closes
 meanwhile, even past 24 hours. If the record is gone or unreadable then, the ids
 come from `GROKBOT_TICKET` and `GROKBOT_TICKET_URL`, `status_reason` says so, and
-any `QUESTION.md` next to the brief counts.
+a `QUESTION.md` next to the brief counts if written since `GROKBOT_LAUNCHED_AT`
+(exported by `rex-run`; without it, since the brief's modification time).
 
 Only `run_finished`, `needs_input` and `run_rejected_no_ticket` hooks submit durable spools and launch
 detached HTTP delivery. Every POST wakes a paid Grok Bot routine, so heartbeat
