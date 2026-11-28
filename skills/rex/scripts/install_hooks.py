@@ -33,6 +33,9 @@ GUARD_FALLBACK = " || exit 2"
 MINIMUM_CLAUDE_CODE = (2, 1, 295)
 # Names the backup that the install which wrote the current rex-run shim replaced, when it was not ours.
 RESTORE_RECORD = "rex-run.restore"
+# Hooks and the instruction block that older installs added; every install removes them.
+RETIRED_SCRIPTS = ("rex_visible.py",)
+RETIRED_BLOCK = "rex-visible"
 
 
 class QuestionEscalation(StrEnum):
@@ -76,20 +79,56 @@ def write(path, content):
     return True
 
 
-def marked_block(path, name, text):
-    before = path.read_text() if path.exists() else ""
+def with_block(before, name, text):
     begin, end = f"<!-- {name}:start -->", f"<!-- {name}:end -->"
     addition = f"{begin}\n{text.strip()}\n{end}"
     if begin in before and end in before:
-        after = re.sub(
+        return re.sub(
             re.escape(begin) + r".*?" + re.escape(end),
             lambda _: addition,
             before,
             flags=re.DOTALL,
         )
-    else:
-        after = before.rstrip() + ("\n\n" if before.strip() else "") + addition + "\n"
-    write(path, after)
+    return before.rstrip() + ("\n\n" if before.strip() else "") + addition + "\n"
+
+
+def without_block(before, name):
+    """Drop a marked block and the blank lines it left; other text is untouched."""
+    begin, end = f"<!-- {name}:start -->", f"<!-- {name}:end -->"
+    return re.sub(
+        r"\n*" + re.escape(begin) + r".*?" + re.escape(end) + r"\n*",
+        lambda found: "\n\n" if found.start() and found.end() < len(before) else "\n",
+        before,
+        flags=re.DOTALL,
+    ).lstrip("\n")
+
+
+def remove_hooks(data, scripts, home, root):
+    """Delete this installer's handlers for scripts. True when anything was removed."""
+    removed = False
+    hooks = data.get("hooks", {})
+    for event, groups in list(hooks.items()):
+        emptied = False
+        for group in list(groups):
+            handlers = group.get("hooks", [])
+            kept = [
+                handler
+                for handler in handlers
+                if not any(
+                    owned_handler(handler.get("command", ""), script, home, root)
+                    for script in scripts
+                )
+            ]
+            if len(kept) == len(handlers):
+                continue
+            removed = emptied = True
+            if kept:
+                group["hooks"] = kept
+            else:
+                groups.remove(group)
+        if emptied and not groups:
+            del hooks[event]
+    return removed
 
 
 def owned_handler(command, script, home, root):
@@ -119,22 +158,6 @@ def owned_handler(command, script, home, root):
 
 def _hook_specs(codex):
     specs = []
-    visible = (
-        HookEvent.SESSION_START,
-        HookEvent.USER_PROMPT_SUBMIT,
-        HookEvent.PRE_TOOL_USE,
-    )
-    specs.extend(
-        HookSpec(
-            "rex_visible.py",
-            event,
-            "Bash|exec_command|shell|shell_command"
-            if event == HookEvent.PRE_TOOL_USE
-            else None,
-            5,
-        )
-        for event in visible
-    )
     script = "codex_sessions.py" if codex else "claude_sessions.py"
     events = (
         (
@@ -450,27 +473,7 @@ def uninstall_ticket_guard(home):
     path = home / ".claude/settings.json"
     if path.exists():
         data = json.loads(path.read_text())
-        removed = False
-        hooks = data.get("hooks", {})
-        for event, groups in list(hooks.items()):
-            for group in list(groups):
-                handlers = group.get("hooks", [])
-                kept = [
-                    handler
-                    for handler in handlers
-                    if not owned_handler(
-                        handler.get("command", ""), GUARD_SCRIPT, home, runtime
-                    )
-                ]
-                if len(kept) == len(handlers):
-                    continue
-                removed = True
-                if kept:
-                    group["hooks"] = kept
-                else:
-                    groups.remove(group)
-            if not groups:
-                del hooks[event]
+        removed = remove_hooks(data, (GUARD_SCRIPT,), home, runtime)
         if removed and write(path, json.dumps(data, indent=2) + "\n"):
             changed.append(str(path))
     shim = home / ".local/bin/rex-run"
@@ -527,33 +530,30 @@ def install(
             data, runtime, home, codex
         ):
             downgrades_question_escalation = True
+        remove_hooks(data, RETIRED_SCRIPTS, home, runtime)
         rex_hooks(data, runtime, home, uv, codex, question_escalation)
         if write(path, json.dumps(data, indent=2) + "\n"):
             changed.append(str(path))
         instructions = home / (".codex/AGENTS.md" if codex else ".claude/CLAUDE.md")
-        marked_block(
-            instructions,
-            "rex-visible",
-            "## Visible terminal work\n\nRun important commands in the existing main agent Rex session. Reuse its tabs and owned panes; never create task or team sessions for visibility. Before important terminal work, read "
-            + str(runtime / "POLICY.md")
-            + " and follow its runner, layout, verification, and retention rules. Keep quick reads in ordinary tools. Preserve normal permissions and explicitly requested machines. Access other machines through their configured Rex connection directly, never SSH.",
-        )
+        text = instructions.read_text() if instructions.exists() else ""
+        text = without_block(text, RETIRED_BLOCK) if RETIRED_BLOCK in text else text
         if codex:
-            marked_block(
-                instructions,
+            text = with_block(
+                text,
                 "codex-coordination",
                 "## Conversational agent coordination\n\nUse direct tools for small deterministic work. Delegate bounded work to fresh focused workers with compact context. Read "
                 + str(runtime / "COORDINATION.md")
-                + " once before coordinating, then consult changed sections. Keep ownership clear and views in the main agent Rex session.",
+                + " once before coordinating, then consult changed sections. Keep ownership clear.",
             )
         else:
-            marked_block(
-                instructions,
+            text = with_block(
+                text,
                 "claude-coordination",
                 "## Conversational agent coordination\n\nCoordinate the user's objective using Claude's native Agent and SendMessage tools when available. Before delegation, background work, or session coordination, read "
                 + str(runtime / "COORDINATION.md")
-                + ". Keep clear ownership and use the existing main agent Rex session for read-only activity views. Preserve normal permissions and host trust.",
+                + ". Keep clear ownership. Preserve normal permissions and host trust.",
             )
+        write(instructions, text)
 
     return {
         "runtime": str(runtime),

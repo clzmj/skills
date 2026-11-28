@@ -238,7 +238,7 @@ class InstallerTests(unittest.TestCase):
                             )
             instructions = (home / ".codex/AGENTS.md").read_text()
             self.assertTrue(instructions.startswith("Personal instructions\n"))
-            self.assertEqual(instructions.count("<!-- rex-visible:start -->"), 1)
+            self.assertNotIn("rex-visible", instructions)
             self.assertEqual(instructions.count("<!-- codex-coordination:start -->"), 1)
 
     def test_migration_only_changes_recognized_rex_handlers(self):
