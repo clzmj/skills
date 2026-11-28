@@ -24,7 +24,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-import rex_visible as rex
+import rex_client as rex
 
 OPT_IN_ENV = "GROKBOT_AUTOCLOSE"
 HOME_WINDOW = "home"

@@ -82,6 +82,7 @@ test("release --list returns the filtered tracked inventory", () => {
     "skills/rex/scripts/question_redact.py",
     "skills/rex/scripts/question_routes.py",
     "skills/rex/scripts/rex_autoclose.py",
+    "skills/rex/scripts/rex_client.py",
     "skills/rex/scripts/rex_run.py",
     "skills/rex/scripts/rex_visible.py",
     "skills/rex/scripts/ticket_guard.py",
