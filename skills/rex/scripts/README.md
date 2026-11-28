@@ -47,6 +47,11 @@ rex-run --ticket https://app.notion.com/p/<id> --label <task id> --role normal \
 Optional: `--model` (must be in `claude_models.toml`), `--add-dir`, `--session`,
 `--review` (same label and ticket; disables the edit tools but does **not** block
 writes made through Bash),
+`--review-output DIR` (with `--review`; an existing directory. `Edit` and
+`NotebookEdit` stay disabled, `Write` is enabled and pre-approved only under DIR,
+and the run uses `--permission-mode default`, so a write elsewhere asks first.
+The rule is spelled `Edit(//DIR/**)` because Claude Code ignores `Write(path)`
+rules),
 `--no-pr` (the brief needs no PR). It prints `{window_id, block_id, ticket}`.
 Refusal exit codes: 3 task id, 4 no record, 5 invalid record, 6 other task,
 7 closed status, 8 stale, 10 ticket mismatch, 11 bad `--ticket`, 12 model,
@@ -106,7 +111,8 @@ current head is already merged. A Claude prompt without a valid ticket sends
 A run that already started still reports its finish if the record ages or closes
 meanwhile, even past 24 hours. If the record is gone or unreadable then, the ids
 come from `GROKBOT_TICKET` and `GROKBOT_TICKET_URL`, `status_reason` says so, and
-any `QUESTION.md` next to the brief counts.
+a `QUESTION.md` next to the brief counts if written since `GROKBOT_LAUNCHED_AT`
+(exported by `rex-run`; without it, since the brief's modification time).
 
 Only `run_finished`, `needs_input` and `run_rejected_no_ticket` hooks submit durable spools and launch
 detached HTTP delivery. Every POST wakes a paid Grok Bot routine, so heartbeat

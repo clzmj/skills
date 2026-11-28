@@ -682,10 +682,11 @@ def ticket_report(agent: AgentKind, *, at_prompt: bool) -> tuple[TicketInfo | No
         page = ticket_guard.page_id(identifier)
         if not page or ticket_guard.page_id(url) != page:
             return None, ""
-        # The brief is written before launch, so a QUESTION.md older than it was left by an earlier run.
+        # A QUESTION.md older than this launch was left by an earlier run. Without rex-run's
+        # timestamp the brief mtime stands in: only a guess, as the caller may reuse or edit it.
         try:
-            since = Path(brief).stat().st_mtime
-        except OSError:
+            since = float(os.environ.get("GROKBOT_LAUNCHED_AT") or Path(brief).stat().st_mtime)
+        except (OSError, ValueError):
             since = math.inf
         unverified = f"refusal {error.refusal.name}; ticket taken from the launch environment"
     try:

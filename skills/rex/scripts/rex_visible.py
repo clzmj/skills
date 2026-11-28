@@ -56,7 +56,9 @@ def classify(command):
         if not words:
             continue
         exe, args = Path(words[0]).name, words[1:]
-        if exe in ("rex", "ssh", "mosh") or (str(ROOT / "rex_visible.py") in words and "run" in words):
+        # POLICY.md writes the runner as ~/...; expand only that prefix, for this comparison.
+        paths = [os.path.expanduser(word) if word.startswith("~/") else word for word in words]
+        if exe in ("rex", "ssh", "mosh") or (str(ROOT / "rex_visible.py") in paths and "run" in words):
             continue
         if exe in ("sh", "bash", "zsh") and any(x in ("-c", "-lc") for x in args):
             index = next(i for i, x in enumerate(args) if x in ("-c", "-lc"))

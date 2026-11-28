@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -26,6 +27,7 @@ PAGE = "4233f9dc5b7981c3ba8dd57a99b94956"
 TICKET_ID = "4233f9dc-5b79-81c3-ba8d-d57a99b94956"
 URL = "https://app.notion.com/p/" + PAGE
 TASK = "demo-task"
+claude_code_warning = installer.claude_code_warning  # unpatched, for its own tests
 
 
 def write_record(home, task=TASK, raw=None, age_hours=0.0, **fields):
@@ -194,6 +196,7 @@ class LauncherTests(Sandbox):
             (TASK, "dinesh"),
         )
         self.assertEqual(environment["GROKBOT_BRIEF"], str(self.brief))
+        self.assertAlmostEqual(int(environment["GROKBOT_LAUNCHED_AT"]), time.time(), delta=60)
         self.assertNotIn("GROKBOT_NO_PR", environment)
         arguments = (self.home / "claude.args").read_text().splitlines()
         self.assertEqual(arguments[:4], ["--model", "sonnet", "--effort", "medium"])
@@ -213,6 +216,45 @@ class LauncherTests(Sandbox):
             "GROKBOT_NO_PR=1",
         ):
             self.assertIn(expected, script)
+
+    def test_review_output_allows_write_only_under_the_directory(self):
+        write_record(self.home)
+        output = self.home / "review out"
+        output.mkdir()
+        result = self.launch("--review", "--review-output", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        script = self.home / "state" / f"rex-run-{TASK}-review.sh"
+        subprocess.run(["/bin/sh", str(script)], env=self.environment, check=True)
+        arguments = (self.home / "claude.args").read_text().splitlines()
+        resolved = output.resolve()
+        self.assertEqual(
+            arguments[arguments.index("--permission-mode") : -2],
+            [
+                "--permission-mode",
+                "default",
+                "--allowedTools",
+                f"Edit(/{resolved}/**)",
+                "--disallowedTools",
+                "Edit",
+                "NotebookEdit",
+            ],
+        )
+        self.assertIn(str(resolved), arguments)
+
+    def test_review_output_refusals(self):
+        write_record(self.home)
+        self.assert_refused(
+            self.launch("--review-output", str(self.home)), 2, "requires --review"
+        )
+        globbed = self.home / "a*b"
+        globbed.mkdir()
+        for value, text in (
+            (str(self.home / "none"), "not a directory"),
+            (str(globbed), "permission-rule characters"),
+        ):
+            self.assert_refused(
+                self.launch("--review", "--review-output", value), 13, text
+            )
 
     def test_rex_failure_is_reported(self):
         write_record(self.home)
@@ -596,6 +638,19 @@ class CallbackTicketTests(Sandbox):
         self.assert_suggested(stale, "In review", reason=True)
         self.assert_suggested(current, "Blocked", reason=True)
 
+    def test_launch_fallback_prefers_the_launch_time_over_the_brief(self):
+        question = self.brief.parent / "QUESTION.md"
+        question.write_text("?")
+        os.utime(self.brief, (2_000_000_000, 2_000_000_000))  # edited after the question
+        launched = {"GROKBOT_TICKET_URL": URL, "GROKBOT_LAUNCHED_AT": "1500000000"}
+        with patch.dict(os.environ, launched):
+            os.utime(question, (1_000_000_000, 1_000_000_000))
+            stale = self.finish_after_record_deleted("a")
+            os.utime(question, (1_600_000_000, 1_600_000_000))
+            current = self.finish_after_record_deleted("b")
+        self.assert_suggested(stale, "In review", reason=True)
+        self.assert_suggested(current, "Blocked", reason=True)
+
     def test_launch_ticket_fallback_needs_a_matching_id_and_url(self):
         other = "https://app.notion.com/p/" + "0" * 32
         with patch.dict(os.environ, {"GROKBOT_TICKET_URL": other}):
@@ -609,7 +664,17 @@ class CallbackTicketTests(Sandbox):
         self.assertEqual(self.finish(agent="codex")["event"], "run_finished")
 
 
+def without_claude(test):
+    stub = patch.object(installer, "claude_code_warning", return_value="")
+    stub.start()
+    test.addCleanup(stub.stop)
+
+
 class InstalledCommandTests(Sandbox):
+    def setUp(self):
+        super().setUp()
+        without_claude(self)
+
     """Runs the exact command strings written to settings.json, as the host shell would."""
 
     def commands(self, uv):
@@ -686,6 +751,9 @@ class InstalledCommandTests(Sandbox):
 
 
 class InstallTests(unittest.TestCase):
+    def setUp(self):
+        without_claude(self)
+
     def test_installs_guard_fail_closed_and_launcher_shim(self):
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder)
@@ -833,6 +901,24 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(shim.stat().st_mode), 0o700)
             self.assertEqual(installer.uninstall_ticket_guard(home), [])
 
+    def test_backups_made_in_the_same_second_keep_the_foreign_rex_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            shim = home / ".local/bin/rex-run"
+            shim.parent.mkdir(parents=True)
+            stale = shim.with_name("rex-run.agent-tooling-backup-1")
+            stale.write_text("stale")
+            shim.write_text("mine")
+            for uv in ("/opt/tools/uv", "/opt/other/uv"):
+                with (
+                    patch.object(installer.shutil, "which", return_value=uv),
+                    patch.object(installer.time, "strftime", return_value="1"),
+                ):
+                    installer.install(home, ["claude-code"])
+            self.assertEqual(stale.read_text(), "stale")
+            installer.uninstall_ticket_guard(home)
+            self.assertEqual(shim.read_text(), "mine")
+
     def test_foreign_rex_run_is_backed_up_and_survives_uninstall(self):
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder).resolve()
@@ -879,12 +965,21 @@ class InstallTests(unittest.TestCase):
                 with (
                     patch.object(installer.shutil, "which", return_value="/opt/tools/uv"),
                     patch.object(installer.subprocess, "run", return_value=completed),
+                    patch.object(installer, "claude_code_warning", claude_code_warning),
                 ):
                     receipt = installer.install(home, ["claude-code"])
                 self.assertEqual(len(receipt["warnings"]), len(expected), output)
                 for text in expected:
                     self.assertIn(text, receipt["warnings"][0])
                 self.assertTrue((home / ".local/bin/rex-run").exists())
+
+    def test_non_utf8_version_output_does_not_abort(self):
+        with tempfile.TemporaryDirectory() as folder:
+            fake = Path(folder) / "claude"
+            fake.write_text("#!/bin/sh\nprintf '2.1.294 \\377\\376'\n")
+            fake.chmod(0o755)
+            with patch.dict(os.environ, {"PATH": folder}):
+                self.assertIn("2.1.294", claude_code_warning())
 
     def test_codex_only_install_adds_no_guard_or_shim(self):
         with tempfile.TemporaryDirectory() as folder:

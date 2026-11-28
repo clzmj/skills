@@ -54,6 +54,14 @@ class RoutingTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(rv.classify(command), kind)
 
+    def test_runner_written_with_a_home_prefix_is_allowed(self):
+        run = " run --task t --kind test --command 'cargo test'"
+        with patch.dict(rv.os.environ, {"HOME": str(rv.ROOT.parent)}):
+            runner = f"~/{rv.ROOT.name}/rex_visible.py"
+            self.assertIsNone(rv.classify("uv run --script " + runner + run))
+            self.assertEqual(rv.classify("uv run --script ~/other/rex_visible.py" + run), "test")
+            self.assertEqual(rv.classify(f"uv run --script {runner}{run}; terraform apply"), "infra")
+
     def test_quick_reads_and_quoted_text_are_ignored(self):
         for command in ["rg terraform .", "git status -sb", "cat package.json", "printf '%s' 'terraform apply'", "rex run -- terraform apply"]:
             self.assertIsNone(rv.classify(command), command)

@@ -221,6 +221,9 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(data, before)
 
     def test_claude_has_native_lifecycle_and_preserves_settings(self):
+        stub = patch.object(installer, "claude_code_warning", return_value="")
+        stub.start()
+        self.addCleanup(stub.stop)
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder)
             path = home / ".claude/settings.json"

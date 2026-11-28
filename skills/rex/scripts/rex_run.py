@@ -14,6 +14,7 @@ import os
 import shlex
 import shutil
 import sys
+import time
 from pathlib import Path
 
 import claude_models
@@ -50,6 +51,15 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket) -> str:
     if not brief.is_file():
         raise TicketError(Refusal.BAD_PATH, f"brief is not a file: {brief}")
     add_dirs = [brief.parent, *(directory(value, "add-dir") for value in args.add_dir)]
+    output = None
+    if args.review_output is not None:
+        output = directory(args.review_output, "review-output")
+        if set("*?[]()\\") & set(str(output)):
+            raise TicketError(
+                Refusal.BAD_PATH,
+                f"review-output has permission-rule characters: {output}",
+            )
+        add_dirs.append(output)
     claude = shutil.which("claude")
     if not claude:
         raise TicketError(Refusal.BAD_PATH, "claude is not on PATH")
@@ -60,6 +70,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket) -> str:
         "GROKBOT_TASK_ID": ticket.task_id,
         "GROKBOT_CALLBACK": args.callback,
         "GROKBOT_BRIEF": str(brief),
+        "GROKBOT_LAUNCHED_AT": str(int(time.time())),  # UTC epoch seconds
     }
     if parent := os.environ.get("GROKBOT_PARENT_SESSION"):
         environment["GROKBOT_PARENT_SESSION"] = parent
@@ -78,7 +89,15 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket) -> str:
         command += ["--add-dir", str(path)]
     if args.review:
         # ponytail: removes the edit tools only; Bash still asks the host for permission. Sandbox if that is not enough.
-        command += ["--disallowedTools", *WRITE_TOOLS]
+        denied = WRITE_TOOLS
+        if output:
+            # Claude Code matches file writes against Edit(path) rules only; Write(path)
+            # never matches. "//" is an absolute path. The mode is pinned so a user
+            # default of auto or acceptEdits cannot approve writes elsewhere.
+            command += ["--permission-mode", "default"]
+            command += ["--allowedTools", f"Edit(/{output}/**)"]
+            denied = tuple(tool for tool in WRITE_TOOLS if tool != "Write")
+        command += ["--disallowedTools", *denied]
     command += ["--", f"Read and carry out the brief at {brief}."]
     return "\n".join(
         [
@@ -164,7 +183,14 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="the brief needs no PR, so finishing means Done",
     )
+    parser.add_argument(
+        "--review-output",
+        metavar="DIR",
+        help="with --review: let Write create files under DIR",
+    )
     args = parser.parse_args(argv)
+    if args.review_output is not None and not args.review:
+        parser.error("--review-output requires --review")
     try:
         requested = ticket_guard.page_id(args.ticket)
         if not requested:
