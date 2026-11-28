@@ -22,7 +22,7 @@ HOSTS = {
     "claude-code": (".claude/settings.json", ".claude/CLAUDE.md"),
     "codex": (".codex/hooks.json", ".codex/AGENTS.md"),
 }
-RETIRED = ("rex_visible.py",)
+RETIRED = ("rex_visible.py", "codex_sessions.py")
 OLD_BLOCK = (
     "<!-- rex-visible:start -->\n## Visible terminal work\n\nOld text.\n"
     "<!-- rex-visible:end -->"

@@ -32,7 +32,7 @@ describe("public distribution", () => {
     expect(statSync(join(temporary, "extracted/skills/python-tooling/scripts/install_hooks.py")).mode & 0o7777).toBe(0o755);
     expect(statSync(join(temporary, "extracted/skills/rex/scripts/install_hooks.py")).mode & 0o7777).toBe(0o755);
     expect(statSync(join(temporary, "extracted/favorites.json")).mode & 0o7777).toBe(0o644);
-    expect(paths).toContain("skills/rex/scripts/agents/complex-worker.toml");
+    expect(paths).toContain("skills/rex/claude-agents/rex-worker.md");
     expect(paths.some(path => /test|\.git|runtime|\.state|__pycache__|infra/.test(path))).toBe(false);
     expect(paths.every(path => path === "scripts/init.ts" || path === "scripts/self-update.ts" || path === "distribution/archive.ts" || path === "distribution/archive-source.ts" || path === "favorites.json" || path === "LICENSE" || path.startsWith("skills/"))).toBe(true);
     for (const version of ["", "../escape", "a..b", "/abs", "a/b", "x".repeat(129)]) expect(() => buildRelease(version, temporary)).toThrow("Unsafe release version");

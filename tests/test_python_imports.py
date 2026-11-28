@@ -17,7 +17,6 @@ LS_FILES = ["git", "ls-files", "-z", "--", "*.py"]
 # module-level statement that does so; compile and name checks still cover the file.
 NOT_IMPORTABLE = {
     ROOT / "scripts/check.py": "for suite in ",  # runs every suite, including this one
-    SCRIPTS / "install_codex.py": "runpy.run_path(",  # runs the installer
     ROOT / "tests/installer-pty.py": "exercise(",  # drives an installer in a PTY
 }
 # Allowlist, not a denylist: a test run must not reach a live Rex server, bot session,

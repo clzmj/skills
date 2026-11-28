@@ -34,7 +34,7 @@ MINIMUM_CLAUDE_CODE = (2, 1, 295)
 # Names the backup that the install which wrote the current rex-run shim replaced, when it was not ours.
 RESTORE_RECORD = "rex-run.restore"
 # Hooks and the instruction block that older installs added; every install removes them.
-RETIRED_SCRIPTS = ("rex_visible.py",)
+RETIRED_SCRIPTS = ("rex_visible.py", "codex_sessions.py")
 RETIRED_BLOCK = "rex-visible"
 
 
@@ -58,7 +58,7 @@ class HookSpec:
 
 CODEX_QUESTION_TOOL_MATCHER = "^(request_user_input|request_user_input_async)$"
 CLAUDE_QUESTION_TOOL_MATCHER = "^AskUserQuestion$"
-BROADEN_POST_TOOL_USE = frozenset({"codex_sessions.py", "claude_sessions.py"})
+BROADEN_POST_TOOL_USE = frozenset({"claude_sessions.py"})
 
 
 def write(path, content):
@@ -158,20 +158,8 @@ def owned_handler(command, script, home, root):
 
 def _hook_specs(codex):
     specs = []
-    script = "codex_sessions.py" if codex else "claude_sessions.py"
-    events = (
-        (
-            HookEvent.SESSION_START,
-            HookEvent.USER_PROMPT_SUBMIT,
-            HookEvent.SUBAGENT_START,
-            HookEvent.SUBAGENT_STOP,
-            HookEvent.STOP,
-            HookEvent.SESSION_END,
-            HookEvent.POST_TOOL_USE,
-            HookEvent.PERMISSION_REQUEST,
-        )
-        if codex
-        else (
+    if not codex:
+        events = (
             HookEvent.SESSION_START,
             HookEvent.USER_PROMPT_SUBMIT,
             HookEvent.SUBAGENT_START,
@@ -188,20 +176,15 @@ def _hook_specs(codex):
             HookEvent.PERMISSION_REQUEST,
             HookEvent.POST_MODEL_SWITCH,
         )
-    )
-    for event in events:
-        timeout = (
-            3
-            if event == HookEvent.SESSION_END
-            else (20 if event == HookEvent.SUBAGENT_START else 5)
-        )
-        # PostToolUse remains a broad lifecycle observer; only these two scripts
-        # participate in the legacy matcher broadening migration below.
-        specs.append(HookSpec(script, event, None, timeout))
-    if codex:
-        specs.append(
-            HookSpec(script, HookEvent.PRE_TOOL_USE, CODEX_QUESTION_TOOL_MATCHER, 10)
-        )
+        for event in events:
+            timeout = (
+                3
+                if event == HookEvent.SESSION_END
+                else (20 if event == HookEvent.SUBAGENT_START else 5)
+            )
+            # PostToolUse remains a broad lifecycle observer; only this script
+            # participates in the legacy matcher broadening migration below.
+            specs.append(HookSpec("claude_sessions.py", event, None, timeout))
     agent = "codex" if codex else "claude"
     matcher = CODEX_QUESTION_TOOL_MATCHER if codex else CLAUDE_QUESTION_TOOL_MATCHER
     specs.extend(
@@ -368,7 +351,7 @@ def rex_hooks(
 ):
     all_specs = _hook_specs(codex)
     for spec, agent in all_specs:
-        # The legacy observer behavior intentionally makes these scripts global
+        # The legacy observer behavior intentionally makes this script a global
         # PostToolUse observers, while question_hooks retain exact ownership.
         if (
             spec.event == HookEvent.POST_TOOL_USE
