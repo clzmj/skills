@@ -108,6 +108,7 @@ A launcher that does not use `rex-run` must set the output directory itself, or
 the reviewer cannot write its review file:
 
 ```sh
+unset GROKBOT_AUTOCLOSE  # Reviewer tabs are closed by hand.
 export GROKBOT_TASK_ID=<task id> GROKBOT_TICKET=<ticket id>
 export GROKBOT_REVIEW=1
 export GROKBOT_REVIEW_OUTPUT="$(cd /path/to/review-dir && pwd -P)"
@@ -264,21 +265,31 @@ it; a tab is never closed on a plain Stop. All of these must hold:
 
 - `GROKBOT_AUTOCLOSE=1`. `rex-run` exports it, except for `--review` runs.
 - A completed Stop of the root session that sends `run_finished`: not
-  `SubagentStop`, `StopFailure`, a failed turn, an `idle_prompt` release or a
-  held Stop.
+  `SubagentStop`, `StopFailure`, a failed turn, an `idle_prompt` release, a held
+  Stop or a Stop with `stop_hook_active`.
+- No other root session on the same `REX_BLOCK` that has not ended, so a CLI
+  nested without `GROKBOT_PARENT_SESSION` cannot close its parent's tab.
 - No running background task or scheduled wakeup on that Stop, stale ones included.
 - `DONE.md` in `$GROKBOT_RUN_DIR`, else `~/.local/state/egm/$GROKBOT_TASK_ID`, is
-  a non-empty regular file written since `GROKBOT_LAUNCHED_AT`, and no
-  `QUESTION.md` is next to it.
+  a non-empty regular file written since both `GROKBOT_LAUNCHED_AT` and this
+  turn's prompt, and no `QUESTION.md` is next to it. A background task that wakes
+  Claude counts as a new prompt, so write `DONE.md` after the work has finished.
 
-A detached closer then waits up to 60 seconds for the `run_finished` delivery,
-checks that the session stayed idle and the files still agree, and closes the
-window holding `REX_BLOCK` only if that block is alone in it and the window is
-neither `home` nor the session's last. A turn starts at most one closer. Every
-decision is a receipt, `autoclose_closed` or `autoclose_skipped` with a `reason`:
-`not_opted_in`, `not_root`, `background`, `not_clean_stop`, `already_attempted`,
-`no_done`, `stale_done`, `question`, `own_tab_unverified`, `delivery_failed`,
-`resumed`, `close_failed`, or `already_gone` (closed: nothing was left to close).
+A detached closer then waits for the `run_finished` delivery and 8 more seconds
+(60 seconds in all) and gives up if the session went on: a new prompt, tool use,
+input request or held Stop, or a newer conversation record in the transcript (a
+reply after another Stop hook blocked). A Stop hook that takes longer than the
+8 seconds to block is not seen. It then closes the window holding `REX_BLOCK`
+only if that block is alone in it and the window is neither `home` nor the
+session's last, checking the session and files once more right before. A turn
+starts at most one closer.
+
+Each decision for an opted-in root's Stop or `idle_prompt` release is a receipt,
+`autoclose_closed` or `autoclose_skipped` with a `reason`: `not_root` (shared
+block), `background`, `not_clean_stop`, `already_attempted`, `no_done`,
+`stale_done`, `question`, `own_tab_unverified`, `delivery_failed`, `resumed`,
+`start_failed`, `rex_unavailable`, `close_failed`, or `already_gone` (closed: no
+session holds the block). Runs without the opt-in and child Stops write none.
 A kept tab is not retried by `retry`; close it by hand.
 
 Only the root posts `run_finished`

@@ -31,6 +31,7 @@ A `rex-run` tab runs one Claude session for one task. When the task is truly don
 With `GROKBOT_REVIEW=1` and no `GROKBOT_REVIEW_OUTPUT`, the guard hook denies every file write, on purpose. Start reviewers with `rex-run --review --review-output DIR`. A hand-written reviewer launcher must export both before starting `claude`, and pass `--setting-sources user` so the worktree under review cannot disable the hooks:
 
 ```sh
+unset GROKBOT_AUTOCLOSE  # Reviewer tabs are closed by hand.
 export GROKBOT_REVIEW=1
 export GROKBOT_REVIEW_OUTPUT="$(cd /path/to/review-dir && pwd -P)"
 ```
