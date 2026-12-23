@@ -55,6 +55,14 @@ Optional: `--model` (must be in `claude_models.toml`), `--add-dir`, `--session`,
 `--review-output DIR` (with `--review`; see below),
 `--no-pr` (the brief needs no PR). `--ticket` takes `PER-7` or `https://linear.app/clzmj/issue/PER-7/...`.
 It prints `{window_id, block_id, ticket}`.
+
+So that no dialog stops the run, the top of a git checkout strictly inside `~/Developer/github`
+or `~/Developer/gitlab` is marked trusted in `~/.claude.json` before the tab
+opens, and so is its main checkout if that is inside them too: Claude Code then
+applies the repository's settings, hooks included, without asking. Do not point
+`rex-run` at code you have not chosen to run. The brief and `--review-output`
+directories are granted through `--settings`, which asks nothing; a `--add-dir`
+directory Claude Code does not know still asks.
 Refusal exit codes: 3 task id, 4 no record, 5 invalid record, 6 other task,
 7 closed status, 8 stale, 10 ticket mismatch, 11 bad `--ticket`, 12 model,
 13 path, 14 Rex.
@@ -93,10 +101,15 @@ exports `GROKBOT_NO_TICKET=1` and keeps `GROKBOT_CALLBACK`, so the finish is
 still reported; ticketed launches clear an inherited marker. The run needs no
 record, and `ticket_guard.py` restricts it:
 
-- `Edit`, `Write`, `MultiEdit` and `NotebookEdit` are denied, so it cannot write
+- `Edit`, `Write` and `NotebookEdit` are denied, so it cannot write
   `DONE.md` and its tab is closed by hand.
-- `Bash`, `Monitor` and `PowerShell` ask for permission: a shell command can
-  write files, so approve only commands that change nothing.
+- `Monitor` and `PowerShell` ask for permission, and so does `Bash` unless
+  `ticket_guard.read_only` recognises every command in it: a shell command can
+  write files, so approve only commands that change nothing. Recognised commands
+  get no decision, so your permission mode applies. They are a fixed list of read
+  utilities and of `git`, `gh` and `glab` subcommands, joined by `|`, `&&`, `||`
+  or `;`. Redirections (except `2>/dev/null`), substitutions, `$`, globs,
+  backslashes outside single quotes and newlines all ask.
 - MCP tools are denied, except Linear reads and Linear issue creation. Create
   issues only when Carlos asks.
 
@@ -109,7 +122,7 @@ not loaded; the launch prompt says to read `AGENTS.md` and `CLAUDE.md`.
 
 ### Review runs
 
-`--review` disables `Edit`, `Write`, `MultiEdit` and `NotebookEdit`. `--review-output DIR`
+`--review` disables `Edit`, `Write` and `NotebookEdit`. `--review-output DIR`
 re-enables `Write` for an existing DIR, pre-approved with `Edit(//DIR/**)`
 (Claude Code ignores `Write(path)` rules). DIR is refused if it equals, contains
 or sits inside the worktree or guard state (`~/.claude`, `~/.agents`,
@@ -118,7 +131,7 @@ or sits inside the worktree or guard state (`~/.claude`, `~/.agents`,
 The run keeps your own permission mode.
 
 The `ticket_guard.py` PreToolUse hook enforces the limit: with
-`GROKBOT_REVIEW_OUTPUT` set it denies `Write`, `Edit`, `MultiEdit` and
+`GROKBOT_REVIEW_OUTPUT` set it denies `Write`, `Edit` and
 `NotebookEdit` outside DIR (symlinks and `..` resolved). **With
 `GROKBOT_REVIEW=1` and no `GROKBOT_REVIEW_OUTPUT` it denies every one of those
 writes, on purpose.** A `GROKBOT_REVIEW_OUTPUT` that is `$HOME`, `/` or guard
@@ -150,7 +163,7 @@ export GROKBOT_REVIEW_OUTPUT="$(cd /path/to/review-dir && pwd -P)"
 cd /path/to/worktree
 exec claude --setting-sources user --add-dir "$GROKBOT_REVIEW_OUTPUT" \
   --allowedTools "Edit(/$GROKBOT_REVIEW_OUTPUT/**)" \
-  --disallowedTools Edit MultiEdit NotebookEdit -- "Read and carry out the brief at <path>."
+  --disallowedTools Edit NotebookEdit -- "Read and carry out the brief at <path>."
 ```
 
 The directory must be outside the worktree and guard state. `GROKBOT_TASK_ID`

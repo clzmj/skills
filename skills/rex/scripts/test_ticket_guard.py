@@ -227,7 +227,7 @@ class LauncherTests(Sandbox):
         self.assertEqual(environment["GROKBOT_AUTOCLOSE"], "1")
         arguments = (self.home / "claude.args").read_text().splitlines()
         self.assertEqual(arguments[:4], ["--model", "sonnet", "--effort", "medium"])
-        self.assertIn(str(self.brief.parent), arguments)
+        self.assertIn(json.dumps(str(self.brief.parent)), "\n".join(arguments))
         for flag in (
             "--disallowedTools",
             "--permission-mode",
@@ -280,11 +280,10 @@ class LauncherTests(Sandbox):
                 f"Edit(/{resolved}/**)",
                 "--disallowedTools",
                 "Edit",
-                "MultiEdit",
                 "NotebookEdit",
             ],
         )
-        self.assertIn(str(resolved), arguments)
+        self.assertIn(json.dumps(str(resolved)), "\n".join(arguments))
         self.assertNotIn("--permission-mode", arguments)
         environment = (self.home / "claude.env").read_text().splitlines()
         self.assertIn(f"GROKBOT_REVIEW_OUTPUT={resolved}", environment)
@@ -525,7 +524,7 @@ class ReviewWriteTests(Sandbox):
         self.assertEqual(decision["permissionDecision"], "deny")
         return True
 
-    TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+    TOOLS = ("Write", "Edit", "NotebookEdit")
 
     def test_writes_inside_the_directory_are_allowed(self):
         for tool in self.TOOLS:
@@ -1252,6 +1251,180 @@ class InstallTests(unittest.TestCase):
             self.assertFalse((home / ".local/bin").exists())
 
 
+class ReadOnlyCommandTests(unittest.TestCase):
+    def test_read_only_commands(self):
+        for command in (
+            "cat README.md",
+            "ls -la",
+            "git status",
+            "git -C . log --oneline",
+            "git --no-pager diff HEAD~1",
+            "git branch",
+            "git branch --list",
+            "git branch --list 'feat/*'",
+            "git branch -a -v",
+            "git branch --show-current",
+            "git tag -l 'v*'",
+            "git remote",
+            "git remote -v",
+            "git remote get-url origin",
+            "git remote show -n origin",
+            "gh auth status",
+            "gh pr view 1 --json title",
+            "gh run list -L 5",
+            "glab auth status",
+            "glab mr view 3",
+            "rg foo | wc -l",
+            "rg -i 'a|b;c>d$' .",
+            'grep -rn "x && y" src',
+            "ls; pwd && date -u +%F || true",
+            "ls missing 2>/dev/null | head -5",
+            "cat x 2>/dev/null",
+            "hostname -s",
+            "echo done",
+            "cat -n a b",
+            "git log --format=%H --grep=signature",
+            "printf '%s %% %s' a b",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(ticket_guard.read_only(command))
+
+    def test_everything_else_asks(self):
+        for command in (
+            "",
+            "rm x",
+            "ls && rm -rf /",
+            "cat a > b",
+            "cat a >> b",
+            "cat a <> b",
+            "ls &> b",
+            "ls 2>&1",
+            "ls 2> /dev/null",
+            "ls 2>/dev/nullx",
+            "ls 2>/dev/null/x",
+            "ls a2>/dev/null",
+            "echo $(whoami)",
+            'echo "$(id)"',
+            "echo `id`",
+            'echo "`id`"',
+            "cat $HOME/x",
+            "cat <(ls)",
+            "cat <<EOF",
+            "(ls)",
+            "{ ls; }",
+            "ls\nrm x",
+            "ls\rrm x",
+            "ls 'a\nb'",
+            "ls \\\nx",
+            "ls \\; rm x",
+            "ls # x",
+            "ls 'unterminated",
+            "ls &",
+            "ls & rm x",
+            "ls |& sh",
+            "ls ;; rm x",
+            "ls;",
+            "git status; touch x",
+            "cat a | sh",
+            "find . -exec rm {} ;",
+            "sed -i s/a/b/ f",
+            "env ls",
+            "xargs rm",
+            "FOO=1 ls",
+            "/bin/ls",
+            "./ls",
+            "printf -v PATH .",
+            "cat --paging=always --pager=sh notes.txt",
+            "cat --paging=always --pager 'touch /tmp/x' README.md",
+            "cat cache --clear --target d",
+            "cat cache -c",
+            "cat --generate-config-file",
+            "git log --format=%GK",
+            "git log --format=%+GK",
+            "git log '--format=%G?'",
+            "git show --pretty=format:%GS",
+            "git branch '--format=%(signature:grade)'",
+            "git tag -l --sort=signature:key",
+            "date -f +%Y +%s +2030",
+            "printf %n PATH",
+            "printf '%5n' PATH",
+            "printf %d PATH=7",
+            "printf '%*s' PATH=7 x",
+            "printf -- %n PATH",
+            "printf -vPATH .",
+            "rg foo *",
+            "git branch{,x}",
+            "rg --pre sh x",
+            "rg --pre=sh x",
+            "rg --pre-glob x y",
+            "rg --hostname-bin x y",
+            "rg -z x",
+            "rg --search-zip x",
+            "file -C -m x",
+            "file -z x",
+            "date -s 2020",
+            "date --set=2020",
+            "date 010100002027",
+            "hostname evil",
+            "hostname -F x",
+            "git",
+            "git push",
+            "git checkout x",
+            "git -c core.pager=sh log",
+            "git --exec-path=. status",
+            "git -C",
+            "git diff --output=x",
+            "git diff --output x",
+            "git log --outp=x",
+            "git diff --ext-diff",
+            "git show --textconv",
+            "git log --show-signature",
+            "git branch -D foo",
+            "git branch -d foo",
+            "git branch -m a b",
+            "git branch -M a b",
+            "git branch -c a b",
+            "git branch -C a b",
+            "git branch --delete foo",
+            "git branch --move a b",
+            "git branch --copy a b",
+            "git branch newname",
+            "git branch -v newname",
+            "git branch --list -D foo",
+            "git branch -u origin/x",
+            "git branch --set-upstream-to=x",
+            "git branch --edit-description",
+            "git tag v1",
+            "git tag -a v1",
+            "git tag -d v1",
+            "git tag -f v1",
+            "git tag -l -d v1",
+            "git remote add x y",
+            "git remote -v add x y",
+            "git remote remove x",
+            "git remote update",
+            "git remote show https://example.com/x",
+            "git remote show ext::sh",
+            "gh pr merge 1",
+            "gh pr create",
+            "gh api /x",
+            "gh",
+            "gh pr",
+            "gh auth status --show-token",
+            "gh auth status -t",
+            "gh pr view 1 --web",
+            "gh pr view -w",
+            "gh repo view -cw",
+            "glab mr merge 1",
+            "glab auth status -t",
+            "glab mr view --web",
+            "glab pr view 1",
+            "gh mr view 1",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(ticket_guard.read_only(command))
+
+
 class UnticketedTests(Sandbox):
     """Mode 2: planning and diagnosis without a ticket."""
 
@@ -1310,8 +1483,8 @@ class UnticketedTests(Sandbox):
         self.assertIn("user", arguments[arguments.index("--setting-sources") + 1])
         self.assertIn("AGENTS.md", arguments[-1])
         self.assertEqual(
-            arguments[arguments.index("--disallowedTools") + 1 :][:4],
-            ["Edit", "Write", "MultiEdit", "NotebookEdit"],
+            arguments[arguments.index("--disallowedTools") + 1 :][:3],
+            ["Edit", "Write", "NotebookEdit"],
         )
 
     def test_a_ticketed_run_clears_an_inherited_marker(self):
@@ -1375,12 +1548,31 @@ class UnticketedTests(Sandbox):
         self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
 
     def test_the_marker_alone_restricts_tools(self):
-        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        for tool in ("Write", "Edit", "NotebookEdit"):
             self.assertEqual(self.decision(tool, **self.MARKER), "deny", tool)
         for tool in ("Bash", "Monitor", "PowerShell"):
             self.assertEqual(self.decision(tool, **self.MARKER), "ask", tool)
         for tool in ("Read", "Grep", "Glob", "Agent"):
             self.assertIsNone(self.decision(tool, **self.MARKER), tool)
+
+    def test_read_only_bash_is_left_to_the_normal_permission_mode(self):
+        for command in ("git status", "cat README.md | wc -l"):
+            with self.subTest(command=command):
+                tool_input = {"command": command}
+                self.assertIsNone(self.decision("Bash", tool_input, **self.MARKER))
+                for tool in ("Monitor", "PowerShell"):
+                    self.assertEqual(
+                        self.decision(tool, tool_input, **self.MARKER), "ask", tool
+                    )
+        for tool_input in (
+            {"command": "rm x"},
+            {"command": 1},
+            {"command": "ls", "dangerouslyDisableSandbox": True},
+        ):
+            with self.subTest(tool_input=tool_input):
+                self.assertEqual(
+                    self.decision("Bash", tool_input, **self.MARKER), "ask"
+                )
 
     def test_tools_that_leave_the_session_or_add_worktrees_are_denied(self):
         for tool, tool_input in (

@@ -15,7 +15,10 @@ import json
 import os
 import shlex
 import shutil
+import stat
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -25,7 +28,13 @@ import rex_client as rex
 import ticket_guard
 from ticket_guard import Refusal, TicketError
 
-WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+WRITE_TOOLS = ("Edit", "Write", "NotebookEdit")
+# Under $HOME. Only directories inside these are pre-trusted.
+TRUSTED_ROOTS = ("Developer/github", "Developer/gitlab")
+CONFIG_NAME = ".claude.json"
+PROJECTS_KEY = "projects"
+TRUST_KEY = "hasTrustDialogAccepted"
+LOCK_WAIT_SECONDS = 3.0
 
 
 def model_for(role: str, override: str | None) -> claude_models.ClaudeModel:
@@ -47,6 +56,95 @@ def directory(value: str, name: str) -> Path:
     return path
 
 
+def checkout(path: Path) -> tuple[Path, Path | None]:
+    """The top of path's checkout, and the main checkout that Claude Code keys its trust on."""
+    environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    top, common = (
+        Path(line).resolve()
+        for line in subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "--path-format=absolute"]
+            + ["--show-toplevel", "--git-common-dir"],
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        ).stdout.splitlines()
+    )
+    return top, common.parent if common.name == ".git" else None
+
+
+def trustable(path: Path) -> bool:
+    """Strictly inside a trusted root. Pass a resolved path."""
+    roots = [(Path.home() / root).resolve() for root in TRUSTED_ROOTS]
+    return any(path != root and path.is_relative_to(root) for root in roots)
+
+
+def pre_trust(worktree: Path) -> None:
+    """Record Claude Code's trust for a checkout of ours, so no dialog stops the run.
+
+    Only the top of a checkout: trust on a parent folder would cover every
+    repository under it. Best effort: the run starts whatever happens here.
+    """
+    try:
+        worktree = worktree.resolve()
+        if not trustable(worktree):
+            return
+        top, main = checkout(worktree)
+        if top != worktree:
+            return
+        paths = [worktree]
+        if main and main != worktree and trustable(main):
+            paths.append(main)
+        # Resolved, so a symlinked config is written through rather than replaced.
+        config = (Path.home() / CONFIG_NAME).resolve()
+        lock = config.with_name(config.name + ".lock")
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        # The lock Claude Code takes to write this file.
+        while True:
+            try:
+                lock.mkdir()
+                break
+            except FileExistsError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+        try:
+            _record_trust(config, paths)
+        finally:
+            lock.rmdir()
+    except Exception as error:  # noqa: BLE001 - trust must never stop a launch.
+        print(f"rex-run: not pre-trusted: {type(error).__name__}", file=sys.stderr)
+
+
+def _record_trust(config: Path, paths: list[Path]) -> None:
+    try:
+        data = json.loads(config.read_text(encoding="utf-8"))
+        mode = stat.S_IMODE(config.stat().st_mode)
+    except FileNotFoundError:
+        data, mode = {}, 0o600
+    projects = data.setdefault(PROJECTS_KEY, {}) if isinstance(data, dict) else None
+    if not isinstance(projects, dict):
+        raise ValueError(PROJECTS_KEY)
+    changed = False
+    for path in paths:
+        entry = projects.setdefault(str(path), {})
+        if not isinstance(entry, dict):
+            raise ValueError(TRUST_KEY)
+        if entry.get(TRUST_KEY) is not True:
+            entry[TRUST_KEY] = changed = True
+    if not changed:
+        return
+    descriptor, temporary = tempfile.mkstemp(dir=config.parent, prefix=config.name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            os.fchmod(stream.fileno(), mode)
+            json.dump(data, stream, indent=2, ensure_ascii=False)
+        os.replace(temporary, config)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
 def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) -> str:
     """A None ticket is an unticketed run."""
     model = model_for(args.role, args.model)
@@ -54,7 +152,9 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
     brief = Path(args.brief).expanduser().resolve()
     if not brief.is_file():
         raise TicketError(Refusal.BAD_PATH, f"brief is not a file: {brief}")
-    add_dirs = [brief.parent, *(directory(value, "add-dir") for value in args.add_dir)]
+    # --add-dir asks about a directory Claude has not seen; settings do not.
+    granted = [str(brief.parent)]
+    add_dirs = [directory(value, "add-dir") for value in args.add_dir]
     output = None
     if args.review_output is not None:
         output = directory(args.review_output, "review-output")
@@ -71,7 +171,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
                 Refusal.BAD_PATH,
                 f"review-output must be apart from the worktree, $HOME, / and guard state: {output}",
             )
-        add_dirs.append(output)
+        granted.append(str(output))
     claude = shutil.which("claude")
     if not claude:
         raise TicketError(Refusal.BAD_PATH, "claude is not on PATH")
@@ -111,6 +211,8 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
         model.value,
         "--effort",
         claude_models.effort(args.role).value,
+        "--settings",
+        json.dumps({"permissions": {"additionalDirectories": granted}}),
     ]
     for path in add_dirs:
         command += ["--add-dir", str(path)]
@@ -260,7 +362,9 @@ def main(argv: list[str] | None = None) -> int:
                 raise TicketError(
                     Refusal.TICKET_MISMATCH, "--ticket does not match the ticket record"
                 )
-        window, block = open_tab(args, launch_script(args, ticket))
+        script = launch_script(args, ticket)
+        pre_trust(Path(args.worktree).expanduser())
+        window, block = open_tab(args, script)
     except TicketError as error:
         print(f"rex-run refused: {error}", file=sys.stderr)
         return error.refusal

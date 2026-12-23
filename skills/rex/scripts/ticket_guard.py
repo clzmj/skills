@@ -14,7 +14,8 @@ In review runs (GROKBOT_REVIEW, GROKBOT_REVIEW_OUTPUT) PreToolUse also limits th
 file tools to the review output directory. Bash and MCP tools are not covered.
 
 Unticketed runs (GROKBOT_NO_TICKET, set by rex-run --no-ticket) need no record.
-PreToolUse denies the file tools, asks before a shell command, and allows only
+PreToolUse denies the file tools, asks before a shell command unless read_only
+recognises a Bash command, and allows only
 Linear reads and issue creation among MCP tools. It also denies new worktrees and
 remote triggers. Setting the marker by hand grants no edit rights, but it does
 skip the ticket check.
@@ -27,6 +28,7 @@ import json
 import math
 import os
 import re
+import shlex
 import stat
 import sys
 from collections.abc import Mapping
@@ -99,7 +101,6 @@ class FileTool(StrEnum):
 
     WRITE = "Write"
     EDIT = "Edit"
-    MULTI_EDIT = "MultiEdit"
     NOTEBOOK_EDIT = "NotebookEdit"
 
 
@@ -409,12 +410,311 @@ def creates_issue(tool_input: object) -> bool:
     )
 
 
+class Utility(StrEnum):
+    """Commands that only read, given the flag limits in _utility_reads.
+
+    The shell may alias a name (cat is bat, ls is eza), so limit each for both.
+    """
+
+    CAT = "cat"
+    LS = "ls"
+    HEAD = "head"
+    TAIL = "tail"
+    WC = "wc"
+    PWD = "pwd"
+    HOSTNAME = "hostname"
+    UNAME = "uname"
+    ECHO = "echo"
+    PRINTF = "printf"
+    DATE = "date"
+    WHICH = "which"
+    STAT = "stat"
+    FILE = "file"
+    RG = "rg"
+    GREP = "grep"
+    TRUE = "true"
+    FALSE = "false"
+
+
+class Program(StrEnum):
+    """Commands of which only some subcommands read."""
+
+    GIT = "git"
+    GH = "gh"
+    GLAB = "glab"
+
+
+class GitRead(StrEnum):
+    STATUS = "status"
+    LOG = "log"
+    DIFF = "diff"
+    SHOW = "show"
+    REV_PARSE = "rev-parse"
+    LS_FILES = "ls-files"
+    DESCRIBE = "describe"
+    TAG = "tag"
+    BRANCH = "branch"
+    REMOTE = "remote"
+
+
+@dataclass(frozen=True, slots=True)
+class BadFlags:
+    """Flags that write a file, run a program or print a token.
+
+    `long` also matches abbreviations, which git accepts. `short` letters also
+    match inside a cluster such as -cw.
+    """
+
+    long: tuple[str, ...] = ()
+    short: str = ""
+
+    def found_in(self, words: list[str]) -> bool:
+        for word in words:
+            if word.startswith("--"):
+                name = word.partition("=")[0]
+                if len(name) > 2 and any(flag.startswith(name) for flag in self.long):
+                    return True
+            elif word.startswith("-") and set(word[1:]) & set(self.short):
+                return True
+        return False
+
+
+UTILITY_BAD_FLAGS = {
+    Utility.RG: BadFlags(
+        ("--pre", "--pre-glob", "--hostname-bin", "--search-zip"), "z"
+    ),
+    Utility.FILE: BadFlags(
+        ("--compile", "--uncompress", "--uncompress-noreport"), "CzZ"
+    ),
+    Utility.DATE: BadFlags(("--set",), "sf"),
+}
+GIT_BAD_FLAGS = BadFlags(
+    ("--output", "--ext-diff", "--textconv", "--show-signature"),
+)
+FORGE_BAD_FLAGS = BadFlags(("--web", "--output"), "w")
+TOKEN_FLAGS = BadFlags(("--show-token",), "t")
+# git branch and git tag: with only these they list; a name needs --list.
+LIST_FLAGS = frozenset(("-l", "--list"))
+BRANCH_FLAGS = LIST_FLAGS | frozenset(
+    "-a --all -r --remotes -v -vv --verbose --show-current --no-color".split()
+)
+TAG_FLAGS = LIST_FLAGS | frozenset(("-n", "--no-column"))
+LIST_VALUE_FLAGS = ("--sort=", "--format=", "--contains=", "--merged=", "--points-at=")
+REMOTE_FLAGS = frozenset(("-n", "--push", "--all"))
+FORGE_READS = {
+    Program.GH: frozenset(
+        tuple(command.split())
+        for command in (
+            "auth status",
+            "pr view",
+            "pr list",
+            "pr diff",
+            "pr checks",
+            "pr status",
+            "issue view",
+            "issue list",
+            "issue status",
+            "repo view",
+            "run view",
+            "run list",
+        )
+    ),
+    Program.GLAB: frozenset(
+        tuple(command.split())
+        for command in (
+            "auth status",
+            "mr view",
+            "mr list",
+            "mr diff",
+            "issue view",
+            "issue list",
+            "repo view",
+        )
+    ),
+}
+AUTH_STATUS = ("auth", "status")
+# Unquoted, each of these redirects, substitutes, groups, expands or comments.
+UNSAFE_UNQUOTED = frozenset("\\$`<>(){}*?[#")
+# Still live inside double quotes.
+UNSAFE_DOUBLE_QUOTED = frozenset("\\$`")
+DISCARD_STDERR = "2>/dev/null"
+PLAIN_CONVERSION = re.compile("%[s%]")
+CAT_FLAGS = re.compile("-[benstuv]+")
+BAT_SUBCOMMAND = "cache"
+# git starts gpg or ssh-keygen to fill these in.
+SIGNATURE_PLACEHOLDER = re.compile("%[-+ ]?G")
+SIGNATURE_FIELD = "signature"
+WORD_BREAKS = " \t|&;"
+
+
+def simple_commands(command: str) -> list[list[str]] | None:
+    """The words of each command joined by | && || ;, or None if not plainly so.
+
+    An unquoted 2>/dev/null is dropped. Any newline or control character, even
+    quoted, gives None.
+    """
+    if not command.replace("\t", " ").isprintable():
+        return None
+    segments, current, quote, index = [], "", "", 0
+    while index < len(command):
+        char = command[index]
+        if quote:
+            if char == quote:
+                quote = ""
+            elif quote == '"' and char in UNSAFE_DOUBLE_QUOTED:
+                return None
+        elif char in "'\"":
+            quote = char
+        elif (
+            command.startswith(DISCARD_STDERR, index)
+            and (not index or command[index - 1] in WORD_BREAKS)
+            and command[index + len(DISCARD_STDERR) :][:1] in ("", *WORD_BREAKS)
+        ):
+            index += len(DISCARD_STDERR)
+            continue
+        elif char in "|&;":
+            operator = command[index : index + 2]
+            if operator not in ("&&", "||"):
+                # A lone & backgrounds; |& and ;; are other operators.
+                if char == "&" or operator in ("|&", ";;", ";&", ";|"):
+                    return None
+                operator = char
+            segments.append(current)
+            current = ""
+            index += len(operator)
+            continue
+        elif char in UNSAFE_UNQUOTED:
+            return None
+        current += char
+        index += 1
+    try:
+        words = [shlex.split(segment) for segment in (*segments, current)]
+    except ValueError:
+        return None
+    return words if all(words) else None
+
+
+def _utility_reads(utility: Utility, words: list[str]) -> bool:
+    if UTILITY_BAD_FLAGS.get(utility, BadFlags()).found_in(words):
+        return False
+    match utility:
+        case Utility.CAT:
+            # bat pages through any program and has a cache subcommand.
+            return all(
+                CAT_FLAGS.fullmatch(word)
+                if word.startswith("-")
+                else word != BAT_SUBCOMMAND
+                for word in words
+            )
+        case Utility.PRINTF:
+            # -v, %n and zsh's numeric formats assign variables, PATH included.
+            return not words or (
+                not words[0].startswith("-")
+                and "%" not in PLAIN_CONVERSION.sub("", words[0])
+            )
+        case Utility.DATE:
+            # A bare operand sets the clock.
+            return all(word.startswith(("-", "+")) for word in words)
+        case Utility.HOSTNAME:
+            return all(word in ("-f", "-s") for word in words)
+    return True
+
+
+def _lists_only(words: list[str], flags: frozenset[str]) -> bool:
+    listing = not LIST_FLAGS.isdisjoint(words)
+    return all(
+        word in flags or word.startswith(LIST_VALUE_FLAGS)
+        if word.startswith("-")
+        else listing
+        for word in words
+    )
+
+
+def _remote_reads(words: list[str]) -> bool:
+    if words[:1] in (["-v"], ["--verbose"]):
+        words = words[1:]
+    match words:
+        case []:
+            return True
+        case ["get-url" | "show", *rest]:
+            # A URL or transport in place of a remote name would be contacted.
+            return all(
+                word in REMOTE_FLAGS
+                if word.startswith("-")
+                else not set(":/") & set(word)
+                for word in rest
+            )
+    return False
+
+
+def _verifies(words: list[str]) -> bool:
+    """A for-each-ref format or sort key that checks signatures."""
+    return any(
+        word.startswith(("--format=", "--sort=")) and SIGNATURE_FIELD in word
+        for word in words
+    )
+
+
+def _git_reads(words: list[str]) -> bool:
+    while words[:1] == ["--no-pager"] or (words[:1] == ["-C"] and len(words) > 1):
+        words = words[1 if words[0] == "--no-pager" else 2 :]
+    if not words or words[0] not in tuple(GitRead):
+        return False
+    subcommand, rest = GitRead(words[0]), words[1:]
+    match subcommand:
+        case GitRead.BRANCH:
+            return _lists_only(rest, BRANCH_FLAGS) and not _verifies(rest)
+        case GitRead.TAG:
+            return _lists_only(rest, TAG_FLAGS) and not _verifies(rest)
+        case GitRead.REMOTE:
+            return _remote_reads(rest)
+    return not (
+        GIT_BAD_FLAGS.found_in(rest) or any(map(SIGNATURE_PLACEHOLDER.search, rest))
+    )
+
+
+def _simple_read(words: list[str]) -> bool:
+    name, rest = words[0], words[1:]
+    if name in tuple(Utility):
+        return _utility_reads(Utility(name), rest)
+    if name not in tuple(Program):
+        return False
+    program = Program(name)
+    if program == Program.GIT:
+        return _git_reads(rest)
+    action = tuple(rest[:2])
+    return (
+        action in FORGE_READS[program]
+        and not FORGE_BAD_FLAGS.found_in(rest)
+        and not (action == AUTH_STATUS and TOKEN_FLAGS.found_in(rest))
+    )
+
+
+def read_only(command: str) -> bool:
+    """Whether every simple command is a known read. Unknown means False."""
+    commands = simple_commands(command)
+    return commands is not None and all(map(_simple_read, commands))
+
+
+def _read_only_call(tool: str, tool_input: object) -> bool:
+    if tool != ShellTool.BASH or not isinstance(tool_input, dict):
+        return False
+    command = tool_input.get("command")
+    return (
+        isinstance(command, str)
+        and not tool_input.get("dangerouslyDisableSandbox")
+        and read_only(command)
+    )
+
+
 def unticketed_decision(data: Mapping) -> tuple[Decision, str] | None:
     """PreToolUse (decision, reason) for an unticketed run, or None to stay out."""
     tool = data["tool_name"]
     if tool in tuple(FileTool):
         return Decision.DENY, "Blocked: an unticketed run may not edit files."
     if tool in tuple(ShellTool):
+        if _read_only_call(tool, data.get("tool_input")):
+            return None
         return (
             Decision.ASK,
             "Unticketed run: approve only commands that change nothing.",
