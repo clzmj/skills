@@ -88,7 +88,7 @@ class TicketStatus(StrEnum):
 class TicketLabel(StrEnum):
     """Linear has no blocked status, so blocked is a label."""
 
-    BLOCKED = "blocked"
+    BLOCKED = "Blocked"
 
 
 CLOSED = (TicketStatus.DONE, TicketStatus.CANCELED, TicketStatus.DUPLICATE)
@@ -113,24 +113,35 @@ class ShellTool(StrEnum):
 
 # Built-in tools that change the repository or start work outside this session.
 UNTICKETED_DENIED_TOOLS = ("EnterWorktree", "RemoteTrigger")
-LINEAR_TOOL = re.compile(r"mcp__(?:claude_ai_Linear|linear[A-Za-z0-9-]*)__(\w+)")
-# Compared lowercased and without "_", to cover CreateIssue and create_issue.
-LINEAR_READ_PREFIXES = (
-    "aggregate",
-    "check",
-    "describe",
-    "extract",
-    "get",
-    "list",
-    "query",
-    "read",
-    "retrieve",
-    "search",
-    "suggest",
-    "view",
+LINEAR_TOOL = re.compile(r"mcp__(?:claude_ai_Linear|linear|linear-server)__(\w+)")
+# Exact names: the claude.ai connector's, then the linear.app server's.
+LINEAR_READ_TOOLS = frozenset(
+    """
+    AggregateInitiatives AggregateProjects CheckTriageResponsibility
+    DescribeEntityTypes ExtractImages GetCurrentUser GetProjectUpdateDraft
+    GetRiskAssessment ListAutomationRepositories ListAutomations ListCycles
+    ListDocumentTemplates ListDocuments ListEligibleTeamsForSkillSharing
+    ListInboxNotifications ListInitiativeLabels ListInitiativeUpdates
+    ListInitiativeViews ListInitiativesInView ListIssueLabels ListIssueTemplates
+    ListIssueViews ListIssues ListProjectLabels ListProjectTemplates
+    ListProjectUpdates ListProjectViews ListProjects ListReleaseNotes
+    ListReleasePipelines ListReleases ListReviewCriteria ListTeamMembers
+    ListTeamResources ListTeams ListUserSkills ListUsers ListWorkspaceResources
+    QueryInitiativeActivity QueryIssueActivity QueryProjectActivity ReadFile
+    ReadSkillGuide RetrieveEntities SearchDocumentation SearchEntities
+    SuggestDocumentProperties SuggestIconProperties SuggestInitiativeProperties
+    SuggestIssueProperties SuggestProjectProperties SuggestReleaseProperties
+    ViewImage
+    extract_images get_attachment get_document get_issue get_issue_status
+    get_milestone get_project get_team get_user list_comments list_cycles
+    list_documents list_issue_labels list_issue_statuses list_issues
+    list_milestones list_project_labels list_projects list_teams list_users
+    search_documentation
+    """.split()
 )
-LINEAR_CREATE_ISSUE = "createissue"
-LINEAR_SAVE_ISSUE = "saveissue"  # Creates without an "id", updates with one.
+LINEAR_CREATE_ISSUE_TOOLS = ("CreateIssue", "create_issue")
+LINEAR_SAVE_ISSUE = "save_issue"  # Creates without an issue id, updates with one.
+ISSUE_ID_KEYS = ("id", "issueId", "issue_id", "identifier")
 
 
 class Decision(StrEnum):
@@ -388,6 +399,16 @@ def review_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
     return f"Blocked: this review run may only write under {allowed}."
 
 
+def creates_issue(tool_input: object) -> bool:
+    """A save_issue call that can only make a new issue."""
+    return (
+        isinstance(tool_input, dict)
+        and bool(tool_input.get("team"))
+        and bool(tool_input.get("title"))
+        and not any(key in tool_input for key in ISSUE_ID_KEYS)
+    )
+
+
 def unticketed_decision(data: Mapping) -> tuple[Decision, str] | None:
     """PreToolUse (decision, reason) for an unticketed run, or None to stay out."""
     tool = data["tool_name"]
@@ -403,11 +424,11 @@ def unticketed_decision(data: Mapping) -> tuple[Decision, str] | None:
     if not tool.startswith("mcp__"):
         return None
     if match := LINEAR_TOOL.fullmatch(tool):
-        name = match[1].replace("_", "").lower()
+        name = match[1]
         if (
-            name.startswith(LINEAR_READ_PREFIXES)
-            or name == LINEAR_CREATE_ISSUE
-            or (name == LINEAR_SAVE_ISSUE and "id" not in data["tool_input"])
+            name in LINEAR_READ_TOOLS
+            or name in LINEAR_CREATE_ISSUE_TOOLS
+            or (name == LINEAR_SAVE_ISSUE and creates_issue(data.get("tool_input")))
         ):
             return None
     return (

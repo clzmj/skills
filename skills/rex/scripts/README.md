@@ -109,7 +109,7 @@ not loaded; the launch prompt says to read `AGENTS.md` and `CLAUDE.md`.
 
 ### Review runs
 
-`--review` disables `Edit`, `Write` and `NotebookEdit`. `--review-output DIR`
+`--review` disables `Edit`, `Write`, `MultiEdit` and `NotebookEdit`. `--review-output DIR`
 re-enables `Write` for an existing DIR, pre-approved with `Edit(//DIR/**)`
 (Claude Code ignores `Write(path)` rules). DIR is refused if it equals, contains
 or sits inside the worktree or guard state (`~/.claude`, `~/.agents`,
@@ -150,7 +150,7 @@ export GROKBOT_REVIEW_OUTPUT="$(cd /path/to/review-dir && pwd -P)"
 cd /path/to/worktree
 exec claude --setting-sources user --add-dir "$GROKBOT_REVIEW_OUTPUT" \
   --allowedTools "Edit(/$GROKBOT_REVIEW_OUTPUT/**)" \
-  --disallowedTools Edit NotebookEdit -- "Read and carry out the brief at <path>."
+  --disallowedTools Edit MultiEdit NotebookEdit -- "Read and carry out the brief at <path>."
 ```
 
 The directory must be outside the worktree and guard state. `GROKBOT_TASK_ID`
@@ -185,9 +185,7 @@ GROKBOT_WEBHOOK_HEADER=Authorization: Bearer your-token
 `GROKBOT_WEBHOOK_HEADER` is the complete header line (optional surrounding
 quotes are accepted; no shell expansion). Use dedicated callback credentials.
 Keep this file private and never log its contents. Set `GROKBOT_CALLBACK` to
-the requester when launching Claude. The installer no longer registers the Codex
-lifecycle hook, so an installed Codex session sends no callbacks; the Codex
-details below describe code that is still in the runtime.
+the requester when launching Claude.
 
 ```sh
 chmod 600 ~/.config/agent-tooling/grokbot-callback.env
@@ -198,7 +196,7 @@ uv run --script ~/.local/share/agent-tooling/rex/grokbot_callback.py test
 
 `run_finished` and `needs_input` carry `ticket_id`, `ticket_url` and
 `suggested_status` for Dinesh to apply. Linear has no blocked or review status,
-so: `suggested_label` `blocked` for a question (not a routine approval, which
+so: `suggested_label` `Blocked` for a question (not a routine approval, which
 carries no suggestion) or a `QUESTION.md` written next to the brief since
 verification; `In Progress` with `status_reason` for a failed run, one that
 finished with no PR, one that left a `QUESTION.md`, or one awaiting review (open
@@ -291,7 +289,7 @@ Which background work holds a root Stop:
 - Tool use after an `idle_prompt` release returns the session to `running`, so
   its later input requests are still sent. If the only later Stop is held and its
   task never exits, the first result stays the last one sent.
-- Without `idle_prompt` (Codex, or a Claude run where it does not fire), a turn
+- Without `idle_prompt` (a run where it does not fire), a turn
   held on its only Stop never gets its own `run_finished`; a later turn's Stop
   treats the ids as stale and fires for that later turn.
 - Upgrading: a root already waiting has no stored task ids, so its next Stop with
@@ -389,21 +387,14 @@ The `test` diagnostic event carries only `event`, `task_id`, `requester`, and
 `untrusted: ["task_id"]`. The HTTP boundary also refreshes safety metadata for
 cached payloads from older runtime versions.
 
-Claude and Codex `PermissionRequest` hooks are the only approval sources.
-`Notification(permission_prompt)` is informational for both providers and never creates another
+Claude `PermissionRequest` hooks are the only approval sources.
+`Notification(permission_prompt)` is informational and never creates another
 approval ping; `idle_prompt` is never an input request and does not reopen a
 finished run. Claude `elicitation_dialog` still reports a question; explicit
 `trust_prompt` and `input_prompt` compatibility notifications report trust and
 other input when supplied. Hooks do not approve prompts or change host trust.
-Codex `PermissionRequest` includes `tool_name` and `tool_input`, with an
-optional `tool_input.description`, so approval requests are observable. It does
-not provide a distinct user-question or trust-prompt event. Although
-`tool_name` may identify a question tool, `PermissionRequest` only runs for
-permission checks and does not report ordinary question-tool invocations.
 Startup trust screens can appear before hooks run. Other question and trust
 prompts are not inferred from arbitrary tool inputs.
-See the official [Codex hooks](https://developers.openai.com/codex/hooks) reference
-for its permission-request fields.
 
 Only roots launched with `GROKBOT_CALLBACK` opt in; unrelated manual sessions never
 inherit by cwd. Native children inherit through hook/coordination parent edges.

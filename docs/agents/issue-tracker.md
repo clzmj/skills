@@ -27,6 +27,6 @@ Every team has the same workflow:
 | Canceled | Closed: will not be done |
 | Duplicate | Closed: tracked elsewhere |
 
-There is no blocked or review status. Blocked is the label `blocked`.
+There is no blocked or review status. Blocked is the label `Blocked`.
 
 How Rex runs use an issue: [linear-ticket-record.md](linear-ticket-record.md).

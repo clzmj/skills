@@ -25,7 +25,7 @@ import rex_client as rex
 import ticket_guard
 from ticket_guard import Refusal, TicketError
 
-WRITE_TOOLS = ("Edit", "Write", "NotebookEdit")
+WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 
 
 def model_for(role: str, override: str | None) -> claude_models.ClaudeModel:
@@ -272,7 +272,7 @@ def main(argv: list[str] | None = None) -> int:
                 **(
                     {"ticket": {"id": ticket.id, "url": ticket.url}}
                     if ticket
-                    else {"no_ticket": args.reason}
+                    else {"no_ticket": True, "no_ticket_reason": args.reason}
                 ),
             }
         )

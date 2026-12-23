@@ -280,6 +280,7 @@ class LauncherTests(Sandbox):
                 f"Edit(/{resolved}/**)",
                 "--disallowedTools",
                 "Edit",
+                "MultiEdit",
                 "NotebookEdit",
             ],
         )
@@ -658,7 +659,7 @@ class CallbackTicketTests(Sandbox):
             return callback.payload(self.spooled[-1])
 
     def assert_blocked_label(self, body):
-        self.assertEqual(body["suggested_label"], "blocked")
+        self.assertEqual(body["suggested_label"], "Blocked")
 
     def assert_suggested(self, body, status, reason=False):
         self.assertEqual(
@@ -1280,7 +1281,12 @@ class UnticketedTests(Sandbox):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             json.loads(result.stdout),
-            {"window_id": "w1", "block_id": "b1", "no_ticket": "diagnosis"},
+            {
+                "window_id": "w1",
+                "block_id": "b1",
+                "no_ticket": True,
+                "no_ticket_reason": "diagnosis",
+            },
         )
         script = self.home / "state" / f"rex-run-{TASK}.sh"
         inherited = {"GROKBOT_TICKET": TICKET_ID, "GROKBOT_TICKET_URL": URL}
@@ -1305,8 +1311,8 @@ class UnticketedTests(Sandbox):
         self.assertIn("user", arguments[arguments.index("--setting-sources") + 1])
         self.assertIn("AGENTS.md", arguments[-1])
         self.assertEqual(
-            arguments[arguments.index("--disallowedTools") + 1 :][:3],
-            ["Edit", "Write", "NotebookEdit"],
+            arguments[arguments.index("--disallowedTools") + 1 :][:4],
+            ["Edit", "Write", "MultiEdit", "NotebookEdit"],
         )
 
     def test_a_ticketed_run_clears_an_inherited_marker(self):
@@ -1393,7 +1399,7 @@ class UnticketedTests(Sandbox):
             ("mcp__claude_ai_Linear__SearchEntities", {}),
             ("mcp__claude_ai_Linear__ListIssues", {}),
             ("mcp__linear__get_issue", {}),
-            ("mcp__linear-server__save_issue", {"title": "new"}),
+            ("mcp__linear-server__save_issue", {"team": "PER", "title": "new"}),
         ):
             with self.subTest(tool=tool):
                 self.assertIsNone(self.decision(tool, tool_input, **self.MARKER))
@@ -1402,7 +1408,21 @@ class UnticketedTests(Sandbox):
             ("mcp__claude_ai_Linear__DeleteIssue", {}),
             ("mcp__claude_ai_Linear__CreateIssueLabel", {}),
             ("mcp__claude_ai_Linear__PostComment", {}),
-            ("mcp__linear__save_issue", {"id": "PER-7"}),
+            ("mcp__linear__save_issue", {"team": "PER", "title": "t", "id": "PER-7"}),
+            ("mcp__linear__save_issue", {"team": "PER", "title": "t", "issueId": "x"}),
+            ("mcp__linear__save_issue", {"team": "PER", "title": "t", "issue_id": "x"}),
+            (
+                "mcp__linear__save_issue",
+                {"team": "PER", "title": "t", "identifier": "x"},
+            ),
+            ("mcp__linear__save_issue", {"title": "no team"}),
+            ("mcp__linear__save_issue", {"team": "PER"}),
+            ("mcp__linear__save_issue", {"team": "PER", "title": ""}),
+            ("mcp__linear__save_issue", {}),
+            ("mcp__linear-fake__get_issue", {}),
+            ("mcp__linear-fake__save_issue", {"team": "PER", "title": "t"}),
+            ("mcp__linear__get_and_set", {}),
+            ("mcp__claude_ai_Linear__GetAndSet", {}),
             ("mcp__github__get_issue", {}),
         ):
             with self.subTest(tool=tool):
