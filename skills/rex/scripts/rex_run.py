@@ -127,8 +127,12 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
             denied = tuple(tool for tool in WRITE_TOOLS if tool != "Write")
         command += ["--disallowedTools", *denied]
     elif not ticket:
-        command += ["--disallowedTools", *WRITE_TOOLS]
-    command += ["--", f"Read and carry out the brief at {brief}."]
+        # As for reviews: project settings could disable the guard hooks.
+        command += ["--setting-sources", "user", "--disallowedTools", *WRITE_TOOLS]
+    prompt = f"Read and carry out the brief at {brief}."
+    if not ticket:
+        prompt = f"Read AGENTS.md and CLAUDE.md in the worktree if present. {prompt}"
+    command += ["--", prompt]
     return "\n".join(
         [
             "#!/bin/sh",

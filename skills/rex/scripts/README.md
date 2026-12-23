@@ -100,7 +100,12 @@ record, and `ticket_guard.py` restricts it:
 - MCP tools are denied, except Linear reads and Linear issue creation. Create
   issues only when Carlos asks.
 
-Setting the marker by hand only adds these restrictions.
+`EnterWorktree`, `RemoteTrigger` and isolated agents are denied too. Setting the
+marker by hand grants no edit rights, but it does skip the ticket check.
+
+The run adds `--setting-sources user`, so the worktree cannot disable the hooks.
+As in [review runs](#project-settings-are-not-loaded), project instructions are
+not loaded; the launch prompt says to read `AGENTS.md` and `CLAUDE.md`.
 
 ### Review runs
 

@@ -15,8 +15,9 @@ file tools to the review output directory. Bash and MCP tools are not covered.
 
 Unticketed runs (GROKBOT_NO_TICKET, set by rex-run --no-ticket) need no record.
 PreToolUse denies the file tools, asks before a shell command, and allows only
-Linear reads and issue creation among MCP tools. Setting the marker by hand
-only adds these restrictions.
+Linear reads and issue creation among MCP tools. It also denies new worktrees and
+remote triggers. Setting the marker by hand grants no edit rights, but it does
+skip the ticket check.
 
 The installed hook command runs this only for enforced sessions, after a shell
 pre-check on ENFORCING_ENV, so a broken runtime cannot block other sessions.
@@ -110,6 +111,8 @@ class ShellTool(StrEnum):
     POWERSHELL = "PowerShell"
 
 
+# Built-in tools that change the repository or start work outside this session.
+UNTICKETED_DENIED_TOOLS = ("EnterWorktree", "RemoteTrigger")
 LINEAR_TOOL = re.compile(r"mcp__(?:claude_ai_Linear|linear[A-Za-z0-9-]*)__(\w+)")
 # Compared lowercased and without "_", to cover CreateIssue and create_issue.
 LINEAR_READ_PREFIXES = (
@@ -395,6 +398,8 @@ def unticketed_decision(data: Mapping) -> tuple[Decision, str] | None:
             Decision.ASK,
             "Unticketed run: approve only commands that change nothing.",
         )
+    if tool in UNTICKETED_DENIED_TOOLS or data.get("tool_input", {}).get("isolation"):
+        return Decision.DENY, f"Blocked: an unticketed run may not use {tool} this way."
     if not tool.startswith("mcp__"):
         return None
     if match := LINEAR_TOOL.fullmatch(tool):

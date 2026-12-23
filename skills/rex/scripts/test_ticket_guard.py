@@ -1301,6 +1301,9 @@ class UnticketedTests(Sandbox):
         self.assertNotIn("GROKBOT_TICKET_URL", environment)
         self.assertNotIn("GROKBOT_AUTOCLOSE", environment)
         arguments = (self.home / "claude.args").read_text().splitlines()
+        # The worktree's settings must not be able to turn the limits off.
+        self.assertIn("user", arguments[arguments.index("--setting-sources") + 1])
+        self.assertIn("AGENTS.md", arguments[-1])
         self.assertEqual(
             arguments[arguments.index("--disallowedTools") + 1 :][:3],
             ["Edit", "Write", "NotebookEdit"],
@@ -1373,6 +1376,15 @@ class UnticketedTests(Sandbox):
             self.assertEqual(self.decision(tool, **self.MARKER), "ask", tool)
         for tool in ("Read", "Grep", "Glob", "Agent"):
             self.assertIsNone(self.decision(tool, **self.MARKER), tool)
+
+    def test_tools_that_leave_the_session_or_add_worktrees_are_denied(self):
+        for tool, tool_input in (
+            ("EnterWorktree", {}),
+            ("RemoteTrigger", {}),
+            ("Agent", {"isolation": "worktree"}),
+        ):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.decision(tool, tool_input, **self.MARKER), "deny")
 
     def test_linear_reads_and_issue_creation_pass_other_mcp_is_denied(self):
         for tool, tool_input in (
