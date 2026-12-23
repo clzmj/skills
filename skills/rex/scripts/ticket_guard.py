@@ -3,15 +3,20 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Block bot and Rex Claude Code runs that have no valid Notion ticket record.
+"""Block bot and Rex Claude Code runs that have no valid Linear ticket record.
 
-Dinesh verifies the ticket in Notion and writes
+Dinesh verifies the issue in Linear and writes
 ~/.local/state/agent-tickets/<GROKBOT_TASK_ID>.json. This only reads that file:
 no network and no token. It is a guardrail, not a sandbox: a process running as
 the same user can write the record.
 
 In review runs (GROKBOT_REVIEW, GROKBOT_REVIEW_OUTPUT) PreToolUse also limits the
 file tools to the review output directory. Bash and MCP tools are not covered.
+
+Unticketed runs (GROKBOT_NO_TICKET, set by rex-run --no-ticket) need no record.
+PreToolUse denies the file tools, asks before a shell command, and allows only
+Linear reads and issue creation among MCP tools. Setting the marker by hand
+only adds these restrictions.
 
 The installed hook command runs this only for enforced sessions, after a shell
 pre-check on ENFORCING_ENV, so a broken runtime cannot block other sessions.
@@ -32,7 +37,11 @@ from urllib.parse import urlsplit
 
 from agent_types import HookEvent
 
-ENFORCING_ENV = ("GROKBOT_CALLBACK", "GROKBOT_TASK_ID", "REX_BLOCK")
+TICKET_ENV = "GROKBOT_TICKET"
+TICKET_URL_ENV = "GROKBOT_TICKET_URL"
+NO_TICKET_ENV = "GROKBOT_NO_TICKET"
+NO_TICKET_REASON_ENV = "GROKBOT_NO_TICKET_REASON"
+ENFORCING_ENV = ("GROKBOT_CALLBACK", "GROKBOT_TASK_ID", "REX_BLOCK", NO_TICKET_ENV)
 MAX_AGE_ENV = "GROKBOT_TICKET_MAX_AGE_HOURS"
 REVIEW_ENV = "GROKBOT_REVIEW"
 REVIEW_OUTPUT_ENV = "GROKBOT_REVIEW_OUTPUT"
@@ -47,26 +56,41 @@ GUARD_STATE_DIRS = (
 DEFAULT_MAX_AGE_HOURS = 24.0
 CLOCK_SKEW = timedelta(minutes=5)
 VERIFIER = "dinesh"
-NOTION_HOSTS = ("app.notion.com", "notion.so", "www.notion.so")
+LINEAR_HOST = "linear.app"
+LINEAR_WORKSPACE = "clzmj"
 TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}")
-PAGE_ID = re.compile(
-    r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE
-)
+
+
+class TeamKey(StrEnum):
+    """Linear teams whose issues may drive a run."""
+
+    ISABEL = "ISA"
+    MULTIPLICA = "MUL"
+    ACTUAL_ENGINEERING = "AE"
+    PERSONAL = "PER"
+
+
+ISSUE_ID = re.compile(rf"(?:{'|'.join(TeamKey)})-[1-9][0-9]*")
 
 
 class TicketStatus(StrEnum):
-    """Notion Issues Status values."""
+    """Linear workflow status names, the same in every team."""
 
     BACKLOG = "Backlog"
-    READY = "Ready"
-    IN_PROGRESS = "In progress"
-    IN_REVIEW = "In review"
-    BLOCKED = "Blocked"
+    TODO = "Todo"
+    IN_PROGRESS = "In Progress"
     DONE = "Done"
-    WONT_DO = "Won't do"
+    CANCELED = "Canceled"
+    DUPLICATE = "Duplicate"
 
 
-CLOSED = (TicketStatus.DONE, TicketStatus.WONT_DO)
+class TicketLabel(StrEnum):
+    """Linear has no blocked status, so blocked is a label."""
+
+    BLOCKED = "blocked"
+
+
+CLOSED = (TicketStatus.DONE, TicketStatus.CANCELED, TicketStatus.DUPLICATE)
 
 
 class FileTool(StrEnum):
@@ -76,6 +100,41 @@ class FileTool(StrEnum):
     EDIT = "Edit"
     MULTI_EDIT = "MultiEdit"
     NOTEBOOK_EDIT = "NotebookEdit"
+
+
+class ShellTool(StrEnum):
+    """Tools that run commands, which can write files."""
+
+    BASH = "Bash"
+    MONITOR = "Monitor"
+    POWERSHELL = "PowerShell"
+
+
+LINEAR_TOOL = re.compile(r"mcp__(?:claude_ai_Linear|linear[A-Za-z0-9-]*)__(\w+)")
+# Compared lowercased and without "_", to cover CreateIssue and create_issue.
+LINEAR_READ_PREFIXES = (
+    "aggregate",
+    "check",
+    "describe",
+    "extract",
+    "get",
+    "list",
+    "query",
+    "read",
+    "retrieve",
+    "search",
+    "suggest",
+    "view",
+)
+LINEAR_CREATE_ISSUE = "createissue"
+LINEAR_SAVE_ISSUE = "saveissue"  # Creates without an "id", updates with one.
+
+
+class Decision(StrEnum):
+    """PreToolUse permission decisions this guard makes; it never allows."""
+
+    DENY = "deny"
+    ASK = "ask"
 
 
 class Refusal(IntEnum):
@@ -110,20 +169,21 @@ class Ticket:
     verified_at: datetime
 
 
-def page_id(value: str) -> str | None:
-    """32 lowercase hex from a bare or dashed page id, or a Notion page URL."""
+def issue_id(value: str) -> str | None:
+    """The identifier from "PER-7" or a linear.app/clzmj issue URL."""
     value = value.strip()
-    if PAGE_ID.fullmatch(value):
-        return value.replace("-", "").lower()
+    if ISSUE_ID.fullmatch(value):
+        return value
     try:
-        url = urlsplit(value if "://" in value else "https://" + value)
+        url = urlsplit(value)
     except ValueError:
         return None
-    if url.scheme != "https" or url.hostname not in NOTION_HOSTS:
+    if url.scheme != "https" or url.hostname != LINEAR_HOST:
         return None
-    last = url.path.rstrip("/").rsplit("/", 1)[-1]
-    match = re.search(rf"(?:^|-)({PAGE_ID.pattern})$", last, re.IGNORECASE)
-    return match[1].replace("-", "").lower() if match else None
+    match url.path.split("/")[1:]:
+        case [workspace, "issue", identifier, *_] if workspace == LINEAR_WORKSPACE:
+            return identifier if ISSUE_ID.fullmatch(identifier) else None
+    return None
 
 
 def record_path(task_id: str) -> Path:
@@ -188,9 +248,9 @@ def load(
         if (
             verified_at.tzinfo is None
             or record["verified_by"] != VERIFIER
-            or not page_id(identifier)
+            or not ISSUE_ID.fullmatch(identifier)
             or not url.startswith("https://")
-            or page_id(url) != page_id(identifier)
+            or issue_id(url) != identifier
         ):
             raise ValueError
     except (KeyError, TypeError, ValueError, AttributeError):
@@ -223,10 +283,10 @@ def session_ticket(
     if not task_id:
         raise TicketError(Refusal.NO_TICKET_ENV, "GROKBOT_TASK_ID is not set")
     ticket = load(task_id, environment, current=current)
-    launched = page_id(environment.get("GROKBOT_TICKET", ""))
+    launched = issue_id(environment.get(TICKET_ENV, ""))
     if not launched:
-        raise TicketError(Refusal.NO_TICKET_ENV, "GROKBOT_TICKET is not set")
-    if launched != page_id(ticket.id):
+        raise TicketError(Refusal.NO_TICKET_ENV, f"{TICKET_ENV} is not set")
+    if launched != ticket.id:
         raise TicketError(
             Refusal.TICKET_MISMATCH, "GROKBOT_TICKET does not match the ticket record"
         )
@@ -246,20 +306,28 @@ def hook(event: object, environment: Mapping[str, str] = os.environ) -> dict | N
     ):
         return None
     event = HookEvent(event)
+    if environment.get(NO_TICKET_ENV):
+        if event == HookEvent.SESSION_START:
+            return _specific(
+                event,
+                additionalContext="Unticketed planning or diagnosis run: do not edit "
+                "files. Create Linear issues only when Carlos asks.",
+            )
+        return None
     try:
         ticket = session_ticket(environment)
     except TicketError as error:
-        reason = f"Blocked: this run has no valid Notion ticket ({error}). Start it with rex-run."
+        reason = f"Blocked: this run has no valid Linear ticket ({error}). Start it with rex-run."
         if event == HookEvent.USER_PROMPT_SUBMIT:
             return {"decision": "block", "reason": reason}
         if event == HookEvent.PRE_TOOL_USE:
             return _specific(
-                event, permissionDecision="deny", permissionDecisionReason=reason
+                event, permissionDecision=Decision.DENY, permissionDecisionReason=reason
             )
         return _specific(event, additionalContext=reason)
     if event == HookEvent.SESSION_START:
         return _specific(
-            event, additionalContext=f"Notion ticket for this run: {ticket.url}"
+            event, additionalContext=f"Linear ticket for this run: {ticket.url}"
         )
     return None
 
@@ -317,6 +385,32 @@ def review_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
     return f"Blocked: this review run may only write under {allowed}."
 
 
+def unticketed_decision(data: Mapping) -> tuple[Decision, str] | None:
+    """PreToolUse (decision, reason) for an unticketed run, or None to stay out."""
+    tool = data["tool_name"]
+    if tool in tuple(FileTool):
+        return Decision.DENY, "Blocked: an unticketed run may not edit files."
+    if tool in tuple(ShellTool):
+        return (
+            Decision.ASK,
+            "Unticketed run: approve only commands that change nothing.",
+        )
+    if not tool.startswith("mcp__"):
+        return None
+    if match := LINEAR_TOOL.fullmatch(tool):
+        name = match[1].replace("_", "").lower()
+        if (
+            name.startswith(LINEAR_READ_PREFIXES)
+            or name == LINEAR_CREATE_ISSUE
+            or (name == LINEAR_SAVE_ISSUE and "id" not in data["tool_input"])
+        ):
+            return None
+    return (
+        Decision.DENY,
+        "Blocked: an unticketed run may only read Linear and create Linear issues.",
+    )
+
+
 def main() -> int:
     if not enforced():
         return 0
@@ -325,11 +419,16 @@ def main() -> int:
         event = data.get("hook_event_name")
         output = hook(event)
         if not output and event == HookEvent.PRE_TOOL_USE:
-            if reason := review_refusal(data, os.environ):
+            decision = None
+            if os.environ.get(NO_TICKET_ENV):
+                decision = unticketed_decision(data)
+            elif reason := review_refusal(data, os.environ):
+                decision = Decision.DENY, reason
+            if decision:
                 output = _specific(
                     HookEvent.PRE_TOOL_USE,
-                    permissionDecision="deny",
-                    permissionDecisionReason=reason,
+                    permissionDecision=decision[0],
+                    permissionDecisionReason=decision[1],
                 )
         if output:
             print(json.dumps(output))

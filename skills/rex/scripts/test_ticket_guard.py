@@ -23,9 +23,12 @@ import install_hooks as installer
 import ticket_guard
 
 SCRIPTS = Path(__file__).resolve().parent
-PAGE = "4233f9dc5b7981c3ba8dd57a99b94956"
-TICKET_ID = "4233f9dc-5b79-81c3-ba8d-d57a99b94956"
-URL = "https://app.notion.com/p/" + PAGE
+TICKET_ID = "PER-7"
+OTHER_ID = "PER-8"
+LINEAR = "https://linear.app/clzmj/issue/"
+URL = LINEAR + "PER-7/demo-ticket"
+OTHER_URL = LINEAR + "PER-8/other"
+PR_OPEN = '[{"url": "u", "state": "OPEN"}]'
 TASK = "demo-task"
 claude_code_warning = installer.claude_code_warning  # unpatched, for its own tests
 
@@ -37,7 +40,7 @@ def write_record(home, task=TASK, raw=None, age_hours=0.0, **fields):
         "task_id": task,
         "ticket_url": URL,
         "ticket_id": TICKET_ID,
-        "status": "In progress",
+        "status": "In Progress",
         "verified_at": (datetime.now(UTC) - timedelta(hours=age_hours)).strftime(
             "%Y-%m-%dT%H:%M:%SZ"
         ),
@@ -115,19 +118,39 @@ class LauncherTests(Sandbox):
 
     def test_refuses_bad_ticket_argument(self):
         write_record(self.home)
-        for value in ("nonsense", "https://evil.example/p/" + PAGE, PAGE[:-1]):
-            self.assert_refused(self.launch(ticket=value), 11, "not a Notion")
+        for value in (
+            "nonsense",
+            "https://app.example.com/p/4233f9dc5b7981c3ba8dd57a99b94956",
+            "FOO-7",
+            "PER-",
+            "PER-07",
+            "https://evil.example/clzmj/issue/PER-7/x",
+            "https://linear.app/other/issue/PER-7/x",
+            "http://linear.app/clzmj/issue/PER-7",
+        ):
+            with self.subTest(value=value):
+                self.assert_refused(self.launch(ticket=value), 11, "not a Linear")
+
+    def test_accepts_identifier_or_issue_url_for_every_team(self):
+        for team in ("ISA", "MUL", "AE", "PER"):
+            identifier = f"{team}-7"
+            url = f"{LINEAR}{identifier}/a-slug"
+            write_record(self.home, ticket_id=identifier, ticket_url=url)
+            for value in (identifier, url, f"{LINEAR}{identifier}"):
+                with self.subTest(value=value):
+                    result = self.launch(ticket=value)
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_refuses_other_ticket(self):
         write_record(self.home)
-        self.assert_refused(self.launch(ticket="0" * 32), 10, "does not match")
+        self.assert_refused(self.launch(ticket=OTHER_ID), 10, "does not match")
 
     def test_refuses_wrong_task_id(self):
         write_record(self.home, task_id="other-task")
         self.assert_refused(self.launch(), 6, "task id")
 
     def test_refuses_closed_status(self):
-        for status in ("Done", "Won't do"):
+        for status in ("Done", "Canceled", "Duplicate"):
             write_record(self.home, status=status)
             self.assert_refused(self.launch(), 7, status)
 
@@ -142,7 +165,8 @@ class LauncherTests(Sandbox):
             {"status": "Archived"},
             {"verified_by": "me"},
             {"verified_at": "2026-01-01T00:00:00"},
-            {"ticket_url": "https://app.notion.com/p/" + "0" * 32},
+            {"ticket_url": OTHER_URL},
+            {"ticket_id": URL},
         ):
             write_record(self.home, **fields)
             self.assert_refused(self.launch(), 5, "invalid")
@@ -403,7 +427,7 @@ class HookTests(Sandbox):
         self.assert_blocked(
             GROKBOT_TASK_ID=TASK
         )  # record alone, not launched with the ticket
-        self.assert_blocked(GROKBOT_TASK_ID=TASK, GROKBOT_TICKET="0" * 32)
+        self.assert_blocked(GROKBOT_TASK_ID=TASK, GROKBOT_TICKET=OTHER_ID)
 
     def test_valid_ticket_is_allowed_without_granting_permission(self):
         write_record(self.home)
@@ -633,6 +657,9 @@ class CallbackTicketTests(Sandbox):
         with patch.object(callback.subprocess, "run", return_value=completed):
             return callback.payload(self.spooled[-1])
 
+    def assert_blocked_label(self, body):
+        self.assertEqual(body["suggested_label"], "blocked")
+
     def assert_suggested(self, body, status, reason=False):
         self.assertEqual(
             (body["ticket_id"], body["ticket_url"], body["suggested_status"]),
@@ -645,7 +672,7 @@ class CallbackTicketTests(Sandbox):
         body = self.finish(
             gh=(0, '[{"url": "https://github.com/o/r/pull/1", "state": "OPEN"}]')
         )
-        self.assert_suggested(body, "In review")
+        self.assert_suggested(body, "In Progress", reason=True)
         self.assertEqual(
             (body["event"], body["pr_url"]),
             ("run_finished", "https://github.com/o/r/pull/1"),
@@ -654,24 +681,24 @@ class CallbackTicketTests(Sandbox):
     def test_no_pr_brief_suggests_done_and_otherwise_in_progress(self):
         write_record(self.home)
         body = self.finish(session="a")
-        self.assert_suggested(body, "In progress", reason=True)
+        self.assert_suggested(body, "In Progress", reason=True)
         self.assertNotIn("pr_url", body)
         self.assert_suggested(
-            self.finish(session="b", gh=(1, "")), "In progress", reason=True
+            self.finish(session="b", gh=(1, "")), "In Progress", reason=True
         )
         with patch.dict(os.environ, {"GROKBOT_NO_PR": "1"}):
             self.assert_suggested(self.finish(session="c"), "Done")
         with patch.dict(os.environ, {"GROKBOT_REVIEW": "1"}):
-            self.assert_suggested(self.finish(session="d"), "In review")
+            self.assert_suggested(self.finish(session="d"), "In Progress", reason=True)
 
     def test_failed_and_blocked_runs(self):
         write_record(self.home)
         body = self.finish(session="a", name="StopFailure", error="rate_limit")
-        self.assert_suggested(body, "In progress", reason=True)
+        self.assert_suggested(body, "In Progress", reason=True)
         self.assertIn("rate_limit", body["status_reason"])
         (self.brief.parent / "QUESTION.md").write_text("?")
         os.utime(self.brief.parent / "QUESTION.md", (4_000_000_000, 4_000_000_000))
-        self.assert_suggested(self.finish(session="b"), "Blocked", reason=True)
+        self.assert_blocked_label(self.finish(session="b"))
 
     def test_only_questions_suggest_blocked(self):
         write_record(self.home)
@@ -683,23 +710,21 @@ class CallbackTicketTests(Sandbox):
         )
         self.assertEqual((body["event"], body["ticket_id"]), ("needs_input", TICKET_ID))
         self.assertNotIn("suggested_status", body)
-        self.assert_suggested(
+        self.assert_blocked_label(
             self.finish(
                 session="b",
                 name="PermissionRequest",
                 tool_name="AskUserQuestion",
                 tool_input={"questions": []},
-            ),
-            "Blocked",
+            )
         )
-        self.assert_suggested(
+        self.assert_blocked_label(
             self.finish(
                 session="c",
                 name="Notification",
                 notification_type="elicitation_dialog",
                 message="which?",
-            ),
-            "Blocked",
+            )
         )
 
     def test_merged_pr_of_this_head_suggests_done_and_open_wins(self):
@@ -716,10 +741,10 @@ class CallbackTicketTests(Sandbox):
         self.assert_suggested(body, "Done")
         self.assertEqual(body["pr_url"], merged["url"])
         body = self.finish(session="b", gh=(0, json.dumps([merged, opened])))
-        self.assert_suggested(body, "In review")
+        self.assert_suggested(body, "In Progress", reason=True)
         self.assertEqual(body["pr_url"], opened["url"])
         body = self.finish(session="c", gh=(0, json.dumps([older, closed])))
-        self.assert_suggested(body, "In progress", reason=True)
+        self.assert_suggested(body, "In Progress", reason=True)
         self.assertNotIn("pr_url", body)
         with patch.object(
             callback.subprocess,
@@ -782,7 +807,7 @@ class CallbackTicketTests(Sandbox):
                     [item["event"] for item in self.spooled], ["run_finished"]
                 )
                 self.assert_suggested(
-                    self.body(gh=(0, '[{"url": "u", "state": "OPEN"}]')), "In review"
+                    self.body(gh=(0, PR_OPEN)), "In Progress", reason=True
                 )
                 self.assertEqual(self.body()["ticket_url"], URL)
 
@@ -829,8 +854,8 @@ class CallbackTicketTests(Sandbox):
             asked = self.body()
             self.notify("Stop", last_assistant_message="ok")
             finished = self.body(gh=(0, '[{"url": "u", "state": "OPEN"}]'))
-        self.assert_suggested(asked, "Blocked", reason=True)
-        self.assert_suggested(finished, "In review", reason=True)
+        self.assert_blocked_label(asked)
+        self.assert_suggested(finished, "In Progress", reason=True)
         for body in (asked, finished):
             self.assertIn("refusal NO_RECORD", body["status_reason"])
             self.assertNotIn(str(self.home), body["status_reason"])
@@ -858,8 +883,8 @@ class CallbackTicketTests(Sandbox):
             stale = self.finish_after_record_deleted("a")
             os.utime(question, (2_000_000_001, 2_000_000_001))  # written by this run
             current = self.finish_after_record_deleted("b")
-        self.assert_suggested(stale, "In review", reason=True)
-        self.assert_suggested(current, "Blocked", reason=True)
+        self.assert_suggested(stale, "In Progress", reason=True)
+        self.assert_blocked_label(current)
 
     def test_launch_fallback_prefers_the_launch_time_over_the_brief(self):
         question = self.brief.parent / "QUESTION.md"
@@ -873,8 +898,8 @@ class CallbackTicketTests(Sandbox):
             stale = self.finish_after_record_deleted("a")
             os.utime(question, (1_600_000_000, 1_600_000_000))
             current = self.finish_after_record_deleted("b")
-        self.assert_suggested(stale, "In review", reason=True)
-        self.assert_suggested(current, "Blocked", reason=True)
+        self.assert_suggested(stale, "In Progress", reason=True)
+        self.assert_blocked_label(current)
 
     def test_unusable_launch_time_falls_back_to_the_brief(self):
         question = self.brief.parent / "QUESTION.md"
@@ -885,10 +910,10 @@ class CallbackTicketTests(Sandbox):
             launched = {"GROKBOT_TICKET_URL": URL, "GROKBOT_LAUNCHED_AT": value}
             with self.subTest(value=value), patch.dict(os.environ, launched):
                 body = self.finish_after_record_deleted(f"s{number}")
-                self.assert_suggested(body, "Blocked", reason=True)
+                self.assert_blocked_label(body)
 
     def test_launch_ticket_fallback_needs_a_matching_id_and_url(self):
-        other = "https://app.notion.com/p/" + "0" * 32
+        other = OTHER_URL
         with patch.dict(os.environ, {"GROKBOT_TICKET_URL": other}):
             path = write_record(self.home)
             self.notify("UserPromptSubmit")
@@ -1225,6 +1250,180 @@ class InstallTests(unittest.TestCase):
             installer.install(home, ["codex"])
             self.assertNotIn("ticket_guard", (home / ".codex/hooks.json").read_text())
             self.assertFalse((home / ".local/bin").exists())
+
+
+class UnticketedTests(Sandbox):
+    """Mode 2: planning and diagnosis without a ticket."""
+
+    MARKER = {"GROKBOT_NO_TICKET": "1"}
+
+    def launch(self, *argv):
+        base = ["--label", TASK, "--role", "normal", "--callback", "jim"]
+        base += ["--worktree", str(self.worktree), "--brief", str(self.brief)]
+        return subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS / "rex_run.py"),
+                *base,
+                "--session",
+                "s1",
+                *argv,
+            ],
+            env=self.environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_launch_exports_the_marker_and_keeps_the_callback(self):
+        result = self.launch("--no-ticket", "--reason", "diagnosis")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout),
+            {"window_id": "w1", "block_id": "b1", "no_ticket": "diagnosis"},
+        )
+        script = self.home / "state" / f"rex-run-{TASK}.sh"
+        inherited = {"GROKBOT_TICKET": TICKET_ID, "GROKBOT_TICKET_URL": URL}
+        subprocess.run(
+            ["/bin/sh", str(script)],
+            env={**self.environment, **inherited},
+            check=True,
+        )
+        environment = (self.home / "claude.env").read_text()
+        for line in (
+            "GROKBOT_NO_TICKET=1",
+            "GROKBOT_NO_TICKET_REASON=diagnosis",
+            "GROKBOT_CALLBACK=jim",
+            f"GROKBOT_TASK_ID={TASK}",
+        ):
+            self.assertIn(line + "\n", environment)
+        self.assertNotIn("GROKBOT_TICKET", environment.replace("GROKBOT_TICKET_", "_"))
+        self.assertNotIn("GROKBOT_TICKET_URL", environment)
+        self.assertNotIn("GROKBOT_AUTOCLOSE", environment)
+        arguments = (self.home / "claude.args").read_text().splitlines()
+        self.assertEqual(
+            arguments[arguments.index("--disallowedTools") + 1 :][:3],
+            ["Edit", "Write", "NotebookEdit"],
+        )
+
+    def test_a_ticketed_run_clears_an_inherited_marker(self):
+        write_record(self.home)
+        self.assertEqual(self.launch("--ticket", "PER-7").returncode, 0)
+        script = self.home / "state" / f"rex-run-{TASK}.sh"
+        subprocess.run(
+            ["/bin/sh", str(script)],
+            env={**self.environment, **self.MARKER, "GROKBOT_NO_TICKET_REASON": "x"},
+            check=True,
+        )
+        self.assertNotIn("GROKBOT_NO_TICKET", (self.home / "claude.env").read_text())
+
+    def test_refused_combinations(self):
+        for argv in (
+            ["--no-ticket", "--reason", "x", "--ticket", "PER-7"],
+            ["--no-ticket"],
+            ["--no-ticket", "--reason", "  "],
+            ["--ticket", "PER-7", "--reason", "x"],
+            ["--no-ticket", "--reason", "x", "--review"],
+            ["--no-ticket", "--reason", "x", "--review", "--review-output", "/tmp"],
+            [],
+        ):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.launch(*argv).returncode, 2)
+                self.assertFalse(self.rex_log.exists())
+
+    def test_label_must_still_be_a_task_id(self):
+        result = self.launch("--no-ticket", "--reason", "x", "--label", "../x")
+        self.assertEqual(result.returncode, 3, result.stderr)
+
+    def decision(self, tool, tool_input=None, **environment):
+        data = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": tool,
+            "tool_input": tool_input or {},
+        }
+        result = subprocess.run(
+            [sys.executable, str(SCRIPTS / "ticket_guard.py"), "hook"],
+            input=json.dumps(data),
+            env={"HOME": str(self.home), "PATH": "/usr/bin:/bin", **environment},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        if not result.stdout:
+            return None
+        return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"]
+
+    def test_prompts_are_not_blocked(self):
+        data = json.dumps({"hook_event_name": "UserPromptSubmit"})
+        result = subprocess.run(
+            [sys.executable, str(SCRIPTS / "ticket_guard.py"), "hook"],
+            input=data,
+            env={"HOME": str(self.home), "GROKBOT_CALLBACK": "jim", **self.MARKER},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+
+    def test_the_marker_alone_restricts_tools(self):
+        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+            self.assertEqual(self.decision(tool, **self.MARKER), "deny", tool)
+        for tool in ("Bash", "Monitor", "PowerShell"):
+            self.assertEqual(self.decision(tool, **self.MARKER), "ask", tool)
+        for tool in ("Read", "Grep", "Glob", "Agent"):
+            self.assertIsNone(self.decision(tool, **self.MARKER), tool)
+
+    def test_linear_reads_and_issue_creation_pass_other_mcp_is_denied(self):
+        for tool, tool_input in (
+            ("mcp__claude_ai_Linear__CreateIssue", {}),
+            ("mcp__claude_ai_Linear__RetrieveEntities", {}),
+            ("mcp__claude_ai_Linear__SearchEntities", {}),
+            ("mcp__claude_ai_Linear__ListIssues", {}),
+            ("mcp__linear__get_issue", {}),
+            ("mcp__linear-server__save_issue", {"title": "new"}),
+        ):
+            with self.subTest(tool=tool):
+                self.assertIsNone(self.decision(tool, tool_input, **self.MARKER))
+        for tool, tool_input in (
+            ("mcp__claude_ai_Linear__UpdateIssue", {}),
+            ("mcp__claude_ai_Linear__DeleteIssue", {}),
+            ("mcp__claude_ai_Linear__CreateIssueLabel", {}),
+            ("mcp__claude_ai_Linear__PostComment", {}),
+            ("mcp__linear__save_issue", {"id": "PER-7"}),
+            ("mcp__github__get_issue", {}),
+        ):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.decision(tool, tool_input, **self.MARKER), "deny")
+
+    def test_callback_reports_an_unticketed_finish(self):
+        spooled = []
+        environment = {
+            "HOME": str(self.home),
+            "GROKBOT_CALLBACK": "jim",
+            "GROKBOT_TASK_ID": TASK,
+            "GROKBOT_NO_TICKET_REASON": "diagnosis",
+            **self.MARKER,
+        }
+        metadata = {"repo": str(self.worktree), "branch": "f", "head_sha": "a"}
+        with (
+            patch.dict(os.environ, environment, clear=True),
+            patch.object(callback.rex, "STATE", self.home / "state"),
+            patch.object(callback, "git_metadata", return_value=metadata),
+            patch.object(callback, "spool", side_effect=spooled.append),
+        ):
+            base = {"session_id": "s", "cwd": str(self.worktree)}
+            for name in ("UserPromptSubmit", "Stop"):
+                callback.notify("claude", {**base, "hook_event_name": name})
+            body = callback.payload(spooled[-1])
+        self.assertNotIn("run_rejected_no_ticket", [e["event"] for e in spooled])
+        self.assertEqual(
+            (body["event"], body["no_ticket"], body["no_ticket_reason"]),
+            ("run_finished", True, "diagnosis"),
+        )
+        self.assertIn("no_ticket_reason", body["untrusted"])
+        for key in ("ticket_id", "ticket_url", "suggested_status", "suggested_label"):
+            self.assertNotIn(key, body)
 
 
 if __name__ == "__main__":
