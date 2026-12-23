@@ -110,15 +110,11 @@ class InstallerTests(unittest.TestCase):
                     ]
                     expected = "GROKBOT_QE=1" if setting == "on" else "GROKBOT_QE=0"
                     self.assertTrue(commands)
-                    self.assertTrue(
-                        all(
-                            shlex.split(command.removeprefix(installer.GUARD_PRECHECK))[
-                                :2
-                            ]
-                            == ["env", expected]
-                            for command in commands
+                    for command in commands:
+                        words = shlex.split(
+                            command.removeprefix(installer.GUARD_PRECHECK)
                         )
-                    )
+                        self.assertEqual(words[:2], ["env", expected])
                     previous = commands_by_host.get(str(config))
                     if previous is not None:
                         self.assertEqual(len(commands), len(previous))

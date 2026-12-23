@@ -878,9 +878,8 @@ class CallbackTicketTests(Sandbox):
         os.utime(self.brief, (2_000_000_000, 2_000_000_000))
         question.write_text("?")
         with patch.dict(os.environ, {"GROKBOT_TICKET_URL": URL}):
-            os.utime(
-                question, (1_000_000_000, 1_000_000_000)
-            )  # left by an earlier run in this state dir
+            # left by an earlier run in this state dir
+            os.utime(question, (1_000_000_000, 1_000_000_000))
             stale = self.finish_after_record_deleted("a")
             os.utime(question, (2_000_000_001, 2_000_000_001))  # written by this run
             current = self.finish_after_record_deleted("b")
