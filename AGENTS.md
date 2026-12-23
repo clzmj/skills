@@ -14,3 +14,10 @@ provider secrets at runtime through `scripts/with-doppler.ts`, with production
 restricted to main. Use zero config syncs and no shared project credentials.
 The public installer package must never contain credentials or infrastructure
 state.
+
+# Issue tracker and infrastructure
+
+Issues are tracked in Linear (workspace `clzmj`); see
+[docs/agents/issue-tracker.md](docs/agents/issue-tracker.md). Infrastructure
+belongs to Grok Bot; see
+[docs/agents/infra-boundary.md](docs/agents/infra-boundary.md).

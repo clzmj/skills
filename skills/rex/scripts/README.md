@@ -2,7 +2,7 @@
 
 Independent uv-managed helpers for the installed Rex CLI. They cover Claude Code runs in Rex tabs (`rex-run`), the Grok Bot callback and closing a finished run's tab. [POLICY.md](POLICY.md) covers other machines and run tabs; [COORDINATION.md](COORDINATION.md) covers delegation, model roles and the session registry.
 
-Install from this skill with `uv run --script scripts/install_hooks.py` (optionally `--agents codex` or `--agents claude-code`). It manages Rex hooks, their coordination instruction block and, for `claude-code`, the Rex Claude subagents. Codex is dropped: a Codex host gets only the question hooks and the coordination block. Every install also removes the `rex_visible.py` and `codex_sessions.py` hooks and the "Visible terminal work" block that older installs added, after backing up each changed file. Files an older install copied into the runtime directory are left in place. The runtime runs from `~/.local/share/agent-tooling/rex`. Mutable state lives in `~/.local/state/rex-visible` (override with `REX_VISIBLE_STATE_DIR`) so skill updates preserve session bindings, receipts, and the local coordination database. Neither state nor transcripts belong in Git.
+Install from this skill with `uv run --script scripts/install_hooks.py` (optionally `--agents claude-code`). It manages Rex hooks, their coordination instruction block and, for `claude-code`, the Rex Claude subagents. Codex is dropped: a Codex host gets only the question hooks and the coordination block. Every install also removes the `rex_visible.py` and `codex_sessions.py` hooks and the "Visible terminal work" block that older installs added, after backing up each changed file. Files an older install copied into the runtime directory are left in place. The runtime runs from `~/.local/share/agent-tooling/rex`. Mutable state lives in `~/.local/state/rex-visible` (override with `REX_VISIBLE_STATE_DIR`) so skill updates preserve session bindings, receipts, and the local coordination database. Neither state nor transcripts belong in Git.
 
 Question escalation is operator-controlled: `--question-escalation on` enables it for the selected hosts, and `--question-escalation off` disables it. The default is `off`; generated hooks explicitly set `GROKBOT_QE=0` even when the parent environment has it enabled. Reinstall with the desired setting to switch it, then review the hooks. This changes installed hook commands, not an already-running session's environment.
 
@@ -22,17 +22,23 @@ After install: run `/agents` and confirm `rex-mechanical-worker`, `rex-worker`, 
 
 ## Ticket guardrail
 
-Every bot or Rex Claude Code run needs its own Notion ticket. Dinesh verifies it
-in Notion and writes `~/.local/state/agent-tickets/<task id>.json`:
+Every bot or Rex Claude Code run is in one of two modes. Mode 1, ticketed
+execution, is tied to a Linear issue and is for coding and implementation. Mode 2,
+[unticketed planning and diagnosis](#unticketed-runs-mode-2), is not.
+
+In Mode 1 each run needs its own Linear issue. Dinesh verifies it
+in Linear and writes `~/.local/state/agent-tickets/<task id>.json`:
 
 ```json
-{"task_id": "", "ticket_url": "", "ticket_id": "", "status": "In progress",
+{"task_id": "", "ticket_id": "PER-7",
+ "ticket_url": "https://linear.app/clzmj/issue/PER-7/...", "status": "In Progress",
  "verified_at": "2026-01-01T00:00:00Z", "verified_by": "dinesh"}
 ```
 
-This machine makes no Notion call and holds no Notion token. A record is valid
-when the task id matches, `status` is `Backlog`, `Ready`, `In progress`,
-`In review` or `Blocked`, and `verified_at` is under 24 hours old
+The guard makes no Linear call and holds no Linear token. A record is valid
+when the task id matches, `ticket_id` is an issue of team `ISA`, `MUL`, `AE` or
+`PER` and `ticket_url` is that issue, `status` is `Backlog`, `Todo` or
+`In Progress` (`Done`, `Canceled` and `Duplicate` are closed), and `verified_at` is under 24 hours old
 (`GROKBOT_TICKET_MAX_AGE_HOURS` can only lower the limit). The file must be a
 regular file (not a symlink), owned by you, with no group or other permission
 bits (`0600` or `0400`), so the writer has to set that mode.
@@ -40,14 +46,15 @@ bits (`0600` or `0400`), so the writer has to set that mode.
 Start runs with `rex-run` (installed to `~/.local/bin`):
 
 ```sh
-rex-run --ticket https://app.notion.com/p/<id> --label <task id> --role normal \
+rex-run --ticket PER-7 --label <task id> --role normal \
   --worktree <dir> --brief <file> --callback dinesh
 ```
 
 Optional: `--model` (must be in `claude_models.toml`), `--add-dir`, `--session`,
 `--review` (same label and ticket; disables the edit tools),
 `--review-output DIR` (with `--review`; see below),
-`--no-pr` (the brief needs no PR). It prints `{window_id, block_id, ticket}`.
+`--no-pr` (the brief needs no PR). `--ticket` takes `PER-7` or `https://linear.app/clzmj/issue/PER-7/...`.
+It prints `{window_id, block_id, ticket}`.
 Refusal exit codes: 3 task id, 4 no record, 5 invalid record, 6 other task,
 7 closed status, 8 stale, 10 ticket mismatch, 11 bad `--ticket`, 12 model,
 13 path, 14 Rex.
@@ -57,13 +64,13 @@ Refusal exit codes: 3 task id, 4 no record, 5 invalid record, 6 other task,
 invalid or `GROKBOT_TICKET` does not match it. So **a hand-started `claude` in a
 Rex pane is blocked too**; plain terminals outside Rex are not affected: the
 installed command is a shell check that exits before uv starts when none of the
-three variables is set. The blocking hooks use `onFailure: "block"`, so this
+three variables, or `GROKBOT_NO_TICKET`, is set. The blocking hooks use `onFailure: "block"`, so this
 requires Claude Code >= 2.1.295. The installer warns below that version but still
 installs. In an enforced session a missing uv or a crashing guard exits 2, which
 blocks without that field; only a hook timeout still depends on it. The record
 is rechecked on every tool call, so a run stops when it expires until Dinesh
 verifies again. This is a guardrail, not a sandbox: a process running as the same
-user can write records. Codex is not guarded.
+user can write records.
 
 To remove the guard hooks (including the review write limit) and the `rex-run` shim (other hooks stay, a `rex-run`
 that the install replaced is restored, and reinstalling adds the guard back):
@@ -72,9 +79,37 @@ that the install replaced is restored, and reinstalling adds the guard back):
 uv run --script ~/.local/share/agent-tooling/rex/install_hooks.py --uninstall-ticket-guard
 ```
 
+### Unticketed runs (Mode 2)
+
+For planning, diagnosis and creating tickets:
+
+```sh
+rex-run --no-ticket --reason "diagnosis" --label <task id> --role hard \
+  --worktree <dir> --brief <file> --callback dinesh
+```
+
+It cannot be combined with `--ticket`, `--review` or `--review-output`. It
+exports `GROKBOT_NO_TICKET=1` and keeps `GROKBOT_CALLBACK`, so the finish is
+still reported; ticketed launches clear an inherited marker. The run needs no
+record, and `ticket_guard.py` restricts it:
+
+- `Edit`, `Write`, `MultiEdit` and `NotebookEdit` are denied, so it cannot write
+  `DONE.md` and its tab is closed by hand.
+- `Bash`, `Monitor` and `PowerShell` ask for permission: a shell command can
+  write files, so approve only commands that change nothing.
+- MCP tools are denied, except Linear reads and Linear issue creation. Create
+  issues only when Carlos asks.
+
+`EnterWorktree`, `RemoteTrigger` and isolated agents are denied too. Setting the
+marker by hand grants no edit rights, but it does skip the ticket check.
+
+The run adds `--setting-sources user`, so the worktree cannot disable the hooks.
+As in [review runs](#project-settings-are-not-loaded), project instructions are
+not loaded; the launch prompt says to read `AGENTS.md` and `CLAUDE.md`.
+
 ### Review runs
 
-`--review` disables `Edit`, `Write` and `NotebookEdit`. `--review-output DIR`
+`--review` disables `Edit`, `Write`, `MultiEdit` and `NotebookEdit`. `--review-output DIR`
 re-enables `Write` for an existing DIR, pre-approved with `Edit(//DIR/**)`
 (Claude Code ignores `Write(path)` rules). DIR is refused if it equals, contains
 or sits inside the worktree or guard state (`~/.claude`, `~/.agents`,
@@ -115,7 +150,7 @@ export GROKBOT_REVIEW_OUTPUT="$(cd /path/to/review-dir && pwd -P)"
 cd /path/to/worktree
 exec claude --setting-sources user --add-dir "$GROKBOT_REVIEW_OUTPUT" \
   --allowedTools "Edit(/$GROKBOT_REVIEW_OUTPUT/**)" \
-  --disallowedTools Edit NotebookEdit -- "Read and carry out the brief at <path>."
+  --disallowedTools Edit MultiEdit NotebookEdit -- "Read and carry out the brief at <path>."
 ```
 
 The directory must be outside the worktree and guard state. `GROKBOT_TASK_ID`
@@ -150,9 +185,7 @@ GROKBOT_WEBHOOK_HEADER=Authorization: Bearer your-token
 `GROKBOT_WEBHOOK_HEADER` is the complete header line (optional surrounding
 quotes are accepted; no shell expansion). Use dedicated callback credentials.
 Keep this file private and never log its contents. Set `GROKBOT_CALLBACK` to
-the requester when launching Claude. The installer no longer registers the Codex
-lifecycle hook, so an installed Codex session sends no callbacks; the Codex
-details below describe code that is still in the runtime.
+the requester when launching Claude.
 
 ```sh
 chmod 600 ~/.config/agent-tooling/grokbot-callback.env
@@ -162,12 +195,16 @@ uv run --script ~/.local/share/agent-tooling/rex/grokbot_callback.py test
 ```
 
 `run_finished` and `needs_input` carry `ticket_id`, `ticket_url` and
-`suggested_status` for Dinesh to apply: `Blocked` for a question (not a routine
-approval, which carries no `suggested_status`) or a `QUESTION.md` written next to
-the brief since verification; `In progress` with `status_reason` for a failed
-run, or one that finished with no PR; `In review` (with `pr_url`) for an open PR
-or a review run; `Done` for a `--no-pr` run, or (with `pr_url`) when the PR of the
-current head is already merged. A Claude prompt without a valid ticket sends
+`suggested_status` for Dinesh to apply. Linear has no blocked or review status,
+so: `suggested_label` `Blocked` for a question (not a routine approval, which
+carries no suggestion) or a `QUESTION.md` written next to the brief since
+verification; `In Progress` with `status_reason` for a failed run, one that
+finished with no PR, one that left a `QUESTION.md`, or one awaiting review (open
+PR, with `pr_url`, or a review run); `Done` for a `--no-pr` run, or (with
+`pr_url`) when the PR of the current head is already merged.
+
+An unticketed run's events carry `no_ticket: true` and `no_ticket_reason`
+instead of ticket fields and suggestions. A Claude prompt without a valid ticket sends
 `run_rejected_no_ticket` with `status_reason`, once until a prompt passes again.
 A run that already started still reports its finish if the record ages or closes
 meanwhile, even past 24 hours. If the record is gone or unreadable then, the ids
@@ -252,7 +289,7 @@ Which background work holds a root Stop:
 - Tool use after an `idle_prompt` release returns the session to `running`, so
   its later input requests are still sent. If the only later Stop is held and its
   task never exits, the first result stays the last one sent.
-- Without `idle_prompt` (Codex, or a Claude run where it does not fire), a turn
+- Without `idle_prompt` (a run where it does not fire), a turn
   held on its only Stop never gets its own `run_finished`; a later turn's Stop
   treats the ids as stale and fires for that later turn.
 - Upgrading: a root already waiting has no stored task ids, so its next Stop with
@@ -350,21 +387,14 @@ The `test` diagnostic event carries only `event`, `task_id`, `requester`, and
 `untrusted: ["task_id"]`. The HTTP boundary also refreshes safety metadata for
 cached payloads from older runtime versions.
 
-Claude and Codex `PermissionRequest` hooks are the only approval sources.
-`Notification(permission_prompt)` is informational for both providers and never creates another
+Claude `PermissionRequest` hooks are the only approval sources.
+`Notification(permission_prompt)` is informational and never creates another
 approval ping; `idle_prompt` is never an input request and does not reopen a
 finished run. Claude `elicitation_dialog` still reports a question; explicit
 `trust_prompt` and `input_prompt` compatibility notifications report trust and
 other input when supplied. Hooks do not approve prompts or change host trust.
-Codex `PermissionRequest` includes `tool_name` and `tool_input`, with an
-optional `tool_input.description`, so approval requests are observable. It does
-not provide a distinct user-question or trust-prompt event. Although
-`tool_name` may identify a question tool, `PermissionRequest` only runs for
-permission checks and does not report ordinary question-tool invocations.
 Startup trust screens can appear before hooks run. Other question and trust
 prompts are not inferred from arbitrary tool inputs.
-See the official [Codex hooks](https://developers.openai.com/codex/hooks) reference
-for its permission-request fields.
 
 Only roots launched with `GROKBOT_CALLBACK` opt in; unrelated manual sessions never
 inherit by cwd. Native children inherit through hook/coordination parent edges.

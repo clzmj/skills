@@ -27,7 +27,7 @@ const dryRun = args.includes("--dry-run");
 let temporary;
 try {
   if (args.includes("--help") || args.includes("-h")) {
-    console.log("clzmj-skills installer: --scope global|project --project-dir PATH --method copy|symlink --agents codex claude-code --core rex python-tooling --favorites SOURCE --skills SOURCE:SKILL --hooks --no-hooks --yes --dry-run --update\nAfter installation: clzmj-skills install|update|self-update|uninstall|help");
+    console.log("clzmj-skills installer: --scope global|project --project-dir PATH --method copy|symlink --agents claude-code --core rex python-tooling --favorites SOURCE --skills SOURCE:SKILL --hooks --no-hooks --yes --dry-run --update\nAfter installation: clzmj-skills install|update|self-update|uninstall|help");
     process.exit(0);
   }
   const booleans = new Set(["--core-only", "--all-favorites", "--hooks", "--no-hooks", "--yes", "-y", "--update", "--dry-run"]);

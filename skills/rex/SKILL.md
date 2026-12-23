@@ -20,9 +20,17 @@ Pick every Claude model by role: spawn `rex-mechanical-worker`, `rex-worker`,
 installs those definitions for `claude-code`;
 `uv run --script scripts/install_claude_agents.py` installs them alone.
 
-Start every delegated Claude Code run with `rex-run`; it refuses without a
-verified Notion ticket record, and the installed hooks block ticketless bot and
-Rex sessions. See [scripts/README.md](scripts/README.md#ticket-guardrail).
+Start every delegated Claude Code run with `rex-run`, in one of two modes:
+
+- Mode 1, ticketed execution (coding and implementation):
+  `rex-run --ticket PER-7` (or the `linear.app/clzmj` issue URL). It refuses
+  without a verified Linear ticket record.
+- Mode 2, unticketed planning or diagnosis:
+  `rex-run --no-ticket --reason "..."`. It may read, and create Linear issues
+  when Carlos asks; it may not edit files. It still fires `GROKBOT_CALLBACK`.
+
+The installed hooks block other ticketless bot and Rex sessions. See
+[scripts/README.md](scripts/README.md#ticket-guardrail).
 
 A finished run's own tab closes on `DONE.md` plus a clean Stop, never on a plain
 Stop. See [scripts/README.md](scripts/README.md#closing-a-finished-runs-tab).
@@ -33,9 +41,9 @@ Install the independent hooks from this skill's directory:
 uv run --script scripts/install_hooks.py
 ```
 
-Use `--agents codex` or `--agents claude-code` to select one host. The installer
+Pass `--agents claude-code`. The installer
 copies this skill's runtime to `~/.local/share/agent-tooling/rex`, preserves
-unrelated hooks and settings, removes the job-tab and Codex lifecycle hooks that
+unrelated hooks and settings, removes the job-tab and retired lifecycle hooks that
 older installs added, and leaves Python tooling hooks unchanged. Review
 changed hooks in the host's `/hooks` menu. See [scripts/README.md](scripts/README.md)
 for runtime state and verification details.

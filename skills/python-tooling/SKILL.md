@@ -35,4 +35,4 @@ Ruff and ty can provide Python editor diagnostics through their language servers
 
 ## Repository hooks
 
-The bundled `scripts/install_hooks.py` installs only Python hooks for Codex and Claude Code. Run it with `uv run --script` when setting up or updating hooks, then review new definitions in the host's `/hooks` menu. The hooks add project context and guard pip mutations in uv projects; they run no checks, install no packages, and grant no permissions. Use `PYTHON_TOOLING_DISABLED=1` in the hook environment for an explicitly requested exceptional workflow. Perform relevant code checks through the user's normal visible terminal workflow.
+The bundled `scripts/install_hooks.py` installs only Python hooks for Claude Code. Run it with `uv run --script` when setting up or updating hooks, then review new definitions in the host's `/hooks` menu. The hooks add project context and guard pip mutations in uv projects; they run no checks, install no packages, and grant no permissions. Use `PYTHON_TOOLING_DISABLED=1` in the hook environment for an explicitly requested exceptional workflow. Perform relevant code checks through the user's normal visible terminal workflow.

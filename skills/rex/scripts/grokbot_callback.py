@@ -46,7 +46,7 @@ from question_redact import redact
 import rex_autoclose
 import rex_client as rex
 import ticket_guard
-from ticket_guard import TicketStatus
+from ticket_guard import TicketLabel, TicketStatus
 
 CONFIG = Path.home() / ".config/agent-tooling/grokbot-callback.env"
 
@@ -171,7 +171,10 @@ class Payload(GitMetadata):
     ticket_url: NotRequired[str]
     suggested_status: NotRequired[
         TicketStatus
-    ]  # Dinesh applies it; this machine never writes to Notion.
+    ]  # Dinesh applies it; the callback never writes to Linear.
+    suggested_label: NotRequired[TicketLabel]
+    no_ticket: NotRequired[bool]  # Unticketed planning or diagnosis run.
+    no_ticket_reason: NotRequired[str]
     status_reason: NotRequired[str]
     pr_url: NotRequired[str]
 
@@ -212,6 +215,7 @@ class Envelope(TypedDict):
     delivery_outcome: NotRequired[Outcome]
     revision: NotRequired[int]  # 1 on a Stop superseding an idle_prompt release.
     ticket: NotRequired[TicketInfo]
+    no_ticket_reason: NotRequired[str]  # Present only for unticketed runs.
     status_reason: NotRequired[str]  # Why the run was rejected, or its host error code.
 
 
@@ -352,6 +356,7 @@ UNTRUSTED_FIELDS = (
     "head_sha",
     "task_id",
 )
+UNTICKETED_UNTRUSTED_FIELD = "no_ticket_reason"  # Only unticketed events carry it.
 
 
 def private_fd(path: Path, flags: int) -> int:
@@ -893,11 +898,11 @@ def ticket_report(
                 error
             ) if agent == AgentKind.CLAUDE else ""  # Only Claude runs require tickets.
         identifier, url = (
-            os.environ.get("GROKBOT_TICKET", ""),
-            os.environ.get("GROKBOT_TICKET_URL", ""),
+            os.environ.get(ticket_guard.TICKET_ENV, ""),
+            os.environ.get(ticket_guard.TICKET_URL_ENV, ""),
         )
-        page = ticket_guard.page_id(identifier)
-        if not page or ticket_guard.page_id(url) != page:
+        issue = ticket_guard.issue_id(identifier)
+        if not issue or ticket_guard.issue_id(url) != issue:
             return None, ""
         # A QUESTION.md older than this launch was left by an earlier run. Without rex-run's
         # timestamp the brief mtime stands in: only a guess, as the caller may reuse or edit it.
@@ -980,10 +985,11 @@ def suggest_status(
             TicketStatus.IN_PROGRESS,
             f"run failed ({error})" if error else "run failed",
         )
+    # Linear has no review or blocked status: both stay In Progress with a reason.
     if ticket["blocked"]:
-        return TicketStatus.BLOCKED, "run left a QUESTION.md"
+        return TicketStatus.IN_PROGRESS, "run left a QUESTION.md"
     if ticket["review"] or (pr and pr.state == PrState.OPEN):
-        return TicketStatus.IN_REVIEW, ""
+        return TicketStatus.IN_PROGRESS, "awaiting review"
     if ticket["no_pr"] or (pr and pr.state == PrState.MERGED):
         return TicketStatus.DONE, ""
     return (
@@ -1215,7 +1221,12 @@ def _notify(agent, data, members):
                 event = Event.LINEAGE
         ticket, rejection = None, ""
         at_prompt = name == HookEvent.USER_PROMPT_SUBMIT
-        if not item["parent"] and (event in WEBHOOK_EVENTS or at_prompt):
+        no_ticket = bool(os.environ.get(ticket_guard.NO_TICKET_ENV))
+        if (
+            not no_ticket
+            and not item["parent"]
+            and (event in WEBHOOK_EVENTS or at_prompt)
+        ):
             ticket, rejection = ticket_report(agent, at_prompt=at_prompt)
             # The guard blocks this prompt, so no Stop will follow: report it now, once per session.
             if rejection and at_prompt:
@@ -1346,6 +1357,10 @@ def _notify(agent, data, members):
             envelope["revision"] = 1
         if ticket:
             envelope["ticket"] = ticket
+        if no_ticket and not item["parent"]:
+            envelope["no_ticket_reason"] = redact(
+                os.environ.get(ticket_guard.NO_TICKET_REASON_ENV, "")[:200]
+            ).text
         if event == Event.RUN_REJECTED:
             envelope["status_reason"] = rejection
         elif event == Event.RUN_FINISHED and isinstance(data.get("error"), str):
@@ -1592,7 +1607,7 @@ def payload(envelope) -> Payload:
                 body.get("kind") == InputKind.QUESTION
                 or data.get("tool_name") == QuestionTool.CLAUDE_ASK
             ):
-                body["suggested_status"] = TicketStatus.BLOCKED
+                body["suggested_label"] = TicketLabel.BLOCKED
         elif body["event"] == Event.RUN_FINISHED:
             pr = find_pr(
                 metadata["repo"] or cwd, metadata["branch"], metadata["head_sha"]
@@ -1604,10 +1619,16 @@ def payload(envelope) -> Payload:
             )
             if reason:
                 body["status_reason"] = reason
+            if ticket["blocked"] and body["status"] != Status.FAILED:
+                body["suggested_label"] = TicketLabel.BLOCKED
         if unverified := ticket.get("unverified"):
             body["status_reason"] = "; ".join(
                 filter(None, (body.get("status_reason"), unverified))
             )
+    if "no_ticket_reason" in envelope:
+        body["no_ticket"] = True
+        body["no_ticket_reason"] = envelope["no_ticket_reason"]
+        body["untrusted"].append(UNTICKETED_UNTRUSTED_FIELD)
     return body
 
 
@@ -1620,7 +1641,7 @@ def post(body):
     fields = (
         DIGEST_UNTRUSTED_FIELDS
         if body.get("schema") == DIGEST_SCHEMA
-        else UNTRUSTED_FIELDS
+        else (*UNTRUSTED_FIELDS, UNTICKETED_UNTRUSTED_FIELD)
     )
     outgoing["untrusted"] = [field for field in fields if field in body]
     encoded = json.dumps(outgoing).encode()

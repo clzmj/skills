@@ -10,11 +10,11 @@ Delegate a bounded workstream to a child coordinator when it has enough independ
 
 ## Provider boundary
 
-Use the controller's native Agent/subagent and messaging tools. Codex native IDs are UUIDs; Claude session and agent IDs are opaque. The Claude adapter stores their original IDs with stable provider-namespaced actor keys; these internal keys are never Claude resume identifiers.
+Use the controller's native Agent/subagent and messaging tools. Claude session and agent IDs are opaque. The Claude adapter stores their original IDs with stable provider-namespaced actor keys; these internal keys are never Claude resume identifiers.
 
 For Claude, hooks register session/subagent activity automatically. Use `claude_sessions.py status --team TASK` to read the registry and `note --team TASK --session SESSION [--agent AGENT] --state STATE --text TEXT` to record local progress. An explicit `join --team TASK --session SESSION --agent AGENT --parent-agent PARENT` refines provisional session-level hook parentage only when the immediate parent is known. An independent session uses `join` without `--agent`; use `--parent-session SESSION [--parent-agent AGENT]` to record its known caller. New background sessions can inherit only a provisional session-level parent from the controller environment until this explicit registration.
 
-Claude coordinates through native Agent/SendMessage when available. Background sessions use the installed CLI's supported `claude agents --json --all`, `logs`, and `attach` interfaces. Use the background ID reported by that inventory for `attach`; it can differ from the native session ID. With the verified Claude Code 2.1.322 background controller, use a configured agent the controller can discover or omit `--agent`; foreground transient `--agents` definitions may not carry into a background launch. Team features stay opt-in; Rex does not enable them, launch Claude, write native mailboxes, or deliver Claude messages through Codex queues. Record unavailable controller capabilities honestly. Preserve the human-selected root model and permissions; choose every other Claude model from the role table below.
+Claude coordinates through native Agent/SendMessage when available. Background sessions use the installed CLI's supported `claude agents --json --all`, `logs`, and `attach` interfaces. Use the background ID reported by that inventory for `attach`; it can differ from the native session ID. With the verified Claude Code 2.1.322 background controller, use a configured agent the controller can discover or omit `--agent`; foreground transient `--agents` definitions may not carry into a background launch. Team features stay opt-in; Rex does not enable them, launch Claude, write native mailboxes. Record unavailable controller capabilities honestly. Preserve the human-selected root model and permissions; choose every other Claude model from the role table below.
 
 Stop events with background tasks or scheduled wakeups remain waiting. Teammate hooks without an agent ID remain unattributed; the adapter never marks the root idle on their behalf. A child transcript path is recorded only when the hook supplies it. Claude parent edges inferred only from the shared session are labeled provisional, not an asserted immediate nesting relationship.
 
@@ -40,7 +40,6 @@ The question answerers pin haiku and sonnet in `question_models.toml`, separatel
 
 Start with the lightest role likely to pass the acceptance checks; escalate for concrete difficulty or a verification gap and carry the evidence forward. Reuse a worker only when its role and compact context fit the follow-up. Prefer one worker over coordinator layers, parallelize only independent work with clear ownership, and keep handoffs to the objective, owned paths, constraints, checks and deliverable. Verify once. Record the role and reason for routing with `claude_sessions.py note`.
 
-Codex is dropped from model routing: this document gives no Codex model guidance. The installer registers no Codex lifecycle hook.
 
 ## Working together
 
@@ -54,4 +53,4 @@ The registry is a local database that the Claude hooks fill and the callback rea
 
 A delegated Claude Code run gets its own Rex tab from `rex-run`, which closes once the run is done. See [README.md](README.md#closing-a-finished-runs-tab). Rex does not deliver messages between agents. Choose recipients within the relevant task, and do not send new messages to unrelated existing work.
 
-For another machine, and for the ordinary sandbox and approval flow, follow [POLICY.md](POLICY.md).
+For another machine, including when to use the Mac or VPS Rex, and for the ordinary sandbox and approval flow, follow [POLICY.md](POLICY.md#other-machines).

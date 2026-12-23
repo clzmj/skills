@@ -47,7 +47,7 @@ export AWS_DEFAULT_REGION=auto
 
 ## First deployment
 
-Run important commands through the existing main Codex Rex session's visible runner. From the
+Run important commands through the existing main Rex session's visible runner. From the
 repository root, with the personal account selected:
 
 1. Provision the dedicated `clzmj-skills-tfstate` backend bucket and its per-environment keys outside this state first, using the dedicated credential factory.

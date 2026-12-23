@@ -3,7 +3,9 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Open a Claude Code run in a Rex tab, only with a verified Notion ticket.
+"""Open a Claude Code run in a Rex tab, with a verified Linear ticket.
+
+--no-ticket --reason "..." opens a planning or diagnosis run that may not edit files.
 
 Exit codes: 2 usage, otherwise ticket_guard.Refusal.
 """
@@ -23,7 +25,7 @@ import rex_client as rex
 import ticket_guard
 from ticket_guard import Refusal, TicketError
 
-WRITE_TOOLS = ("Edit", "Write", "NotebookEdit")
+WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 
 
 def model_for(role: str, override: str | None) -> claude_models.ClaudeModel:
@@ -45,7 +47,8 @@ def directory(value: str, name: str) -> Path:
     return path
 
 
-def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket) -> str:
+def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) -> str:
+    """A None ticket is an unticketed run."""
     model = model_for(args.role, args.model)
     worktree = directory(args.worktree, "worktree")
     brief = Path(args.brief).expanduser().resolve()
@@ -72,11 +75,21 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket) -> str:
     claude = shutil.which("claude")
     if not claude:
         raise TicketError(Refusal.BAD_PATH, "claude is not on PATH")
+    if ticket:
+        identity = {
+            ticket_guard.TICKET_ENV: ticket.id,
+            ticket_guard.TICKET_URL_ENV: ticket.url,
+            "GROKBOT_TASK_ID": ticket.task_id,
+        }
+    else:
+        identity = {
+            ticket_guard.NO_TICKET_ENV: "1",
+            ticket_guard.NO_TICKET_REASON_ENV: args.reason,
+            "GROKBOT_TASK_ID": args.label,
+        }
     environment = {
         "PATH": os.environ.get("PATH", ""),
-        "GROKBOT_TICKET": ticket.id,
-        "GROKBOT_TICKET_URL": ticket.url,
-        "GROKBOT_TASK_ID": ticket.task_id,
+        **identity,
         "GROKBOT_CALLBACK": args.callback,
         "GROKBOT_BRIEF": str(brief),
         "GROKBOT_LAUNCHED_AT": str(int(time.time())),  # UTC epoch seconds
@@ -89,7 +102,8 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket) -> str:
         environment[ticket_guard.REVIEW_OUTPUT_ENV] = str(output)
     if args.no_pr:
         environment["GROKBOT_NO_PR"] = "1"
-    if not args.review:  # Reviewer tabs are closed by hand.
+    # Reviewer tabs are closed by hand; unticketed runs cannot write DONE.md.
+    if ticket and not args.review:
         environment[rex_autoclose.OPT_IN_ENV] = "1"
     command = [
         claude,
@@ -112,11 +126,19 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket) -> str:
             command += ["--allowedTools", f"Edit(/{output}/**)"]
             denied = tuple(tool for tool in WRITE_TOOLS if tool != "Write")
         command += ["--disallowedTools", *denied]
-    command += ["--", f"Read and carry out the brief at {brief}."]
+    elif not ticket:
+        # As for reviews: project settings could disable the guard hooks.
+        command += ["--setting-sources", "user", "--disallowedTools", *WRITE_TOOLS]
+    prompt = f"Read and carry out the brief at {brief}."
+    if not ticket:
+        prompt = f"Read AGENTS.md and CLAUDE.md in the worktree if present. {prompt}"
+    command += ["--", prompt]
     return "\n".join(
         [
             "#!/bin/sh",
             "unset GROKBOT_REVIEW GROKBOT_REVIEW_OUTPUT GROKBOT_NO_PR GROKBOT_PARENT_SESSION "
+            f"{ticket_guard.TICKET_ENV} {ticket_guard.TICKET_URL_ENV} "
+            f"{ticket_guard.NO_TICKET_ENV} {ticket_guard.NO_TICKET_REASON_ENV} "
             f"{rex_autoclose.OPT_IN_ENV}",
             *(
                 f"export {key}={shlex.quote(value)}"
@@ -173,7 +195,14 @@ def open_tab(args: argparse.Namespace, script_text: str) -> tuple[str, str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ticket", required=True, help="Notion page URL or id")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--ticket", help="Linear identifier or issue URL")
+    mode.add_argument(
+        "--no-ticket",
+        action="store_true",
+        help="planning or diagnosis run that may not edit files",
+    )
+    parser.add_argument("--reason", default="", help="with --no-ticket: why")
     parser.add_argument("--label", required=True, help="tab label and GROKBOT_TASK_ID")
     parser.add_argument(
         "--role",
@@ -207,17 +236,30 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.review_output is not None and not args.review:
         parser.error("--review-output requires --review")
+    if args.no_ticket and not args.reason.strip():
+        parser.error("--no-ticket requires --reason")
+    if args.no_ticket and args.review:
+        parser.error("--no-ticket cannot be combined with --review")
+    if args.reason and not args.no_ticket:
+        parser.error("--reason requires --no-ticket")
     try:
-        requested = ticket_guard.page_id(args.ticket)
-        if not requested:
-            raise TicketError(
-                Refusal.BAD_TICKET, "--ticket is not a Notion page URL or id"
-            )
-        ticket = ticket_guard.load(args.label)
-        if requested != ticket_guard.page_id(ticket.id):
-            raise TicketError(
-                Refusal.TICKET_MISMATCH, "--ticket does not match the ticket record"
-            )
+        ticket = None
+        if args.no_ticket:
+            if not ticket_guard.TASK_ID.fullmatch(args.label):
+                raise TicketError(
+                    Refusal.BAD_TASK_ID, "--label is not a usable task id"
+                )
+        else:
+            requested = ticket_guard.issue_id(args.ticket)
+            if not requested:
+                raise TicketError(
+                    Refusal.BAD_TICKET, "--ticket is not a Linear issue id or URL"
+                )
+            ticket = ticket_guard.load(args.label)
+            if requested != ticket.id:
+                raise TicketError(
+                    Refusal.TICKET_MISMATCH, "--ticket does not match the ticket record"
+                )
         window, block = open_tab(args, launch_script(args, ticket))
     except TicketError as error:
         print(f"rex-run refused: {error}", file=sys.stderr)
@@ -227,7 +269,11 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "window_id": window,
                 "block_id": block,
-                "ticket": {"id": ticket.id, "url": ticket.url},
+                **(
+                    {"ticket": {"id": ticket.id, "url": ticket.url}}
+                    if ticket
+                    else {"no_ticket": True, "no_ticket_reason": args.reason}
+                ),
             }
         )
     )

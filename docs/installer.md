@@ -50,7 +50,7 @@ hosted bootstrap downloads and verifies its temporary payload.
 | `--scope global` | Default; configure the selected agents for this user |
 | `--scope project --project-dir "$PWD"` | Use an existing absolute project directory; skip global hooks and native plugins |
 | `--method symlink` / `--method copy` | Symlink by default; use `copy` for independent copies; symlink sources must remain available |
-| `--agents codex claude-code` | Select one or both agents; detected hosts are preselected |
+| `--agents claude-code` | Select the agent; detected hosts are preselected |
 | `--core rex python-tooling` / `--core none` | Select personal skills |
 | `--core-only` | Install personal skills without upstream favorites |
 | `--favorites owner/repo` | Select a favorite pack from `favorites.json` |
@@ -69,8 +69,7 @@ global hook installers or native plugin commands. Each personal hook installer
 owns only its own configuration and preserves unrelated settings and host trust.
 
 Symlink installations share a canonical `.agents/skills` tree in the selected
-scope; Claude Code links to that tree. The shared tree also serves Codex, but a
-Claude-only installation does not change Codex settings. Copy installations give
+scope; Claude Code links to that tree. Copy installations give
 each selected agent its own ordinary skill files.
 
 ## Claude Code integration
@@ -122,7 +121,7 @@ live in `.clzmj-skills/install.json`; invoke
   pre-existing unowned paths stay unowned.
 
 ```sh
-clzmj-skills install --yes --agents codex --core-only
+clzmj-skills install --yes --agents claude-code --core-only
 clzmj-skills update --yes
 clzmj-skills self-update --dry-run
 clzmj-skills self-update
