@@ -1,6 +1,6 @@
 ---
 name: anti-strings
-description: Audit code for repeated or closed string values and untyped records that should become closed sets or typed records; use this rubric for every coding brief or review in Codex or Claude. Not for ordinary copy or mechanical replacement.
+description: Audit code for repeated or closed string values and untyped records that should become closed sets or typed records; use this rubric for every coding brief or review in Claude Code. Not for ordinary copy or mechanical replacement.
 ---
 
 # Anti Strings
@@ -29,7 +29,7 @@ For a second check outside that file, the same judge sampled five previously uns
 
 ## Brief and review mode
 
-For every coding brief or review in Codex or Claude, apply this rubric to every affected value:
+For every coding brief or review in Claude Code, apply this rubric to every affected value:
 
 > Give repeated domain values typed constants, model finite choices as exhaustive closed sets, and model structured data as typed records (structs/classes); parse and validate JSON, environment, CLI, HTTP, and database input once at its boundary, then use typed models inward; preserve exact public, serialized, API, and wire values; leave ordinary UI copy, import specifiers, independent test assertions, and genuinely dynamic-key collections in place.
 

@@ -67,7 +67,7 @@ export function parseOptions(args: string[], detected: Agent[] = [], cwd = proce
     else if (["--agents", "--core", "--favorites"].includes(flag)) {
       let values: string[]; [values, i] = list(i);
       if (flag === "--agents") {
-        if (!values.every(value => agents.includes(value as Agent))) throw new Error("--agents supports codex and claude-code");
+        if (!values.every(value => agents.includes(value as Agent))) throw new Error("--agents supports claude-code");
         options.agents = values as Agent[];
       } else if (flag === "--core") {
         if (values.includes("none")) { if (values.length !== 1) throw new Error("Use --core none alone"); options.core = []; }
@@ -316,7 +316,7 @@ export async function initialize(manifest: unknown, initial: Options, runtime: R
     if (resume) options.packSkills = { ...interactiveSelections, ...options.packSkills };
     options = await chooseOptions(options, favorites, runtime, resume, catalogs);
     interactiveSelections = { ...interactiveSelections, ...options.packSkills };
-    if (!options.agents.length) throw new Error("No agents selected/detected. Pass --agents codex and/or claude-code.");
+    if (!options.agents.length) throw new Error("No agents selected/detected. Pass --agents claude-code.");
     if (options.scope === InstallScope.Project && !statSync(options.projectDir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Project directory must exist and be a directory: ${options.projectDir}`);
     if (options.favorites?.some(source => !favorites.some(favorite => favorite.source === source))) throw new Error("Unknown favorite source; use an owner/repo listed in favorites.json");
     selected = favorites.filter(favorite => options.favorites === undefined || options.favorites.includes(favorite.source)).map(favorite => ({ ...favorite }));
@@ -441,7 +441,7 @@ export async function initialize(manifest: unknown, initial: Options, runtime: R
   ]);
 }
 
-export const helpText = `Usage: clzmj-skills [install|update] [options]\n  --agents codex claude-code   Select hosts (detected hosts preselected)\n  --scope global|project       Global default; project uses exact --project-dir\n  --project-dir /absolute/dir  Existing project working directory\n  --method symlink|copy        Ordinary skills; symlink default\n  --core rex python-tooling    Selected core skills, or --core none\n  --core-only                 No favorite packs (default)\n  --all-favorites             All curated packs\n  --favorites owner/repo ...  Select favorite packs\n  --skills owner/repo:a,b      Individual ordinary pack skills\n  --hooks / --no-hooks         Independent global hook choice (default off)\n  --update                    Explicitly reinstall selected ordinary skills\n  --yes                       Accept choices without a terminal\n  --dry-run                   Preview; no subprocesses or writes\n  --help                      Show this help\nProject scope skips unsupported native plugins and hooks. Existing skills and native plugins are preserved by default.`;
+export const helpText = `Usage: clzmj-skills [install|update] [options]\n  --agents claude-code         Select the host (detected hosts preselected)\n  --scope global|project       Global default; project uses exact --project-dir\n  --project-dir /absolute/dir  Existing project working directory\n  --method symlink|copy        Ordinary skills; symlink default\n  --core rex python-tooling    Selected core skills, or --core none\n  --core-only                 No favorite packs (default)\n  --all-favorites             All curated packs\n  --favorites owner/repo ...  Select favorite packs\n  --skills owner/repo:a,b      Individual ordinary pack skills\n  --hooks / --no-hooks         Independent global hook choice (default off)\n  --update                    Explicitly reinstall selected ordinary skills\n  --yes                       Accept choices without a terminal\n  --dry-run                   Preview; no subprocesses or writes\n  --help                      Show this help\nProject scope skips unsupported native plugins and hooks. Existing skills and native plugins are preserved by default.`;
 
 // Drain both pipes concurrently and retain only bounded diagnostics. Child output
 // never writes into the terminal pages, including noisy upstream installers.

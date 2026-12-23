@@ -1,6 +1,6 @@
 # Personal agent skills
 
-Personal agent skills for Codex and Claude Code: `python-tooling`, `rex`, and `anti-strings`, with a one-line installer and curated upstream packs. [skills.clzmj.dev](https://skills.clzmj.dev)
+Personal agent skills for Claude Code: `python-tooling`, `rex`, and `anti-strings`, with a one-line installer and curated upstream packs. [skills.clzmj.dev](https://skills.clzmj.dev)
 
 The hosted installer bundles `python-tooling` and `rex`; install `anti-strings` separately with Skills CLI. [Question-escalation delivery research is in progress](docs/qe/question-delivery-evidence.md), with probes in [tests/qe](tests/qe/).
 
@@ -21,7 +21,7 @@ The interactive installer guides agent, scope, method, and favorite-pack choices
 For unattended installation, pass explicit choices with `--yes`:
 
 ```sh
-curl -fsSL https://skills.clzmj.dev/install | sh -s -- --yes --agents codex --core-only
+curl -fsSL https://skills.clzmj.dev/install | sh -s -- --yes --agents claude-code --core-only
 curl -fsSL https://skills.clzmj.dev/install | sh -s -- --yes --scope project --project-dir "$PWD" --core-only
 curl -fsSL https://skills.clzmj.dev/install | sh -s -- --dry-run --yes --core-only
 ```
@@ -43,9 +43,9 @@ Requirements vary by selection: Bun/bunx, Git, uv for hooks, and agent CLIs for 
 ## Install individual skills
 
 ```sh
-bunx --bun skills add clzmj/skills --skill python-tooling -g -a codex claude-code -y
-bunx --bun skills add clzmj/skills --skill rex -g -a codex claude-code -y
-bunx --bun skills add clzmj/skills --skill anti-strings -g -a codex claude-code -y
+bunx --bun skills add clzmj/skills --skill python-tooling -g -a claude-code -y
+bunx --bun skills add clzmj/skills --skill rex -g -a claude-code -y
+bunx --bun skills add clzmj/skills --skill anti-strings -g -a claude-code -y
 ```
 
 Only Rex and Python tooling provide hook installers:
@@ -55,7 +55,7 @@ uv run --script ~/.agents/skills/python-tooling/scripts/install_hooks.py
 uv run --script ~/.agents/skills/rex/scripts/install_hooks.py
 ```
 
-Each installer supports `--agents codex` or `--agents claude-code`, backs up changes, and preserves unrelated settings. Neither installs the other skill. Python 3.11+ is selected by uv. Python hooks add project context and guard pip mutations in uv projects; they run no checks or package installs. Set `PYTHON_TOOLING_DISABLED=1` in the hook environment to permit an explicitly requested exception. This guard is not a shell security boundary.
+Each installer takes `--agents claude-code`, backs up changes, and preserves unrelated settings. Neither installs the other skill. Python 3.11+ is selected by uv. Python hooks add project context and guard pip mutations in uv projects; they run no checks or package installs. Set `PYTHON_TOOLING_DISABLED=1` in the hook environment to permit an explicitly requested exception. This guard is not a shell security boundary.
 
 Rex runs delegated Claude Code sessions in their own tabs (`rex-run`), reports them through an opt-in callback, and closes a run's tab once it is done. Runtime files are under `~/.local/share/agent-tooling`; mutable Rex state is under `~/.local/state/rex-visible`.
 
