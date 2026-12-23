@@ -68,11 +68,12 @@ class Session:
         """
         deadline = time.monotonic() + timeout
         while True:
-            for frame in self.frames(self.mark)[self.due - 1:]:
+            frames = self.frames(self.mark)
+            for frame in frames[self.due - 1:]:
                 if text in frame:
                     return frame
             if self.status is not None or time.monotonic() > deadline:
-                raise AssertionError('Expected ' + repr(text) + ' after ' + str(self.due) + ' frames; output: ' + diagnostic(self.output))
+                raise AssertionError('Expected ' + repr(text) + ' in complete frame ' + str(self.due) + ' or later; saw ' + str(len(frames)) + '; output: ' + diagnostic(self.output))
             self.read()
 
     def frames(self, start=0):
@@ -229,7 +230,8 @@ def catalog_pages(session, cancel_discovery=False, burst=False, opposite_duplica
         session.send((DOWN + b'\x1b[A') * 80)
         session.stall()
         # Only complete frames count, so one footer dropped under backpressure fails here.
-        session.expect('Individual skills')
+        frame = session.expect('Individual skills')
+        assert 'Ctrl-C Cancel' in frame, 'Footer was dropped under real PTY backpressure'
     session.send(END)
     frame = session.expect('security-audit')
     assert '42/42' in frame and '42 selected' in frame
