@@ -15,6 +15,9 @@ import time
 import unicodedata
 
 ANSI = re.compile(rb'\x1b\[[0-?]*[ -/]*[@-~]')
+# Every page is one write: clear screen, body, then a footer ending in Ctrl-C Cancel.
+FRAME = re.compile(rb'\x1b\[H\x1b\[2J(.*?Ctrl-C Cancel\x1b\[0m)', re.DOTALL)
+KEY = re.compile(rb'\x1b\[[0-9]*[A-Z~]|.', re.DOTALL)
 def diagnostic(output):
     return ANSI.sub(b'', output[-7000:]).decode(errors='replace').replace('\r', '')
 
@@ -24,61 +27,76 @@ ENTER, DOWN, END, HOME = b'\r', b'\x1b[B', b'\x1b[F', b'\x1b[H'
 
 class Session:
     def __init__(self, shell, directory, mode):
-        self.pid, self.fd = pty.fork()
+        self.fd, tty = pty.openpty()
+        self.tty = os.ttyname(tty)
+        self.pid = os.fork()
         if self.pid == 0:
+            os.close(self.fd)
+            os.login_tty(tty)
             os.chdir(directory)
             command = 'cat ' + shlex.quote(shell) + ' | sh'
             if mode == 'yes':
                 command += ' -s -- --yes --agents codex --core-only --no-hooks'
             os.execv('/bin/sh', ['sh', '-c', command])
+        os.close(tty)
         self.rows, self.columns = (16, 40) if mode == 'narrow-aggregate' else (16, 62) if mode in ('catalog', 'backpressure', 'duplicate-other') else (24, 90)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack('HHHH', self.rows, self.columns, 0, 0))
         self.output = b''
         self.mark = 0
+        self.due = 1
         self.status = None
 
     def read(self):
+        data = b''
         if select.select([self.fd], [], [], 0.03)[0]:
             try:
                 data = os.read(self.fd, 65536)
             except OSError as error:
                 if error.errno != errno.EIO:
                     raise
-                data = b''
             self.output += data
         ended, status = os.waitpid(self.pid, os.WNOHANG) if self.status is None else (0, None)
         if ended:
             self.status = status
+        return data
 
     def expect(self, text, timeout=12):
-        token = text.encode() if isinstance(text, str) else text
+        """Return the first page showing text once every key sent has been painted.
+
+        The installer repaints once per key, so the page answering N keys is the
+        Nth complete frame after them. Earlier or partial frames prove nothing.
+        """
         deadline = time.monotonic() + timeout
-        while token not in self.output[self.mark:]:
-            self.read()
+        while True:
+            for frame in self.frames(self.mark)[self.due - 1:]:
+                if text in frame:
+                    return frame
             if self.status is not None or time.monotonic() > deadline:
-                raise AssertionError('Expected ' + repr(text) + '; output: ' + diagnostic(self.output))
-        # Drain the rest of the single rendered frame before assertions/keys.
-        self.read()
-        return self.frame()
+                raise AssertionError('Expected ' + repr(text) + ' after ' + str(self.due) + ' frames; output: ' + diagnostic(self.output))
+            self.read()
+
+    def frames(self, start=0):
+        return [ANSI.sub(b'', frame).decode(errors='replace') for frame in FRAME.findall(self.output, start)]
 
     def frame(self):
-        frame = self.output.split(b'\x1b[H\x1b[2J')[-1]
-        return ANSI.sub(b'', frame).decode(errors='replace')
+        return (self.frames(self.mark) or [''])[-1]
 
     def send(self, keys):
-        self.mark = len(self.output)
+        self.mark, self.due = len(self.output), len(KEY.findall(keys))
         os.write(self.fd, keys)
 
-    def settle(self):
-        deadline, quiet = time.monotonic() + 3, time.monotonic()
-        while time.monotonic() < deadline:
-            before = len(self.output)
-            self.read()
-            if len(self.output) != before:
-                quiet = time.monotonic()
-            elif time.monotonic() - quiet > 0.15:
-                return self.frame()
-        raise AssertionError('Selector never settled after key burst')
+    def stall(self):
+        """Leave output unread until the kernel refuses more, blocking the installer mid-burst."""
+        tty = os.open(self.tty, os.O_WRONLY | os.O_NOCTTY)
+        try:
+            deadline, refused = time.monotonic() + 12, 0
+            # A write in progress also refuses briefly; a blocked one keeps refusing.
+            while refused < 3:
+                assert time.monotonic() < deadline, 'Key burst never filled the PTY'
+                refused = 0 if select.select([], [tty], [], 0)[1] else refused + 1
+                time.sleep(0.01)
+        finally:
+            os.close(tty)
 
     def page(self, title, keys=ENTER):
         self.expect(title)
@@ -89,6 +107,8 @@ class Session:
         while self.status is None and time.monotonic() < deadline:
             self.read()
         assert self.status is not None, diagnostic(self.output)
+        while self.read():
+            pass
         code = os.waitstatus_to_exitcode(self.status)
         assert (code == 0) == expected_success, (code, diagnostic(self.output))
         if b'\x1b[?1049h' in self.output:
@@ -100,7 +120,8 @@ class Session:
         for frame in self.output.split(b'\x1b[H\x1b[2J')[1:]:
             frame = frame.split(b'\x1b[?1049l')[0]
             assert len(frame.split(b'\r\n')) <= self.rows, 'Page scrolls beyond viewport'
-            for line in ANSI.sub(b'', frame).decode(errors='replace').split('\r\n'):
+            # CR has no width; macOS repeats it when ONLCR hits a full output queue.
+            for line in ANSI.sub(b'', frame).decode(errors='replace').replace('\r', '').split('\n'):
                 cells = sum(0 if unicodedata.combining(char) else 2 if unicodedata.east_asian_width(char) in ('W', 'F') else 1 for char in line)
                 assert cells <= self.columns, 'Page wraps beyond terminal columns'
         assert b'\x1b[999C' not in self.output and b'\x1b]0;AGGREGATE-INJECTION' not in self.output, 'Catalog data injected terminal controls'
@@ -110,10 +131,12 @@ class Session:
         if self.status is None:
             try:
                 os.killpg(self.pid, signal.SIGKILL)
-                os.waitpid(self.pid, 0)
             except ProcessLookupError:
                 pass
+        # macOS cannot reap a child with unread output until the PTY closes.
         os.close(self.fd)
+        if self.status is None:
+            os.waitpid(self.pid, 0)
 
 
 def core_pages(session):
@@ -168,8 +191,8 @@ def progress(session, cancelled=False, external_signal=False):
 
 def apply_filter(session, query):
     session.send(b'/' + query.encode() + ENTER)
-    frame = session.settle()
-    assert 'Individual skills' in frame and 'Filter:' in frame
+    frame = session.expect('Filter:')
+    assert 'Individual skills' in frame
     return frame
 
 
@@ -204,9 +227,9 @@ def catalog_pages(session, cancel_discovery=False, burst=False, opposite_duplica
     assert b'Core skills' not in session.output and b'Individual skills:' not in session.output
     if burst:
         session.send((DOWN + b'\x1b[A') * 80)
-        time.sleep(0.5)
-        frame = session.settle()
-        assert 'Individual skills' in frame and 'Ctrl-C Cancel' in frame, 'Footer was dropped under real PTY backpressure'
+        session.stall()
+        # Only complete frames count, so one footer dropped under backpressure fails here.
+        session.expect('Individual skills')
     session.send(END)
     frame = session.expect('security-audit')
     assert '42/42' in frame and '42 selected' in frame
@@ -251,8 +274,8 @@ def exercise(shell, directory, mode):
     session = Session(shell, directory, mode)
     try:
         if mode == 'yes':
-            session.expect('Summary:')
             session.finish()
+            assert b'Summary:' in session.output, diagnostic(session.output)
         elif mode in ('eof', 'interrupt', 'signal', 'back-cancel'):
             session.expect('Agents')
             assert not termios.tcgetattr(session.fd)[3] & termios.ICANON, 'Selector never entered raw mode'
@@ -260,9 +283,9 @@ def exercise(shell, directory, mode):
                 os.kill(int(Path(os.environ['FIXTURE_INITIALIZER_PID']).read_text()), signal.SIGTERM)
             elif mode == 'back-cancel':
                 # A split arrow sequence must move rather than behave as Esc.
-                session.send(b'\x1b[')
+                os.write(session.fd, b'\x1b[')
                 time.sleep(0.01)
-                os.write(session.fd, b'B')
+                session.send(b'B')
                 session.expect('Agents')
                 session.send(b'\x1b')
                 session.expect('Agents')
