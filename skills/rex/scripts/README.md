@@ -56,13 +56,23 @@ Optional: `--model` (must be in `claude_models.toml`), `--add-dir`, `--session`,
 `--no-pr` (the brief needs no PR). `--ticket` takes `PER-7` or `https://linear.app/clzmj/issue/PER-7/...`.
 It prints `{window_id, block_id, ticket}`.
 
-So that no dialog stops the run, the top of a git checkout strictly inside `~/Developer/github`
-or `~/Developer/gitlab` is marked trusted in `~/.claude.json` before the tab
-opens, and so is its main checkout if that is inside them too: Claude Code then
-applies the repository's settings, hooks included, without asking. Do not point
-`rex-run` at code you have not chosen to run. The brief and `--review-output`
-directories are granted through `--settings`, which asks nothing; a `--add-dir`
-directory Claude Code does not know still asks.
+So that no dialog stops the run, `rex-run` records trust in `~/.claude.json`
+(`$CLAUDE_CONFIG_DIR/.claude.json` if that is set) before the tab opens. Claude
+Code then applies the repository's settings, hooks included, without asking, so
+do not point `rex-run` at code you have not chosen to run. `--review` runs record
+it too, and it outlasts the run.
+
+- Only the top of a git checkout strictly inside `~/Developer/github` or
+  `~/Developer/gitlab` is trusted, deliberately not any path under them: trust on
+  a parent folder would cover every repository below it.
+- A worktree also trusts its main checkout when that is inside them too. Claude
+  Code 2.1.357 keys a worktree's trust on the main checkout: with project allow
+  rules, trusting only the worktree still asked. That entry also covers the
+  repository's other worktrees.
+- A missing config, or one without a `projects` object, is left as it is.
+
+The brief and `--review-output` directories are granted through `--settings`,
+which asks nothing; a `--add-dir` directory Claude Code does not know still asks.
 Refusal exit codes: 3 task id, 4 no record, 5 invalid record, 6 other task,
 7 closed status, 8 stale, 10 ticket mismatch, 11 bad `--ticket`, 12 model,
 13 path, 14 Rex.
@@ -109,7 +119,12 @@ record, and `ticket_guard.py` restricts it:
   get no decision, so your permission mode applies. They are a fixed list of read
   utilities and of `git`, `gh` and `glab` subcommands, joined by `|`, `&&`, `||`
   or `;`. Redirections (except `2>/dev/null`), substitutions, `$`, globs,
-  backslashes outside single quotes and newlines all ask.
+  backslashes outside single quotes and newlines all ask. Two limits:
+  - An allowed git read can run programs that the repository's config names:
+    `core.fsmonitor` on `status`, `diff.external` or textconv on `diff`, `log -p`
+    and `show`. `git -C` extends this to any directory.
+  - `gh` and `glab` take `-R host/owner/repo` and URLs, so a read can contact any
+    host (low impact).
 - MCP tools are denied, except Linear reads and Linear issue creation. Create
   issues only when Carlos asks.
 

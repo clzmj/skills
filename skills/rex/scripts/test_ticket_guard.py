@@ -1282,6 +1282,7 @@ class ReadOnlyCommandTests(unittest.TestCase):
             "cat x 2>/dev/null",
             "hostname -s",
             "echo done",
+            "printf done",
             "cat -n a b",
             "git log --format=%H --grep=signature",
             "printf '%s %% %s' a b",
@@ -1334,6 +1335,8 @@ class ReadOnlyCommandTests(unittest.TestCase):
             "/bin/ls",
             "./ls",
             "printf -v PATH .",
+            "printf '\\x25n' PATH",
+            "printf 'a\\n'",
             "cat --paging=always --pager=sh notes.txt",
             "cat --paging=always --pager 'touch /tmp/x' README.md",
             "cat cache --clear --target d",
@@ -1497,6 +1500,19 @@ class UnticketedTests(Sandbox):
             check=True,
         )
         self.assertNotIn("GROKBOT_NO_TICKET", (self.home / "claude.env").read_text())
+
+    def test_the_launch_pre_trusts_the_checkout(self):
+        checkout = self.home / "Developer/github/repo"
+        checkout.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        config = self.home / ".claude.json"
+        config.write_text('{"projects": {}}')
+        result = self.launch(
+            "--no-ticket", "--reason", "x", "--worktree", str(checkout)
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        projects = json.loads(config.read_text())["projects"]
+        self.assertIs(projects[str(checkout)]["hasTrustDialogAccepted"], True)
 
     def test_refused_combinations(self):
         for argv in (

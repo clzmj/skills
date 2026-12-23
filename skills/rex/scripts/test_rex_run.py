@@ -27,6 +27,7 @@ class Home(unittest.TestCase):
         patcher = patch.dict(os.environ, {"HOME": str(self.home)})
         patcher.start()
         self.addCleanup(patcher.stop)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)  # patch.dict puts it back.
         self.config = self.home / ".claude.json"
 
     def directory(self, relative):
@@ -46,6 +47,14 @@ class PreTrustTests(Home):
             content if isinstance(content, str) else json.dumps(content)
         )
         self.config.chmod(mode)
+
+    def setUp(self):
+        super().setUp()
+        self.write({"projects": {}})
+
+    def assert_untouched(self, path, content='{"projects": {}}'):
+        rex_run.pre_trust(path)
+        self.assertEqual(self.config.read_text(), content)
 
     def projects(self):
         return json.loads(self.config.read_text())["projects"]
@@ -82,12 +91,11 @@ class PreTrustTests(Home):
         self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o640)
         self.assertEqual(list(self.home.glob(".claude.json*")), [self.config])
 
-    def test_adds_a_missing_projects_key(self):
+    def test_does_not_create_a_missing_config(self):
         path = self.repository("Developer/github/repo")
-        self.write({"theme": "dark"})
+        self.config.unlink()
         rex_run.pre_trust(path)
-        self.assertIs(self.trusted(path), True)
-        self.assertEqual(json.loads(self.config.read_text())["theme"], "dark")
+        self.assertEqual(list(self.home.glob(".claude.json*")), [])
 
     def test_leaves_what_it_cannot_parse_safely_untouched(self):
         path = self.repository("Developer/github/repo")
@@ -95,6 +103,8 @@ class PreTrustTests(Home):
             "{not json",
             "",
             "[1]",
+            '{"theme": "dark"}',
+            '{"projects": "odd"}',
             '{"projects": []}',
             '{"projects": null}',
             json.dumps({"projects": {str(path): "odd"}}),
@@ -111,14 +121,12 @@ class PreTrustTests(Home):
         inner = self.directory("Developer/github/owner/repo/src")
         for path in (repository.parent, inner):
             with self.subTest(path=path):
-                rex_run.pre_trust(path)
-                self.assertFalse(self.config.exists())
+                self.assert_untouched(path)
 
     def test_an_unexpected_failure_does_not_stop_the_launch(self):
         path = self.repository("Developer/github/repo")
         with patch.object(rex_run, "trustable", side_effect=RuntimeError):
-            rex_run.pre_trust(path)
-        self.assertFalse(self.config.exists())
+            self.assert_untouched(path)
 
     def test_never_trusts_outside_the_roots(self):
         github = self.repository("Developer/github")
@@ -135,26 +143,53 @@ class PreTrustTests(Home):
             github / ".." / ".." / "elsewhere",
         ):
             with self.subTest(path=path):
-                rex_run.pre_trust(path)
-                self.assertFalse(self.config.exists())
+                self.assert_untouched(path)
+
+    def symlinked_config(self):
+        target = self.directory("dotfiles") / "claude.json"
+        target.write_text('{"projects": {}}')
+        self.config.unlink()
+        self.config.symlink_to(target)
+        return target
 
     def test_a_symlinked_config_stays_a_symlink(self):
         path = self.repository("Developer/github/repo")
-        target = self.home / "dotfiles.json"
-        target.write_text("{}")
-        self.config.symlink_to(target)
+        self.symlinked_config()
         rex_run.pre_trust(path)
         self.assertTrue(self.config.is_symlink())
         self.assertIs(self.trusted(path), True)
 
-    def test_gives_up_while_claude_code_holds_the_config_lock(self):
+    def test_gives_up_while_the_config_lock_is_held(self):
         path = self.repository("Developer/github/repo")
-        self.write({})
-        lock = self.directory(".claude.json.lock")
-        with patch.object(rex_run, "LOCK_WAIT_SECONDS", 0.1):
+        target = self.symlinked_config()
+        # Claude Code locks beside the link; the target's lock is taken too.
+        for held in (self.config, target):
+            with self.subTest(held=held):
+                lock = held.with_name(held.name + ".lock")
+                lock.mkdir()
+                with patch.object(rex_run, "LOCK_WAIT_SECONDS", 0.1):
+                    self.assert_untouched(path)
+                self.assertEqual(list(self.home.rglob("*.lock")), [lock])
+                lock.rmdir()
+
+    def test_the_config_is_flushed_to_disk_before_it_replaces_the_old_one(self):
+        path = self.repository("Developer/github/repo")
+        calls = []
+        with (
+            patch("os.fsync", side_effect=lambda _: calls.append("fsync")),
+            patch("os.replace", side_effect=lambda *_: calls.append("replace")),
+        ):
             rex_run.pre_trust(path)
-        self.assertEqual(self.config.read_text(), "{}")
-        self.assertTrue(lock.is_dir())
+        self.assertEqual(calls, ["fsync", "replace"])
+
+    def test_follows_claude_config_dir(self):
+        path = self.repository("Developer/github/repo")
+        moved = self.directory("claude-config") / ".claude.json"
+        moved.write_text('{"projects": {}}')
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(moved.parent)}):
+            self.assert_untouched(path)
+        data = json.loads(moved.read_text())
+        self.assertIs(data["projects"][str(path)]["hasTrustDialogAccepted"], True)
 
     def test_a_worktree_also_trusts_its_repository_inside_the_roots(self):
         for repository, expected in (
@@ -177,7 +212,7 @@ class PreTrustTests(Home):
 
 
 class LaunchScriptTests(Home):
-    def command(self, **overrides):
+    def script(self, **overrides):
         worktree = self.directory("work")
         brief = self.directory("brief") / "brief.md"
         brief.write_text("x")
@@ -198,7 +233,15 @@ class LaunchScriptTests(Home):
             script = rex_run.launch_script(
                 argparse.Namespace(**{**arguments, **overrides}), None
             )
-        return shlex.split(script.splitlines()[-1])[1:]
+        return script
+
+    def command(self, **overrides):
+        return shlex.split(self.script(**overrides).splitlines()[-1])[1:]
+
+    def test_the_tab_reads_the_config_that_was_trusted(self):
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.home / "cfg")}):
+            script = self.script()
+        self.assertIn(f"export CLAUDE_CONFIG_DIR={self.home / 'cfg'}\n", script)
 
     def test_the_brief_directory_is_granted_without_an_add_dir_prompt(self):
         extra = self.directory("extra")

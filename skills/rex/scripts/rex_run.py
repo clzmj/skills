@@ -11,6 +11,7 @@ Exit codes: 2 usage, otherwise ticket_guard.Refusal.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import shlex
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Generator
 from pathlib import Path
 
 import claude_models
@@ -34,6 +36,7 @@ TRUSTED_ROOTS = ("Developer/github", "Developer/gitlab")
 CONFIG_NAME = ".claude.json"
 PROJECTS_KEY = "projects"
 TRUST_KEY = "hasTrustDialogAccepted"
+CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
 LOCK_WAIT_SECONDS = 3.0
 
 
@@ -80,6 +83,36 @@ def trustable(path: Path) -> bool:
     return any(path != root and path.is_relative_to(root) for root in roots)
 
 
+def config_dir() -> Path | None:
+    """CLAUDE_CONFIG_DIR, absolute, if set."""
+    value = os.environ.get(CONFIG_DIR_ENV)
+    return Path(value).expanduser().absolute() if value else None
+
+
+@contextlib.contextmanager
+def config_lock(*configs: Path) -> Generator[None]:
+    """The directory locks Claude Code takes to write its config."""
+    deadline = time.monotonic() + LOCK_WAIT_SECONDS
+    held: list[Path] = []
+    try:
+        for lock in dict.fromkeys(
+            path.with_name(path.name + ".lock") for path in configs
+        ):
+            while True:
+                try:
+                    lock.mkdir()
+                    break
+                except FileExistsError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
+            held.append(lock)
+        yield
+    finally:
+        for lock in reversed(held):
+            lock.rmdir()
+
+
 def pre_trust(worktree: Path) -> None:
     """Record Claude Code's trust for a checkout of ours, so no dialog stops the run.
 
@@ -96,34 +129,21 @@ def pre_trust(worktree: Path) -> None:
         paths = [worktree]
         if main and main != worktree and trustable(main):
             paths.append(main)
+        link = (config_dir() or Path.home()) / CONFIG_NAME
         # Resolved, so a symlinked config is written through rather than replaced.
-        config = (Path.home() / CONFIG_NAME).resolve()
-        lock = config.with_name(config.name + ".lock")
-        deadline = time.monotonic() + LOCK_WAIT_SECONDS
-        # The lock Claude Code takes to write this file.
-        while True:
-            try:
-                lock.mkdir()
-                break
-            except FileExistsError:
-                if time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.05)
-        try:
+        config = link.resolve()
+        # Claude Code locks beside the link; the target's lock is taken too.
+        with config_lock(link, config):
             _record_trust(config, paths)
-        finally:
-            lock.rmdir()
     except Exception as error:  # noqa: BLE001 - trust must never stop a launch.
         print(f"rex-run: not pre-trusted: {type(error).__name__}", file=sys.stderr)
 
 
 def _record_trust(config: Path, paths: list[Path]) -> None:
-    try:
-        data = json.loads(config.read_text(encoding="utf-8"))
-        mode = stat.S_IMODE(config.stat().st_mode)
-    except FileNotFoundError:
-        data, mode = {}, 0o600
-    projects = data.setdefault(PROJECTS_KEY, {}) if isinstance(data, dict) else None
+    # A missing config or projects key raises: neither is ours to create.
+    data = json.loads(config.read_text(encoding="utf-8"))
+    mode = stat.S_IMODE(config.stat().st_mode)
+    projects = data.get(PROJECTS_KEY) if isinstance(data, dict) else None
     if not isinstance(projects, dict):
         raise ValueError(PROJECTS_KEY)
     changed = False
@@ -140,6 +160,8 @@ def _record_trust(config: Path, paths: list[Path]) -> None:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             os.fchmod(stream.fileno(), mode)
             json.dump(data, stream, indent=2, ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(temporary, config)
     finally:
         Path(temporary).unlink(missing_ok=True)
@@ -196,6 +218,9 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
     }
     if parent := os.environ.get("GROKBOT_PARENT_SESSION"):
         environment["GROKBOT_PARENT_SESSION"] = parent
+    # pre_trust writes the config found here, so the tab must read the same one.
+    if moved := config_dir():
+        environment[CONFIG_DIR_ENV] = str(moved)
     if args.review:
         environment[ticket_guard.REVIEW_ENV] = "1"
     if output:

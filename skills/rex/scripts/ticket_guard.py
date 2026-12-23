@@ -608,8 +608,10 @@ def _utility_reads(utility: Utility, words: list[str]) -> bool:
             )
         case Utility.PRINTF:
             # -v, %n and zsh's numeric formats assign variables, PATH included.
+            # A backslash escape could spell a "%".
             return not words or (
                 not words[0].startswith("-")
+                and "\\" not in words[0]
                 and "%" not in PLAIN_CONVERSION.sub("", words[0])
             )
         case Utility.DATE:
