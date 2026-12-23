@@ -26,7 +26,8 @@ ENV_NAMES = ("PATH", "HOME", "LANG", "TMPDIR")
 NETWORK_NAMES = (
     *("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"),
     *("http_proxy", "https_proxy", "no_proxy"),
-    *("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"),
+    *("ALL_PROXY", "all_proxy"),
+    *("SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE"),
 )
 
 
@@ -103,6 +104,7 @@ class PythonImportTests(unittest.TestCase):
     def test_env_allowlists(self):
         base = {"PATH": "p", "LC_ALL": "C"}
         uv = {"UV_NATIVE_TLS": "1", "https_proxy": "x", "SSL_CERT_FILE": "c"}
+        uv |= {"ALL_PROXY": "x", "SSL_CERT_DIR": "d"}
         names = ["VIRTUAL_ENV", "GH_TOKEN", "CLAUDE_X", "ANTHROPIC_X", "XDG_X"]
         everything = base | uv | dict.fromkeys(names, "s")
         with mock.patch.dict(os.environ, everything, clear=True):
