@@ -11,12 +11,17 @@ Exit codes: 2 usage, otherwise ticket_guard.Refusal.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import shlex
 import shutil
+import stat
+import subprocess
 import sys
+import tempfile
 import time
+from collections.abc import Generator
 from pathlib import Path
 
 import claude_models
@@ -25,7 +30,14 @@ import rex_client as rex
 import ticket_guard
 from ticket_guard import Refusal, TicketError
 
-WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+WRITE_TOOLS = ("Edit", "Write", "NotebookEdit")
+# Under $HOME. Only directories inside these are pre-trusted.
+TRUSTED_ROOTS = ("Developer/github", "Developer/gitlab")
+CONFIG_NAME = ".claude.json"
+PROJECTS_KEY = "projects"
+TRUST_KEY = "hasTrustDialogAccepted"
+CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
+LOCK_WAIT_SECONDS = 3.0
 
 
 def model_for(role: str, override: str | None) -> claude_models.ClaudeModel:
@@ -47,6 +59,116 @@ def directory(value: str, name: str) -> Path:
     return path
 
 
+def checkout(path: Path) -> tuple[Path, Path | None]:
+    """The top of path's checkout, and the main checkout that Claude Code keys its trust on."""
+    environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    top, common = (
+        Path(line).resolve()
+        for line in subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "--path-format=absolute"]
+            + ["--show-toplevel", "--git-common-dir"],
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        ).stdout.splitlines()
+    )
+    return top, common.parent if common.name == ".git" else None
+
+
+def trustable(path: Path) -> bool:
+    """Strictly inside a trusted root. Pass a resolved path."""
+    roots = [(Path.home() / root).resolve() for root in TRUSTED_ROOTS]
+    return any(path != root and path.is_relative_to(root) for root in roots)
+
+
+def config_dir() -> Path | None:
+    """CLAUDE_CONFIG_DIR, absolute, if set."""
+    value = os.environ.get(CONFIG_DIR_ENV)
+    return Path(value).expanduser().absolute() if value else None
+
+
+@contextlib.contextmanager
+def config_lock(*configs: Path) -> Generator[None]:
+    """The directory locks Claude Code takes to write its config."""
+    deadline = time.monotonic() + LOCK_WAIT_SECONDS
+    held: list[Path] = []
+    try:
+        # By real parent: one lock reached through two spellings would wait on itself.
+        for lock in dict.fromkeys(
+            path.parent.resolve() / (path.name + ".lock") for path in configs
+        ):
+            while True:
+                try:
+                    lock.mkdir()
+                    break
+                except FileExistsError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
+            held.append(lock)
+        yield
+    finally:
+        for lock in reversed(held):
+            with contextlib.suppress(OSError):
+                lock.rmdir()
+
+
+def pre_trust(worktree: Path) -> None:
+    """Record Claude Code's trust for a checkout of ours, so no dialog stops the run.
+
+    Only the top of a checkout: trust on a parent folder would cover every
+    repository under it. Best effort: the run starts whatever happens here.
+    """
+    try:
+        worktree = worktree.resolve()
+        if not trustable(worktree):
+            return
+        top, main = checkout(worktree)
+        if top != worktree:
+            return
+        paths = [worktree]
+        if main and main != worktree and trustable(main):
+            paths.append(main)
+        link = (config_dir() or Path.home()) / CONFIG_NAME
+        # Resolved, so a symlinked config is written through rather than replaced.
+        config = link.resolve()
+        # Claude Code locks beside the link; the target's lock is taken too.
+        with config_lock(link, config):
+            _record_trust(config, paths)
+    except Exception as error:  # noqa: BLE001 - trust must never stop a launch.
+        print(f"rex-run: not pre-trusted: {type(error).__name__}", file=sys.stderr)
+
+
+def _record_trust(config: Path, paths: list[Path]) -> None:
+    # A missing config or projects key raises: neither is ours to create.
+    data = json.loads(config.read_text(encoding="utf-8"))
+    mode = stat.S_IMODE(config.stat().st_mode)
+    projects = data.get(PROJECTS_KEY) if isinstance(data, dict) else None
+    if not isinstance(projects, dict):
+        raise ValueError(PROJECTS_KEY)
+    changed = False
+    for path in paths:
+        entry = projects.setdefault(str(path), {})
+        if not isinstance(entry, dict):
+            raise ValueError(TRUST_KEY)
+        if entry.get(TRUST_KEY) is not True:
+            entry[TRUST_KEY] = changed = True
+    if not changed:
+        return
+    descriptor, temporary = tempfile.mkstemp(dir=config.parent, prefix=config.name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            os.fchmod(stream.fileno(), mode)
+            json.dump(data, stream, indent=2, ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, config)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
 def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) -> str:
     """A None ticket is an unticketed run."""
     model = model_for(args.role, args.model)
@@ -54,7 +176,9 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
     brief = Path(args.brief).expanduser().resolve()
     if not brief.is_file():
         raise TicketError(Refusal.BAD_PATH, f"brief is not a file: {brief}")
-    add_dirs = [brief.parent, *(directory(value, "add-dir") for value in args.add_dir)]
+    # --add-dir asks about a directory Claude has not seen; settings do not.
+    granted = [str(brief.parent)]
+    add_dirs = [directory(value, "add-dir") for value in args.add_dir]
     output = None
     if args.review_output is not None:
         output = directory(args.review_output, "review-output")
@@ -71,7 +195,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
                 Refusal.BAD_PATH,
                 f"review-output must be apart from the worktree, $HOME, / and guard state: {output}",
             )
-        add_dirs.append(output)
+        granted.append(str(output))
     claude = shutil.which("claude")
     if not claude:
         raise TicketError(Refusal.BAD_PATH, "claude is not on PATH")
@@ -96,6 +220,9 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
     }
     if parent := os.environ.get("GROKBOT_PARENT_SESSION"):
         environment["GROKBOT_PARENT_SESSION"] = parent
+    # pre_trust writes the config found here, so the tab must read the same one.
+    if moved := config_dir():
+        environment[CONFIG_DIR_ENV] = str(moved)
     if args.review:
         environment[ticket_guard.REVIEW_ENV] = "1"
     if output:
@@ -111,6 +238,8 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
         model.value,
         "--effort",
         claude_models.effort(args.role).value,
+        "--settings",
+        json.dumps({"permissions": {"additionalDirectories": granted}}),
     ]
     for path in add_dirs:
         command += ["--add-dir", str(path)]
@@ -260,7 +389,9 @@ def main(argv: list[str] | None = None) -> int:
                 raise TicketError(
                     Refusal.TICKET_MISMATCH, "--ticket does not match the ticket record"
                 )
-        window, block = open_tab(args, launch_script(args, ticket))
+        script = launch_script(args, ticket)
+        pre_trust(Path(args.worktree).expanduser())
+        window, block = open_tab(args, script)
     except TicketError as error:
         print(f"rex-run refused: {error}", file=sys.stderr)
         return error.refusal
