@@ -95,8 +95,9 @@ def config_lock(*configs: Path) -> Generator[None]:
     deadline = time.monotonic() + LOCK_WAIT_SECONDS
     held: list[Path] = []
     try:
+        # By real parent: one lock reached through two spellings would wait on itself.
         for lock in dict.fromkeys(
-            path.with_name(path.name + ".lock") for path in configs
+            path.parent.resolve() / (path.name + ".lock") for path in configs
         ):
             while True:
                 try:
@@ -110,7 +111,8 @@ def config_lock(*configs: Path) -> Generator[None]:
         yield
     finally:
         for lock in reversed(held):
-            lock.rmdir()
+            with contextlib.suppress(OSError):
+                lock.rmdir()
 
 
 def pre_trust(worktree: Path) -> None:

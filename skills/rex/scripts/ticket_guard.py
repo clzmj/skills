@@ -480,6 +480,10 @@ class BadFlags:
 
 
 UTILITY_BAD_FLAGS = {
+    # grep may be ugrep, which has flags that run programs or write a file.
+    Utility.GREP: BadFlags(
+        ("--filter", "--pager", "--view", "--save-config", "--config")
+    ),
     Utility.RG: BadFlags(
         ("--pre", "--pre-glob", "--hostname-bin", "--search-zip"), "z"
     ),

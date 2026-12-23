@@ -172,6 +172,33 @@ class PreTrustTests(Home):
                 self.assertEqual(list(self.home.rglob("*.lock")), [lock])
                 lock.rmdir()
 
+    def test_a_symlinked_config_directory_takes_one_lock(self):
+        path = self.repository("Developer/github/repo")
+        real = self.directory("real-config")
+        (real / ".claude.json").write_text('{"projects": {}}')
+        (self.home / "linked-config").symlink_to(real)
+        with (
+            patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": f"{self.home}/linked-config"}),
+            patch.object(rex_run, "LOCK_WAIT_SECONDS", 0.1),
+        ):
+            rex_run.pre_trust(path)
+        data = json.loads((real / ".claude.json").read_text())
+        self.assertIs(data["projects"][str(path)]["hasTrustDialogAccepted"], True)
+
+    def test_a_lock_that_cannot_be_removed_does_not_keep_the_other(self):
+        first, second = self.home / "a.json", self.home / "b.json"
+        rmdir = Path.rmdir
+
+        def stuck(lock):
+            if lock.name == "b.json.lock":  # released first
+                raise OSError
+            rmdir(lock)
+
+        with patch.object(Path, "rmdir", stuck):
+            with rex_run.config_lock(first, second):
+                pass
+        self.assertEqual([p.name for p in self.home.glob("*.lock")], ["b.json.lock"])
+
     def test_the_config_is_flushed_to_disk_before_it_replaces_the_old_one(self):
         path = self.repository("Developer/github/repo")
         calls = []
