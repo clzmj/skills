@@ -4,6 +4,16 @@
 
 The default destination is the local Unix-socket Rex server, even if an inherited Rex destination is remote. When the user explicitly requests another machine, use its configured Rex connection directly and verify its identity and working directory. Never use SSH, SSH tunnels, or SSH-based file transfer to access or control other machines; this rule does not restrict Git SSH authentication. Explicit machine requests take precedence.
 
+Which machine runs the work:
+
+- **Mac (default).** GUI or Apple tooling (Chrome, Pencil, computer use, Xcode) and anything that depends on local files.
+- **VPS (`vps-dev`).** Only when Carlos asks, or for long unattended runs that need only a pushed repository.
+- **Access** is always a Rex connection, never SSH.
+
+Open decision for Carlos: whether Actual Engineering work may run in a container on his personal tailnet. Until he decides, run it on the Mac.
+
+Ticket records are per machine: a ticketed run on `vps-dev` needs its record written on `vps-dev`.
+
 If the requested machine has no Rex sessions, create one persistent primary machine workspace for execution and reuse it. Do not create additional sessions per task or team.
 
 Keep the ordinary sandbox and approval flow. If Rex socket access is denied, request the appropriate tool escalation for the concrete command. If creation times out, inspect sessions and returned IDs before retrying, especially for mutations.
