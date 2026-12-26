@@ -31,8 +31,6 @@ import ticket_guard
 from ticket_guard import Refusal, TicketError
 
 WRITE_TOOLS = ("Edit", "Write", "NotebookEdit")
-# Under $HOME. Only directories inside these are pre-trusted.
-TRUSTED_ROOTS = ("Developer/github", "Developer/gitlab")
 CONFIG_NAME = ".claude.json"
 PROJECTS_KEY = "projects"
 TRUST_KEY = "hasTrustDialogAccepted"
@@ -77,12 +75,6 @@ def checkout(path: Path) -> tuple[Path, Path | None]:
     return top, common.parent if common.name == ".git" else None
 
 
-def trustable(path: Path) -> bool:
-    """Strictly inside a trusted root. Pass a resolved path."""
-    roots = [(Path.home() / root).resolve() for root in TRUSTED_ROOTS]
-    return any(path != root and path.is_relative_to(root) for root in roots)
-
-
 def config_dir() -> Path | None:
     """CLAUDE_CONFIG_DIR, absolute, if set."""
     value = os.environ.get(CONFIG_DIR_ENV)
@@ -116,20 +108,18 @@ def config_lock(*configs: Path) -> Generator[None]:
 
 
 def pre_trust(worktree: Path) -> None:
-    """Record Claude Code's trust for a checkout of ours, so no dialog stops the run.
+    """Record Claude Code's trust for a checkout, so no dialog stops the run.
 
     Only the top of a checkout: trust on a parent folder would cover every
     repository under it. Best effort: the run starts whatever happens here.
     """
     try:
         worktree = worktree.resolve()
-        if not trustable(worktree):
-            return
         top, main = checkout(worktree)
         if top != worktree:
             return
         paths = [worktree]
-        if main and main != worktree and trustable(main):
+        if main and main != worktree:
             paths.append(main)
         link = (config_dir() or Path.home()) / CONFIG_NAME
         # Resolved, so a symlinked config is written through rather than replaced.

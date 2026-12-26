@@ -3,7 +3,7 @@
 Decided 2026-12-22. Implemented in `skills/rex/scripts/`; the full contract is in
 [its README](../../skills/rex/scripts/README.md#ticket-guardrail).
 
-- **Teams:** `ISA`, `MUL`, `AE`, `PER`. Each uses Backlog, Todo, In Progress,
+- **Teams:** any team in the workspace. Each uses Backlog, Todo, In Progress,
   Done, Canceled, Duplicate.
 - **Closed:** Done, Canceled, Duplicate.
 - **Blocked:** the `Blocked` label, because no team has a blocked status.

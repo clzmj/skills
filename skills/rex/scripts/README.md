@@ -36,8 +36,9 @@ in Linear and writes `~/.local/state/agent-tickets/<task id>.json`:
 ```
 
 The guard makes no Linear call and holds no Linear token. A record is valid
-when the task id matches, `ticket_id` is an issue of team `ISA`, `MUL`, `AE` or
-`PER` and `ticket_url` is that issue, `status` is `Backlog`, `Todo` or
+when the task id matches, `ticket_id` is an issue of any team in the workspace
+(a team key of 2 to 10 uppercase letters and digits, starting with a letter,
+then `-` and the issue number) and `ticket_url` is that issue, `status` is `Backlog`, `Todo` or
 `In Progress` (`Done`, `Canceled` and `Duplicate` are closed), and `verified_at` is under 24 hours old
 (`GROKBOT_TICKET_MAX_AGE_HOURS` can only lower the limit). The file must be a
 regular file (not a symlink), owned by you, with no group or other permission
@@ -62,13 +63,14 @@ Code then applies the repository's settings, hooks included, without asking, so
 do not point `rex-run` at code you have not chosen to run. `--review` runs record
 it too, and it outlasts the run.
 
-- Only the top of a git checkout strictly inside `~/Developer/github` or
-  `~/Developer/gitlab` is trusted, deliberately not any path under them: trust on
-  a parent folder would cover every repository below it.
-- A worktree also trusts its main checkout when that is inside them too. Claude
-  Code 2.1.357 keys a worktree's trust on the main checkout: with project allow
-  rules, trusting only the worktree still asked. That entry also covers the
-  repository's other worktrees.
+- Only the top of a git checkout is trusted, wherever it is. A subdirectory, a
+  parent folder or a directory outside git is not: trust on a parent folder would
+  cover every repository below it. So if `$HOME` is itself a checkout, launching
+  into it, or into one of its worktrees, trusts everything under `$HOME`.
+- A worktree also trusts its main checkout. Claude Code 2.1.357 keys a
+  worktree's trust on the main checkout: with project allow rules, trusting only
+  the worktree still asked. That entry also covers the repository's other
+  worktrees.
 - A missing config, or one without a `projects` object, is left as it is.
 
 The brief and `--review-output` directories are granted through `--settings`,

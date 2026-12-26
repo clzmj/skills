@@ -62,8 +62,16 @@ class PreTrustTests(Home):
     def trusted(self, path):
         return self.projects().get(str(path), {}).get("hasTrustDialogAccepted")
 
-    def test_trusts_directories_inside_either_root(self):
-        for relative in ("Developer/github/o/repo", "Developer/gitlab/repo"):
+    def test_trusts_a_checkout_wherever_it_is(self):
+        folder = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(folder.cleanup)
+        for relative in (
+            "Developer/github/o/repo",
+            "Developer/gitlab/repo",
+            "Developer/arch-designs/arch-loom",
+            "elsewhere",
+            Path(folder.name).resolve() / "repo",  # outside $HOME
+        ):
             with self.subTest(relative=relative):
                 path = self.repository(relative)
                 rex_run.pre_trust(path)
@@ -125,23 +133,13 @@ class PreTrustTests(Home):
 
     def test_an_unexpected_failure_does_not_stop_the_launch(self):
         path = self.repository("Developer/github/repo")
-        with patch.object(rex_run, "trustable", side_effect=RuntimeError):
+        with patch.object(rex_run, "checkout", side_effect=RuntimeError):
             self.assert_untouched(path)
 
-    def test_never_trusts_outside_the_roots(self):
-        github = self.repository("Developer/github")
-        self.directory("Developer/gitlab")
-        outside = self.repository("elsewhere")
-        (github / "escape").symlink_to(outside)
-        for path in (
-            github,
-            self.home / "Developer/gitlab",
-            self.home,
-            outside,
-            self.repository("Developer/github-evil/repo"),
-            github / "escape",
-            github / ".." / ".." / "elsewhere",
-        ):
+    def test_does_not_trust_a_directory_outside_git(self):
+        plain = self.directory("plain")
+        (plain / "link").symlink_to(self.repository("repo") / ".git")
+        for path in (self.home, plain, plain / "link"):
             with self.subTest(path=path):
                 self.assert_untouched(path)
 
@@ -218,24 +216,19 @@ class PreTrustTests(Home):
         data = json.loads(moved.read_text())
         self.assertIs(data["projects"][str(path)]["hasTrustDialogAccepted"], True)
 
-    def test_a_worktree_also_trusts_its_repository_inside_the_roots(self):
-        for repository, expected in (
-            ("Developer/github/repo", True),
-            ("elsewhere/repo", None),
+    def test_a_worktree_also_trusts_its_repository_wherever_it_is(self):
+        main = self.directory("Developer/arch-designs/repo")
+        worktree = self.home / "elsewhere" / "wt"
+        for command in (
+            ["init", "-q"],
+            ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"]
+            + ["--allow-empty", "--no-gpg-sign", "-m", "i"],
+            ["worktree", "add", "-q", str(worktree)],
         ):
-            with self.subTest(repository=repository):
-                main = self.directory(repository)
-                worktree = self.home / "Developer/github" / f"wt-{main.parent.name}"
-                for command in (
-                    ["init", "-q"],
-                    ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"]
-                    + ["--allow-empty", "--no-gpg-sign", "-m", "i"],
-                    ["worktree", "add", "-q", str(worktree)],
-                ):
-                    subprocess.run(["git", "-C", str(main), *command], check=True)
-                rex_run.pre_trust(worktree)
-                self.assertIs(self.trusted(worktree), True)
-                self.assertIs(self.trusted(main), expected)
+            subprocess.run(["git", "-C", str(main), *command], check=True)
+        rex_run.pre_trust(worktree)
+        self.assertIs(self.trusted(worktree), True)
+        self.assertIs(self.trusted(main), True)
 
 
 class LaunchScriptTests(Home):

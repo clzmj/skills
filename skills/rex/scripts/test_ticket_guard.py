@@ -31,6 +31,34 @@ OTHER_URL = LINEAR + "PER-8/other"
 PR_OPEN = '[{"url": "u", "state": "OPEN"}]'
 TASK = "demo-task"
 claude_code_warning = installer.claude_code_warning  # unpatched, for its own tests
+VALID_IDENTIFIERS = (
+    "ISA-7",
+    "MUL-7",
+    "AE-7",
+    "PER-7",
+    "LOM-6",
+    "NRT-6",
+    "RVL-6",
+    "A1-12",
+    "ABCDEFGHIJ-1",
+)
+INVALID_IDENTIFIERS = (
+    "lom-6",
+    "Lom-6",
+    "LOM-",
+    "LOM",
+    "LOM-06",
+    "LOM-0",
+    "1AB-6",
+    "ABCDEFGHIJK-1",
+    # A team key is 2 to 10 characters.
+    "A-1",
+    "LO_M-6",
+    "LOM-6x",
+    "xx/LOM-6",
+    "LOM-6-7",
+    "LOM-\u0666",
+)
 
 
 def write_record(home, task=TASK, raw=None, age_hours=0.0, **fields):
@@ -121,9 +149,8 @@ class LauncherTests(Sandbox):
         for value in (
             "nonsense",
             "https://app.example.com/p/4233f9dc5b7981c3ba8dd57a99b94956",
-            "FOO-7",
-            "PER-",
-            "PER-07",
+            *INVALID_IDENTIFIERS,
+            *(f"{LINEAR}{identifier}/a-slug" for identifier in INVALID_IDENTIFIERS),
             "https://evil.example/clzmj/issue/PER-7/x",
             "https://linear.app/other/issue/PER-7/x",
             "http://linear.app/clzmj/issue/PER-7",
@@ -132,14 +159,34 @@ class LauncherTests(Sandbox):
                 self.assert_refused(self.launch(ticket=value), 11, "not a Linear")
 
     def test_accepts_identifier_or_issue_url_for_every_team(self):
-        for team in ("ISA", "MUL", "AE", "PER"):
-            identifier = f"{team}-7"
+        for identifier in VALID_IDENTIFIERS:
             url = f"{LINEAR}{identifier}/a-slug"
             write_record(self.home, ticket_id=identifier, ticket_url=url)
             for value in (identifier, url, f"{LINEAR}{identifier}"):
                 with self.subTest(value=value):
                     result = self.launch(ticket=value)
                     self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_refuses_a_record_whose_ticket_is_not_an_issue(self):
+        for identifier in INVALID_IDENTIFIERS:
+            write_record(
+                self.home,
+                ticket_id=identifier,
+                ticket_url=f"{LINEAR}{identifier}/a-slug",
+            )
+            with self.subTest(identifier=identifier):
+                self.assert_refused(self.launch(ticket=TICKET_ID), 5, "invalid")
+
+    def test_refuses_a_record_whose_url_is_not_its_ticket(self):
+        for url in (
+            f"{LINEAR}RVL-6/a-slug",
+            "https://linear.app/other/issue/LOM-6/a-slug",
+            "https://evil.example/clzmj/issue/LOM-6/a-slug",
+            "http://linear.app/clzmj/issue/LOM-6/a-slug",
+        ):
+            write_record(self.home, ticket_id="LOM-6", ticket_url=url)
+            with self.subTest(url=url):
+                self.assert_refused(self.launch(ticket="LOM-6"), 5, "invalid")
 
     def test_refuses_other_ticket(self):
         write_record(self.home)
