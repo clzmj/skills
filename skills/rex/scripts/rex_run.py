@@ -57,22 +57,57 @@ def directory(value: str, name: str) -> Path:
     return path
 
 
-def checkout(path: Path) -> tuple[Path, Path | None]:
-    """The top of path's checkout, and the main checkout that Claude Code keys its trust on."""
+def git(path: Path, *arguments: str) -> bytes:
+    """Read from the repository that path is in, whatever GIT_* variables say."""
     environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(
+        ["git", "-C", str(path), "-c", "core.fsmonitor=false", *arguments],
+        env=environment,
+        capture_output=True,
+        check=True,
+        timeout=10,
+    ).stdout
+
+
+def checkout(path: Path) -> tuple[Path, Path | None]:
+    """The top of path's checkout, and the folder of its common .git directory.
+
+    That folder need not be a checkout: see is_main_checkout.
+    """
     top, common = (
-        Path(line).resolve()
-        for line in subprocess.run(
-            ["git", "-C", str(path), "rev-parse", "--path-format=absolute"]
-            + ["--show-toplevel", "--git-common-dir"],
-            env=environment,
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=10,
-        ).stdout.splitlines()
+        Path(os.fsdecode(line)).resolve()
+        for line in git(
+            path,
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+        ).splitlines()
     )
     return top, common.parent if common.name == ".git" else None
+
+
+def is_main_checkout(path: Path) -> bool:
+    """Whether the files of path's .git directory are checked out in path.
+
+    Not so beside a bare repository, where git finds no work tree. Beside a
+    --separate-git-dir one git names path as a work tree anyway, so one tracked
+    file must also be the very file the index recorded.
+    """
+    try:
+        top = os.fsdecode(git(path, "rev-parse", "--show-toplevel").rstrip(b"\n"))
+        if Path(top).resolve() != path:
+            return False
+        # "H": tracked and not marked skip-worktree or assume-unchanged.
+        tracked = {
+            entry[2:]
+            for entry in git(path, "ls-files", "-v", "-z").split(b"\0")
+            if entry.startswith(b"H ")
+        }
+        changed = git(path, "diff-files", "--name-only", "-z").split(b"\0")
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(tracked.difference(changed))
 
 
 def config_dir() -> Path | None:
@@ -119,7 +154,7 @@ def pre_trust(worktree: Path) -> None:
         if top != worktree:
             return
         paths = [worktree]
-        if main and main != worktree:
+        if main and main != worktree and is_main_checkout(main):
             paths.append(main)
         link = (config_dir() or Path.home()) / CONFIG_NAME
         # Resolved, so a symlinked config is written through rather than replaced.

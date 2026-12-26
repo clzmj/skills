@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import shlex
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -216,19 +217,78 @@ class PreTrustTests(Home):
         data = json.loads(moved.read_text())
         self.assertIs(data["projects"][str(path)]["hasTrustDialogAccepted"], True)
 
+    def git(self, path, *arguments):
+        identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "-C", str(path), *identity, *arguments], check=True)
+
+    def commit(self, path):
+        (path / "tracked").write_text("x")
+        self.git(path, "add", "tracked")
+        self.git(path, "commit", "-q", "--no-gpg-sign", "-m", "i")
+
+    def add_worktree(self, repository, relative):
+        path = self.home / relative
+        self.git(repository, "worktree", "add", "-q", "-b", path.name, str(path))
+        return path
+
+    def bare_repository(self, relative):
+        source = self.repository("source")
+        self.commit(source)
+        path = self.home / relative
+        self.git(source, "clone", "-q", "--bare", str(source), str(path))
+        return path
+
+    def assert_trusts_only(self, launched, *expected):
+        rex_run.pre_trust(launched)
+        self.assertEqual(set(self.projects()), {str(path) for path in expected})
+
     def test_a_worktree_also_trusts_its_repository_wherever_it_is(self):
-        main = self.directory("Developer/arch-designs/repo")
-        worktree = self.home / "elsewhere" / "wt"
-        for command in (
-            ["init", "-q"],
-            ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"]
-            + ["--allow-empty", "--no-gpg-sign", "-m", "i"],
-            ["worktree", "add", "-q", str(worktree)],
-        ):
-            subprocess.run(["git", "-C", str(main), *command], check=True)
-        rex_run.pre_trust(worktree)
-        self.assertIs(self.trusted(worktree), True)
-        self.assertIs(self.trusted(main), True)
+        main = self.repository("Developer/arch-designs/repo")
+        self.commit(main)
+        worktree = self.add_worktree(main, "elsewhere/wt")
+        self.assert_trusts_only(worktree, worktree, main)
+
+    def test_trusts_home_when_home_is_the_checkout(self):
+        self.git(self.home, "init", "-q")
+        self.commit(self.home)
+        self.assert_trusts_only(self.home, self.home)
+
+    def test_a_bare_dot_git_does_not_make_its_folder_trusted(self):
+        for folder in ("proj", "."):  # "." puts the bare repository in $HOME.
+            with self.subTest(folder=folder):
+                self.write({"projects": {}})
+                bare = self.bare_repository(Path(folder) / ".git")
+                worktree = self.add_worktree(bare, f"trees/{bare.parent.name}")
+                self.assert_trusts_only(worktree, worktree)
+                shutil.rmtree(bare)
+                shutil.rmtree(self.home / "source")
+
+    def test_a_separate_git_dir_does_not_make_its_folder_trusted(self):
+        for folder in ("store", "."):  # "." puts the git directory in $HOME.
+            with self.subTest(folder=folder):
+                self.write({"projects": {}})
+                real = self.directory(f"real/{len(folder)}")
+                git_dir = self.home / folder / ".git"
+                git_dir.parent.mkdir(exist_ok=True)
+                self.git(real, "init", "-q", f"--separate-git-dir={git_dir}")
+                self.commit(real)
+                # The same name and content is still not the file git checked out.
+                (git_dir.parent / "tracked").write_text("x")
+                worktree = self.add_worktree(real, f"trees/{len(folder)}")
+                self.assert_trusts_only(worktree, worktree)
+                shutil.rmtree(git_dir)
+
+    def test_a_repository_that_cannot_be_checked_still_trusts_the_worktree(self):
+        main = self.repository("repo")
+        self.commit(main)
+        worktree = self.add_worktree(main, "wt")
+        (main / ".git/index").write_bytes(b"not an index")
+        self.assert_trusts_only(worktree, worktree)
+
+    def test_records_a_symlinked_checkout_under_its_resolved_path(self):
+        path = self.repository("repo")
+        (self.home / "link").symlink_to(path)
+        self.assert_trusts_only(self.home / "link", path)
 
 
 class LaunchScriptTests(Home):
