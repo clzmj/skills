@@ -88,26 +88,25 @@ def checkout(path: Path) -> tuple[Path, Path | None]:
 
 
 def is_main_checkout(path: Path) -> bool:
-    """Whether the files of path's .git directory are checked out in path.
+    """Whether git names path, the folder of a .git directory, as a work tree.
 
-    Not so beside a bare repository, where git finds no work tree. Beside a
-    --separate-git-dir one git names path as a work tree anyway, so one tracked
-    file must also be the very file the index recorded.
+    Not so beside a bare repository, or where core.worktree points elsewhere.
+    The state of the files does not matter.
     """
     try:
         top = os.fsdecode(git(path, "rev-parse", "--show-toplevel").rstrip(b"\n"))
-        if Path(top).resolve() != path:
-            return False
-        # "H": tracked and not marked skip-worktree or assume-unchanged.
-        tracked = {
-            entry[2:]
-            for entry in git(path, "ls-files", "-v", "-z").split(b"\0")
-            if entry.startswith(b"H ")
-        }
-        changed = git(path, "diff-files", "--name-only", "-z").split(b"\0")
+        return Path(top).resolve() == path
     except (OSError, subprocess.SubprocessError):
         return False
-    return bool(tracked.difference(changed))
+
+
+def is_utf8(path: Path) -> bool:
+    """Whether path can be written to the config, which is UTF-8."""
+    try:
+        str(path).encode()
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def config_dir() -> Path | None:
@@ -156,6 +155,8 @@ def pre_trust(worktree: Path) -> None:
         paths = [worktree]
         if main and main != worktree and is_main_checkout(main):
             paths.append(main)
+        # One path the config cannot hold must not lose the other its trust.
+        paths = [path for path in paths if is_utf8(path)]
         link = (config_dir() or Path.home()) / CONFIG_NAME
         # Resolved, so a symlinked config is written through rather than replaced.
         config = link.resolve()

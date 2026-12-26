@@ -6,7 +6,7 @@ and create them with the Linear MCP. Create issues only when Carlos asks.
 ## Teams and projects
 
 The table is not a limit: the ticket guard accepts any team in the workspace
-whose key is 2 to 10 characters.
+whose key is 2 to 10 characters, starting with a letter.
 
 | Team | Name | Projects |
 | --- | --- | --- |

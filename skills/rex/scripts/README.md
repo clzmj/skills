@@ -68,23 +68,23 @@ say) is already trusted.
 
 - Only the top of a git checkout is trusted, wherever it is. A subdirectory, a
   parent folder or a directory outside git is not: trust on a parent folder would
-  cover every repository below it. So if `$HOME` is itself a checkout, launching
-  into it, or into one of its worktrees, trusts everything under `$HOME`.
+  cover every repository below it. So if `$HOME` or `/` is itself a checkout,
+  launching into it, or into one of its worktrees, trusts everything under it.
 - A worktree also trusts its main checkout. Claude Code 2.1.357 keys a
   worktree's trust on the main checkout: with project allow rules, trusting only
   the worktree still asked. That entry also covers the repository's other
   worktrees.
-- The main checkout is recorded only if it is the top of a work tree and at
-  least one tracked file there is unchanged since git's index saw it. So a folder
-  holding a bare or `--separate-git-dir` repository is not trusted. A real main
-  checkout is skipped too if it tracks no file, or was copied and `git status`
-  has not run in it since.
+- The main checkout is the folder holding the `.git` directory, recorded when
+  git names that folder as a work tree, whatever state its files are in. This
+  includes a `--separate-git-dir=<dir>/.git` repository, where git names `<dir>`.
+  A folder holding a bare `.git`, or one whose `core.worktree` points elsewhere,
+  is not recorded for its worktrees.
 - **Exception: Claude Code still asks** in a worktree whose main repository is
-  bare, has a separate git directory or is a submodule; only the worktree is
-  recorded. Claude Code 2.1.358 keys trust for a bare `proj/.git` on `proj`, for
-  a `--separate-git-dir=<dir>/.git` on `<dir>`, and for a bare `repo.git` or a
-  differently named separate git directory on that directory itself. Submodule
-  worktrees were not checked.
+  bare, is a submodule or has a separate git directory not named `.git`; only the
+  worktree is recorded. Claude Code 2.1.358 keys trust for a bare `proj/.git` on
+  `proj`, and for a bare `repo.git` or a differently named separate git directory
+  on that directory itself. Submodule worktrees were not checked.
+- A path that is not valid UTF-8 is not recorded.
 - A missing config, or one without a `projects` object, is left as it is.
 
 The brief and `--review-output` directories are granted through `--settings`,
