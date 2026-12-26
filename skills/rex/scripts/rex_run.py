@@ -31,8 +31,6 @@ import ticket_guard
 from ticket_guard import Refusal, TicketError
 
 WRITE_TOOLS = ("Edit", "Write", "NotebookEdit")
-# Under $HOME. Only directories inside these are pre-trusted.
-TRUSTED_ROOTS = ("Developer/github", "Developer/gitlab")
 CONFIG_NAME = ".claude.json"
 PROJECTS_KEY = "projects"
 TRUST_KEY = "hasTrustDialogAccepted"
@@ -59,28 +57,56 @@ def directory(value: str, name: str) -> Path:
     return path
 
 
-def checkout(path: Path) -> tuple[Path, Path | None]:
-    """The top of path's checkout, and the main checkout that Claude Code keys its trust on."""
+def git(path: Path, *arguments: str) -> bytes:
+    """Read from the repository that path is in, whatever GIT_* variables say."""
     environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(
+        ["git", "-C", str(path), "-c", "core.fsmonitor=false", *arguments],
+        env=environment,
+        capture_output=True,
+        check=True,
+        timeout=10,
+    ).stdout
+
+
+def checkout(path: Path) -> tuple[Path, Path | None]:
+    """The top of path's checkout, and the folder of its common .git directory.
+
+    That folder need not be a checkout: see is_main_checkout.
+    """
     top, common = (
-        Path(line).resolve()
-        for line in subprocess.run(
-            ["git", "-C", str(path), "rev-parse", "--path-format=absolute"]
-            + ["--show-toplevel", "--git-common-dir"],
-            env=environment,
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=10,
-        ).stdout.splitlines()
+        Path(os.fsdecode(line)).resolve()
+        for line in git(
+            path,
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+        ).splitlines()
     )
     return top, common.parent if common.name == ".git" else None
 
 
-def trustable(path: Path) -> bool:
-    """Strictly inside a trusted root. Pass a resolved path."""
-    roots = [(Path.home() / root).resolve() for root in TRUSTED_ROOTS]
-    return any(path != root and path.is_relative_to(root) for root in roots)
+def is_main_checkout(path: Path) -> bool:
+    """Whether git names path, the folder of a .git directory, as a work tree.
+
+    Not so beside a bare repository, or where core.worktree points elsewhere.
+    The state of the files does not matter.
+    """
+    try:
+        top = os.fsdecode(git(path, "rev-parse", "--show-toplevel").rstrip(b"\n"))
+        return Path(top).resolve() == path
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def is_utf8(path: Path) -> bool:
+    """Whether path can be written to the config, which is UTF-8."""
+    try:
+        str(path).encode()
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def config_dir() -> Path | None:
@@ -116,21 +142,21 @@ def config_lock(*configs: Path) -> Generator[None]:
 
 
 def pre_trust(worktree: Path) -> None:
-    """Record Claude Code's trust for a checkout of ours, so no dialog stops the run.
+    """Record Claude Code's trust for a checkout, so no dialog stops the run.
 
     Only the top of a checkout: trust on a parent folder would cover every
     repository under it. Best effort: the run starts whatever happens here.
     """
     try:
         worktree = worktree.resolve()
-        if not trustable(worktree):
-            return
         top, main = checkout(worktree)
         if top != worktree:
             return
         paths = [worktree]
-        if main and main != worktree and trustable(main):
+        if main and main != worktree and is_main_checkout(main):
             paths.append(main)
+        # One path the config cannot hold must not lose the other its trust.
+        paths = [path for path in paths if is_utf8(path)]
         link = (config_dir() or Path.home()) / CONFIG_NAME
         # Resolved, so a symlinked config is written through rather than replaced.
         config = link.resolve()

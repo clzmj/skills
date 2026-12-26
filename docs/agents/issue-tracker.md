@@ -5,6 +5,9 @@ and create them with the Linear MCP. Create issues only when Carlos asks.
 
 ## Teams and projects
 
+The table is not a limit: the ticket guard accepts any team in the workspace
+whose key is 2 to 10 characters, starting with a letter.
+
 | Team | Name | Projects |
 | --- | --- | --- |
 | `ISA` | Isabel | Core v1, Integrations, Nonprofits (Donatarias), Pricing & Unit Economics, Own PAC |
@@ -16,7 +19,7 @@ This repository's issues are in team `PER`, project `skills`.
 
 ## Statuses
 
-Every team has the same workflow:
+Every team must have this workflow:
 
 | Status | Meaning |
 | --- | --- |

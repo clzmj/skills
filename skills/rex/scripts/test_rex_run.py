@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import shlex
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -62,8 +63,16 @@ class PreTrustTests(Home):
     def trusted(self, path):
         return self.projects().get(str(path), {}).get("hasTrustDialogAccepted")
 
-    def test_trusts_directories_inside_either_root(self):
-        for relative in ("Developer/github/o/repo", "Developer/gitlab/repo"):
+    def test_trusts_a_checkout_wherever_it_is(self):
+        folder = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(folder.cleanup)
+        for relative in (
+            "Developer/github/o/repo",
+            "Developer/gitlab/repo",
+            "Developer/arch-designs/arch-loom",
+            "elsewhere",
+            Path(folder.name).resolve() / "repo",  # outside $HOME
+        ):
             with self.subTest(relative=relative):
                 path = self.repository(relative)
                 rex_run.pre_trust(path)
@@ -125,23 +134,13 @@ class PreTrustTests(Home):
 
     def test_an_unexpected_failure_does_not_stop_the_launch(self):
         path = self.repository("Developer/github/repo")
-        with patch.object(rex_run, "trustable", side_effect=RuntimeError):
+        with patch.object(rex_run, "checkout", side_effect=RuntimeError):
             self.assert_untouched(path)
 
-    def test_never_trusts_outside_the_roots(self):
-        github = self.repository("Developer/github")
-        self.directory("Developer/gitlab")
-        outside = self.repository("elsewhere")
-        (github / "escape").symlink_to(outside)
-        for path in (
-            github,
-            self.home / "Developer/gitlab",
-            self.home,
-            outside,
-            self.repository("Developer/github-evil/repo"),
-            github / "escape",
-            github / ".." / ".." / "elsewhere",
-        ):
+    def test_does_not_trust_a_directory_outside_git(self):
+        plain = self.directory("plain")
+        (plain / "link").symlink_to(self.repository("repo") / ".git")
+        for path in (self.home, plain, plain / "link"):
             with self.subTest(path=path):
                 self.assert_untouched(path)
 
@@ -218,24 +217,160 @@ class PreTrustTests(Home):
         data = json.loads(moved.read_text())
         self.assertIs(data["projects"][str(path)]["hasTrustDialogAccepted"], True)
 
-    def test_a_worktree_also_trusts_its_repository_inside_the_roots(self):
-        for repository, expected in (
-            ("Developer/github/repo", True),
-            ("elsewhere/repo", None),
+    def git(self, path, *arguments):
+        identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "-C", str(path), *identity, *arguments], check=True)
+
+    def commit(self, path):
+        (path / "tracked").write_text("x")
+        self.git(path, "add", "tracked")
+        self.git(path, "commit", "-q", "--no-gpg-sign", "-m", "i")
+
+    def add_worktree(self, repository, relative):
+        path = self.home / relative
+        self.git(repository, "worktree", "add", "-q", "-b", path.name, str(path))
+        return path
+
+    def bare_repository(self, relative):
+        source = self.repository("source")
+        self.commit(source)
+        path = self.home / relative
+        self.git(source, "clone", "-q", "--bare", str(source), str(path))
+        return path
+
+    def assert_trusts_only(self, launched, *expected):
+        rex_run.pre_trust(launched)
+        self.assertEqual(set(self.projects()), {str(path) for path in expected})
+
+    def test_a_worktree_also_trusts_its_repository_wherever_it_is(self):
+        main = self.repository("Developer/arch-designs/repo")
+        self.commit(main)
+        worktree = self.add_worktree(main, "elsewhere/wt")
+        self.assert_trusts_only(worktree, worktree, main)
+
+    def test_trusts_home_when_home_is_the_checkout(self):
+        self.git(self.home, "init", "-q")
+        self.commit(self.home)
+        self.assert_trusts_only(self.home, self.home)
+
+    def test_a_bare_dot_git_does_not_make_its_folder_trusted(self):
+        for folder in ("proj", "."):  # "." puts the bare repository in $HOME.
+            with self.subTest(folder=folder):
+                self.write({"projects": {}})
+                bare = self.bare_repository(Path(folder) / ".git")
+                worktree = self.add_worktree(bare, f"trees/{bare.parent.name}")
+                self.assert_trusts_only(worktree, worktree)
+                shutil.rmtree(bare)
+                shutil.rmtree(self.home / "source")
+
+    def test_a_separate_git_dir_named_dot_git_trusts_its_folder(self):
+        # git names the folder as a work tree, and launching into it trusts it.
+        real = self.directory("real")
+        store = self.directory("store")
+        self.git(real, "init", "-q", f"--separate-git-dir={store / '.git'}")
+        self.commit(real)
+        worktree = self.add_worktree(real, "wt")
+        self.assert_trusts_only(worktree, worktree, store)
+
+    def test_trusts_a_main_checkout_whatever_state_its_files_are_in(self):
+        def empty(main):
+            self.git(main, "rm", "-q", "tracked")
+            self.git(main, "commit", "-q", "--no-gpg-sign", "-m", "empty")
+
+        def unborn(main):
+            self.git(main, "symbolic-ref", "HEAD", "refs/heads/unborn")
+            (main / ".git/index").unlink()
+            (main / "tracked").unlink()
+
+        def modified(main):
+            (main / "tracked").write_text("changed")
+
+        def deleted(main):
+            (main / "tracked").unlink()
+
+        def skip_worktree(main):
+            self.git(main, "update-index", "--skip-worktree", "tracked")
+
+        def assume_unchanged(main):
+            self.git(main, "update-index", "--assume-unchanged", "tracked")
+
+        def touched(main):
+            os.utime(main / "tracked", (0, 0))
+
+        def broken_submodule(main):
+            (main / "tracked").write_text("changed")
+            head = "1" * 40
+            self.git(main, "update-index", "--add", "--cacheinfo", f"160000,{head},sub")
+            (main / "sub").mkdir()
+            (main / "sub/.git").write_text("gitdir: /nonexistent\n")
+
+        def sparse(main):
+            self.git(main, "sparse-checkout", "set", "--no-cone", "/absent")
+            self.assertFalse((main / "tracked").exists())
+
+        for state in (
+            empty,
+            unborn,
+            modified,
+            deleted,
+            skip_worktree,
+            assume_unchanged,
+            touched,
+            broken_submodule,
+            sparse,
         ):
-            with self.subTest(repository=repository):
-                main = self.directory(repository)
-                worktree = self.home / "Developer/github" / f"wt-{main.parent.name}"
-                for command in (
-                    ["init", "-q"],
-                    ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"]
-                    + ["--allow-empty", "--no-gpg-sign", "-m", "i"],
-                    ["worktree", "add", "-q", str(worktree)],
-                ):
-                    subprocess.run(["git", "-C", str(main), *command], check=True)
-                rex_run.pre_trust(worktree)
-                self.assertIs(self.trusted(worktree), True)
-                self.assertIs(self.trusted(main), expected)
+            with self.subTest(state=state.__name__):
+                self.write({"projects": {}})
+                main = self.repository(f"{state.__name__}/main")
+                self.commit(main)
+                worktree = self.add_worktree(
+                    main, f"{state.__name__}/wt-{state.__name__}"
+                )
+                state(main)
+                self.assert_trusts_only(worktree, worktree, main)
+
+    def test_trusts_a_copied_checkout_with_stale_index_stat_data(self):
+        source = self.repository("source")
+        self.commit(source)
+        main = self.home / "copy"
+        shutil.copytree(source, main)
+        worktree = self.add_worktree(main, "wt")
+        self.assert_trusts_only(worktree, worktree, main)
+
+    def test_does_not_trust_a_main_folder_whose_work_tree_is_elsewhere(self):
+        main = self.repository("main")
+        self.commit(main)
+        worktree = self.add_worktree(main, "wt")
+        self.git(main, "config", "core.worktree", str(self.directory("other")))
+        self.assert_trusts_only(worktree, worktree)
+
+    def test_a_repository_that_cannot_be_checked_still_trusts_the_worktree(self):
+        main = self.repository("repo")
+        self.commit(main)
+        worktree = self.add_worktree(main, "wt")
+        read = rex_run.git
+
+        def fail_in_main(path, *arguments):
+            if path == main:
+                raise subprocess.TimeoutExpired("git", 10)
+            return read(path, *arguments)
+
+        with patch.object(rex_run, "git", fail_in_main):
+            self.assert_trusts_only(worktree, worktree)
+
+    def test_a_main_path_that_is_not_utf8_keeps_the_worktree_trusted(self):
+        try:
+            main = self.repository(os.fsdecode(b"ma\xffin"))
+        except OSError:
+            self.skipTest("the filesystem refuses names that are not UTF-8")
+        self.commit(main)
+        worktree = self.add_worktree(main, "wt")
+        self.assert_trusts_only(worktree, worktree)
+
+    def test_records_a_symlinked_checkout_under_its_resolved_path(self):
+        path = self.repository("repo")
+        (self.home / "link").symlink_to(path)
+        self.assert_trusts_only(self.home / "link", path)
 
 
 class LaunchScriptTests(Home):

@@ -64,16 +64,9 @@ LINEAR_WORKSPACE = "clzmj"
 TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}")
 
 
-class TeamKey(StrEnum):
-    """Linear teams whose issues may drive a run."""
-
-    ISABEL = "ISA"
-    MULTIPLICA = "MUL"
-    ACTUAL_ENGINEERING = "AE"
-    PERSONAL = "PER"
-
-
-ISSUE_ID = re.compile(rf"(?:{'|'.join(TeamKey)})-[1-9][0-9]*")
+# A Linear team key, then the issue number. Any team in the workspace may drive a
+# run; the verified record is what says the ticket is real.
+ISSUE_ID = re.compile(r"[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*")
 
 
 class TicketStatus(StrEnum):

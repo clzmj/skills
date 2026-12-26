@@ -1,10 +1,12 @@
 # Decision: Linear ticket record (PER-41)
 
-Decided 2026-12-22. Implemented in `skills/rex/scripts/`; the full contract is in
+Decided 2026-12-22; teams amended 2026-12-26 (PER-53). Implemented in
+`skills/rex/scripts/`; the full contract is in
 [its README](../../skills/rex/scripts/README.md#ticket-guardrail).
 
-- **Teams:** `ISA`, `MUL`, `AE`, `PER`. Each uses Backlog, Todo, In Progress,
-  Done, Canceled, Duplicate.
+- **Teams:** any team in the workspace with a key of 2 to 10 characters. Each
+  must use the statuses Backlog, Todo, In Progress, Done, Canceled, Duplicate; a
+  record with any other status is refused.
 - **Closed:** Done, Canceled, Duplicate.
 - **Blocked:** the `Blocked` label, because no team has a blocked status.
 - **Record:** `~/.local/state/agent-tickets/<GROKBOT_TASK_ID>.json`, owner-only,
