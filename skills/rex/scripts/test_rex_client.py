@@ -12,6 +12,38 @@ import rex_client as client
 
 
 class RexClientTests(unittest.TestCase):
+    def bundle(self, home, version):
+        binary = home / client.BUNDLED_REX.replace("*", version)
+        binary.parent.mkdir(parents=True)
+        binary.touch(mode=0o755)
+        return str(binary)
+
+    def test_the_binary_is_rex_bin_then_path_then_the_newest_app_bundle(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            self.bundle(home, "999")
+            newest = self.bundle(home, "2522")
+            with (
+                patch.object(client.Path, "home", return_value=home),
+                patch.dict(client.os.environ, {"REX_BIN": "/opt/rex"}),
+                patch.object(client.shutil, "which", return_value="/bin/rex"),
+            ):
+                self.assertEqual(client.rex_binary(), "/opt/rex")
+                del client.os.environ["REX_BIN"]
+                self.assertEqual(client.rex_binary(), "/bin/rex")
+                client.shutil.which.return_value = None
+                self.assertEqual(client.rex_binary(), newest)
+
+    def test_no_binary_anywhere_is_an_error(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(client.Path, "home", return_value=Path(folder)),
+            patch.dict(client.os.environ, {}, clear=True),
+            patch.object(client.shutil, "which", return_value=None),
+        ):
+            with self.assertRaises(RuntimeError):
+                client.rex_binary()
+
     def test_remote_default_cannot_be_inherited(self):
         result = client.subprocess.CompletedProcess(
             [], 0, '{"endpoint":"unix:///run/user/1001/rex/server.sock"}', ""

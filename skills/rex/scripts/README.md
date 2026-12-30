@@ -1,6 +1,6 @@
 # Rex runtime
 
-Independent uv-managed helpers for the installed Rex CLI. They cover Claude Code runs in Rex tabs (`rex-run`), the Grok Bot callback and closing a finished run's tab. [POLICY.md](POLICY.md) covers other machines and run tabs; [COORDINATION.md](COORDINATION.md) covers delegation, model roles and the session registry.
+Independent uv-managed helpers for the installed Rex CLI. They cover Claude Code runs in Rex tabs (`rex-run`), the Grok Bot callback and closing finished runs' tabs. [POLICY.md](POLICY.md) covers other machines and run tabs; [COORDINATION.md](COORDINATION.md) covers delegation, model roles and the session registry.
 
 Install from this skill with `uv run --script scripts/install_hooks.py` (optionally `--agents claude-code`). It manages Rex hooks, their coordination instruction block and, for `claude-code`, the Rex Claude subagents. Codex is dropped: a Codex host gets only the question hooks and the coordination block. Every install also removes the `rex_visible.py` and `codex_sessions.py` hooks and the "Visible terminal work" block that older installs added, after backing up each changed file. Files an older install copied into the runtime directory are left in place. The runtime runs from `~/.local/share/agent-tooling/rex`. Mutable state lives in `~/.local/state/rex-visible` (override with `REX_VISIBLE_STATE_DIR`) so skill updates preserve session bindings, receipts, and the local coordination database. Neither state nor transcripts belong in Git.
 
@@ -128,7 +128,7 @@ still reported; ticketed launches clear an inherited marker. The run needs no
 record, and `ticket_guard.py` restricts it:
 
 - `Edit`, `Write` and `NotebookEdit` are denied, so it cannot write
-  `DONE.md` and its tab is closed by hand.
+  `DONE.md`; its tab stays until the [reaper](#scheduled-reaper) or you close it.
 - `Monitor` and `PowerShell` ask for permission, and so does `Bash` unless
   `ticket_guard.read_only` recognises every command in it: a shell command can
   write files, so approve only commands that change nothing. Recognised commands
@@ -377,7 +377,141 @@ block), `background`, `not_clean_stop`, `already_attempted`, `no_done`,
 `no_stop_summary`, `resumed`, `stopped_by_hook`, `version_mismatch` (hook and
 closer from different installs), `start_failed`, `rex_unavailable`, `close_failed`, or `already_gone` (closed: no
 session holds the block). Runs without the opt-in and child Stops write none.
-A kept tab is not retried by `retry`; close it by hand.
+A kept tab is not retried by `retry`; the reaper below may still close it.
+
+### Scheduled reaper
+
+`reap_blocks.py` closes the tabs the closer above leaves behind. When one of its
+own closes leaves a Rex session with no block and no other window, it removes
+that session too.
+[Empty windows and sessions](#empty-windows-and-sessions) left any other way go
+on a later run.
+
+It runs every 10 minutes: a systemd user timer (`rex-reaper.timer`), or on macOS the launchd agent
+`com.clzmj.rex-reaper`. `install_hooks.py` writes and loads it when `--agents` includes `claude-code`.
+
+```sh
+uv run --script ~/.local/share/agent-tooling/rex/reap_blocks.py --dry-run  # what and why
+```
+
+`rex-run` writes a run record to `~/.local/state/rex-visible/runs/`. Without one,
+only [orphan shells](#orphan-shells), [exited panes](#exited-panes) and
+[empty windows and sessions](#empty-windows-and-sessions) close. A block with a
+record closes only when all of these hold:
+
+- Every session the callback recorded on it is completed or ended, and no
+  `QUESTION.md` was written since launch. Once the pane has exited only the run's
+  own session counts. On a live pane a subagent row stuck at running, waiting or
+  failed keeps the tab, because it cannot be told from one still working: close
+  that tab by hand.
+- The pane has exited, or shows Claude Code's input box, empty or with only its
+  gray suggestion, and a footer naming no running or counted work. The footer is
+  one line, or a custom status line followed by the `⏵⏵`/`⏸` mode line, where
+  only the mode line is searched for work. Anything else, permission prompts
+  included, is kept.
+- A ticket run: the Linear ticket is Done or Canceled, or the PR/MR of the branch
+  checked out at launch was merged or closed since the launch, at the worktree's
+  current head, with none open (a head moved on the server and not pulled keeps
+  the tab), and the run has been idle for 10 minutes. A review or unticketed
+  run: idle for 30 minutes.
+
+The Rex CLI is `REX_BIN` when set, else `rex` on `PATH`, else the newest one
+inside the Mac app. The timer does not inherit `REX_BIN`. A block is on this host
+when its `host_id` matches the server's (`server.status`). A kept item that hit an
+error prints `error <type>: <message>`.
+
+A recorded run has been idle since the later of its last hook and the last input
+or output on its terminal, so typing keeps the tab. Where the
+terminal cannot be seen (the pane exited, or runs on another host) the last hook
+counts alone. A pane is judged from its live screen; the scrollback is never read
+for that.
+
+A failed lookup keeps the block. PR/MR state comes from the host's `gh` or `glab`
+login (SSH host aliases are resolved with `ssh -G`), so a removed worktree or a
+run launched on the default branch has none.
+
+**PR/MR state is the signal for finished tickets.** The hosts have no
+`LINEAR_API_KEY`, by design, so a ticket that is Done with no merged or closed
+PR/MR closes nothing. The reaper asks Linear only if that variable is set.
+
+#### What stays whatever its verdict
+
+These override every rule above and below. They are checked before the pane is
+looked at, so a protected pane is never captured or saved, and again right before
+the close. A block is kept if they cannot be read.
+
+- `home_window`: a window labelled `home`, and every pane in it.
+- `caller_window`: the window of the pane the reaper was run from (`REX_BLOCK`).
+  The timer runs from none.
+- `focused`: the focused pane of the active window, in a session that a client is
+  attached to, however long it has been idle. Its neighbours and every other tab
+  close as usual.
+
+Rex does not say what each client is displaying, only which sessions it is
+attached to, so every attached session's focused pane is kept, one on screen or
+not. A window that names no focused pane counts as focus.
+
+#### Orphan shells
+
+A block with no run record and a running program closes only when it is an idle
+default shell, all of:
+
+- A terminal block on the server's own host, still labelled `shell`.
+- The process the terminal started is itself in the foreground, in the home
+  folder, and is a `zsh`: named `zsh` or `-zsh`, or named `login` while running
+  `/bin/zsh`. On a Mac the terminal starts `/usr/bin/login`, which runs the
+  shell: then the foreground must be `zsh` with argv0 `-zsh`, login's own child,
+  and `login` does not count as a job.
+- No other process is its child or uses its terminal, so no background, stopped
+  or disowned job.
+- The last line is a bare prompt (`▲`, `❯`, or a `%` prompt), so nothing is typed.
+  Other prompt themes are kept.
+- Nothing read or written on its terminal for 60 minutes.
+
+A `ctrl` window gets no special treatment: its idle shell closes by the same
+rules, and a running command or job keeps it.
+
+#### Exited panes
+
+A terminal block with no run record whose program has exited closes whatever its
+label, 30 minutes after a run first saw it exited. Rex does not say when a
+program exited, so the wait starts at that first sighting, and starts over if the
+pane's screen changes. A background process that outlived an exited program is
+not detected: Rex gives no process to check.
+
+#### Empty windows and sessions
+
+A window holding no block, and a session with no window and no block at all,
+close when a second run still finds them that way, normally 10 minutes later. A
+session with a block outside every window is kept. Sightings are kept in
+`~/.local/state/rex-visible/reaper-sightings.json`; a `--dry-run` writes none, so
+on a fresh host it reports these, and exited panes, as `too_recent`.
+
+#### Rebalancing
+
+After closing a block, the reaper gives the panes left in that window even
+widths and heights, as cmd+shift+R does (`rex_balance.py`). Floating panes are
+not resized. A failure is logged and the close stands.
+
+#### What is kept of a closed tab
+
+Before any block closes, its screen and scrollback are saved to
+`~/.local/state/rex/reaped/<block>.txt`, readable by the owner only because
+terminals can show private output. If saving fails the block stays. Nothing
+prunes that folder.
+
+**For a Claude Code tab that is usually only its last screen**: Claude redraws in
+place, so Rex has no scrollback of the conversation. The full history is Claude's
+own transcript, `~/.claude/projects/<folder>/<session-id>.jsonl`
+(`claude --resume` in the run's folder lists them).
+
+Each close is logged to `~/.local/state/rex/reaper.log`, as `closing` before the
+attempt and `closed` after it, or `could not close` with the error. On macOS errors go to `reaper.err.log` beside it;
+on Linux to the journal (`journalctl --user -u rex-reaper`). To stop the reaper:
+`systemctl --user disable --now rex-reaper.timer`, or on macOS
+`launchctl bootout gui/$(id -u)/com.clzmj.rex-reaper` and delete the plist from
+`~/Library/LaunchAgents`. Reinstalling turns it on again. On Linux the timer only
+runs while the user is logged in unless lingering is on (`loginctl enable-linger`).
 
 Only the root posts `run_finished`
 (`completed` or `failed`). A root

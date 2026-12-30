@@ -10,6 +10,9 @@ With claude-code selected, also install the Rex Claude subagents.
 
 import argparse
 import json
+import os
+import plistlib
+import pwd
 import re
 import shlex
 import shutil
@@ -36,6 +39,11 @@ RESTORE_RECORD = "rex-run.restore"
 # Hooks and the instruction block that older installs added; every install removes them.
 RETIRED_SCRIPTS = ("rex_visible.py", "codex_sessions.py")
 RETIRED_BLOCK = "rex-visible"
+# reap_blocks.py's schedule: a systemd user timer, or a launchd agent on macOS.
+REAPER_UNIT = "rex-reaper"
+REAPER_LABEL = "com.clzmj.rex-reaper"
+REAPER_MINUTES = 10
+REAPER_ERRORS = ".local/state/rex/reaper.err.log"
 
 
 class QuestionEscalation(StrEnum):
@@ -453,6 +461,89 @@ def install_launcher(home, runtime, uv):
     return changed
 
 
+def reaper_files(home, runtime, uv):
+    """The schedule files of this platform and their content."""
+    words = [uv, "run", "--script", str(runtime / "reap_blocks.py")]
+    # A timer's PATH is bare. Only the tools' folders: the installer's own PATH
+    # holds throwaway entries, such as uv's environment for this script.
+    tools = (shutil.which(name) for name in ("rex", "gh", "glab", "git"))
+    folders = [str(Path(tool).parent) for tool in tools if tool]
+    search = os.pathsep.join(
+        dict.fromkeys([*folders, "/usr/local/bin", "/usr/bin", "/bin"])
+    )
+    if sys.platform == "darwin":
+        agent = {
+            "Label": REAPER_LABEL,
+            "ProgramArguments": words,
+            "EnvironmentVariables": {"PATH": search},
+            "StartInterval": REAPER_MINUTES * 60,
+            # launchd discards stderr otherwise; the folder is made by install().
+            "StandardErrorPath": str(home / REAPER_ERRORS),
+        }
+        path = home / "Library/LaunchAgents" / f"{REAPER_LABEL}.plist"
+        return {path: plistlib.dumps(agent).decode()}
+
+    def quoted(word):
+        word = word.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+        return f'"{word}"'
+
+    units = home / ".config/systemd/user"
+    command = " ".join(quoted(word).replace("$", "$$") for word in words)
+    return {
+        units / f"{REAPER_UNIT}.service": "[Unit]\n"
+        "Description=Close finished Rex run tabs\n\n"
+        "[Service]\nType=oneshot\n"
+        f"Environment={quoted('PATH=' + search)}\n"
+        f"ExecStart={command}\n",
+        units / f"{REAPER_UNIT}.timer": "[Unit]\n"
+        "Description=Close finished Rex run tabs\n\n"
+        "[Timer]\n"
+        f"OnBootSec={REAPER_MINUTES}min\n"
+        f"OnActiveSec={REAPER_MINUTES}min\n"
+        f"OnUnitActiveSec={REAPER_MINUTES}min\n\n"
+        "[Install]\nWantedBy=timers.target\n",
+    }
+
+
+def schedule_reaper(home):
+    """Load the written schedule. Empty, or why it is not running. Never refuses the install."""
+    if home != Path(pwd.getpwuid(os.getuid()).pw_dir).resolve():
+        return ""  # Only the account's own home has a user service manager to tell.
+    if sys.platform == "darwin":
+        domain = f"gui/{os.getuid()}"
+        plist = str(home / "Library/LaunchAgents" / f"{REAPER_LABEL}.plist")
+        commands = [
+            ["launchctl", "bootout", f"{domain}/{REAPER_LABEL}"],  # Fails when new.
+            ["launchctl", "bootstrap", domain, plist],
+        ]
+        # bootout can return before a running job has stopped; bootstrap then fails.
+        attempts = 5
+    else:
+        timer = f"{REAPER_UNIT}.timer"
+        commands = [
+            ["systemctl", "--user", "daemon-reload"],
+            ["systemctl", "--user", "enable", timer],
+            ["systemctl", "--user", "restart", timer],
+        ]
+        attempts = 1
+    for command in commands:
+        for attempt in range(attempts if command[1] == "bootstrap" else 1):
+            if attempt:
+                time.sleep(1)
+            try:
+                result = subprocess.run(
+                    command, capture_output=True, text=True, timeout=30, check=False
+                )
+                failed = result.returncode and command[1] != "bootout"
+            except (OSError, subprocess.TimeoutExpired):
+                failed = True
+            if not failed:
+                break
+        if failed:
+            return f"The Rex tab reaper is installed but not scheduled: {shlex.join(command)} failed."
+    return ""
+
+
 def uninstall_ticket_guard(home):
     """Remove the three guard hooks and our rex-run shim, restoring the rex-run that install replaced. Returns changed paths."""
     runtime = home / ".local/share/agent-tooling/rex"
@@ -509,6 +600,11 @@ def install(
     downgrades_question_escalation = False
     if "claude-code" in agents and install_launcher(home, runtime, uv):
         changed.append(str(home / ".local/bin/rex-run"))
+    if "claude-code" in agents:
+        (home / REAPER_ERRORS).parent.mkdir(parents=True, exist_ok=True)
+        for path, content in reaper_files(home, runtime, uv).items():
+            if write(path, content):
+                changed.append(str(path))
     for agent in agents:
         codex = agent == "codex"
         path = home / (".codex/hooks.json" if codex else ".claude/settings.json")
@@ -583,6 +679,8 @@ if __name__ == "__main__":
         print(json.dumps({"changed": uninstall_ticket_guard(home)}, indent=2))
         sys.exit(0)
     receipt = install(home, args.agents, args.question_escalation)
+    if "claude-code" in args.agents and (warning := schedule_reaper(home)):
+        receipt["warnings"].append(warning)
     if "claude-code" in args.agents:
         import install_claude_agents  # imports this module, so not at the top
 
