@@ -30,8 +30,9 @@ Start every delegated Claude Code run with `rex-run`, in one of two modes:
   when Carlos asks; it may not edit files. It still fires `GROKBOT_CALLBACK`.
 
 A Mode 1 run without `--review` may write only in its worktree, its `--add-dir`
-directories and its scratch directory; Bash may also write to build caches and a few
-state and git directories. Bash runs in Claude Code's sandbox, which on Linux needs
+directories, its run directory (`~/.local/state/egm/<label>`, for `DONE.md` and
+`QUESTION.md`) and its scratch directory, which also holds its caches. `--review
+--sandbox` limits a review's Bash to `--review-output` and a scratch directory. Bash runs in Claude Code's sandbox, which on Linux needs
 `bubblewrap` and `socat`; without them `rex-run` refuses the run. `git push`,
 `git fetch`, `docker compose` and, on macOS, some `gh` and `glab` subcommands run
 outside the sandbox. See [scripts/README.md](scripts/README.md#write-limits-of-a-ticketed-run)

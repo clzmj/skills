@@ -90,7 +90,22 @@ def git_dirs(path: Path) -> run_sandbox.GitDirs | None:
         own, common = rev_parse_paths(path, "--git-dir", "--git-common-dir")
     except (OSError, subprocess.SubprocessError):
         return None
-    return run_sandbox.GitDirs(own, common)
+    if excludes := git_config(path, "path", "core.excludesFile"):
+        ignore = path / excludes
+    else:
+        config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+        ignore = Path(config) / "git/ignore"
+    sparse = git_config(path, "bool", "core.sparseCheckout") == "true"
+    return run_sandbox.GitDirs(own, common, ignore, sparse)
+
+
+def git_config(path: Path, kind: str, key: str) -> str:
+    """The value of a git setting for path, empty if not set."""
+    try:
+        value = git(path, "config", f"--type={kind}", "--get", key)
+    except subprocess.CalledProcessError:
+        return ""
+    return os.fsdecode(value.rstrip(b"\n"))
 
 
 def is_main_checkout(path: Path) -> bool:
@@ -201,25 +216,54 @@ def _record_trust(config: Path, paths: list[Path]) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def unsafe_root(path: Path) -> bool:
+    """Whether a run that writes there could change its own limits."""
+    return ticket_guard.unsafe_write_root(path) or ticket_guard.overlaps(
+        path, rex.STATE.resolve()
+    )
+
+
+def require_sandbox() -> None:
+    if missing := run_sandbox.missing_tools():
+        raise TicketError(
+            Refusal.NO_SANDBOX,
+            f"this run needs Claude Code's sandbox; install {' and '.join(missing)} "
+            "(Debian: sudo apt-get install bubblewrap socat)",
+        )
+
+
 def prepare_write_roots(
     label: str, worktree: Path, add_dirs: list[Path]
 ) -> run_sandbox.WriteRoots:
     """Where a ticketed run may write, refused if that cannot be enforced."""
-    if missing := run_sandbox.missing_tools():
-        raise TicketError(
-            Refusal.NO_SANDBOX,
-            f"ticketed runs need Claude Code's sandbox; install {' and '.join(missing)} "
-            "(Debian: sudo apt-get install bubblewrap socat)",
-        )
-    for path in (worktree, *add_dirs):
-        if ticket_guard.unsafe_write_root(path):
+    require_sandbox()
+    run_dir = rex_autoclose.default_run_dir(Path.home(), label)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    run_dir = run_dir.resolve()
+    for path in (worktree, *add_dirs, run_dir):
+        if unsafe_root(path):
             raise TicketError(
                 Refusal.BAD_PATH,
                 f"a ticketed run may not write to $HOME, / or guard state: {path}",
             )
     return run_sandbox.WriteRoots(
-        worktree, tuple(add_dirs), run_sandbox.scratch_dir(label)
+        worktree, tuple(add_dirs), run_dir, run_sandbox.scratch_dir(label)
     )
+
+
+def tab_label(args: argparse.Namespace) -> str:
+    return f"{args.label}-review" if args.review else args.label
+
+
+def write_private(path: Path, content: bytes, mode: int = 0o600) -> Path:
+    """Replace path with a new file, never writing through a link."""
+    path.unlink(missing_ok=True)
+    with os.fdopen(
+        os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "wb"
+    ) as stream:
+        os.fchmod(stream.fileno(), mode)
+        stream.write(content)
+    return path
 
 
 def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) -> str:
@@ -239,29 +283,54 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
                 f"review-output has permission-rule characters: {output}",
             )
         # Case is ignored here too: on APFS another spelling is the same directory.
-        if ticket_guard.overlaps(output, worktree) or ticket_guard.unsafe_write_root(
-            output
+        apart = [worktree, *(add_dirs if args.sandbox else [])]
+        if unsafe_root(output) or any(
+            ticket_guard.overlaps(output, path) for path in apart
         ):
             raise TicketError(
                 Refusal.BAD_PATH,
-                f"review-output must be apart from the worktree, $HOME, / and guard state: {output}",
+                "review-output must be apart from the worktree, a sandboxed review's "
+                f"add-dirs, $HOME, / and guard state: {output}",
             )
     claude = shutil.which("claude")
     if not claude:
         raise TicketError(Refusal.BAD_PATH, "claude is not on PATH")
     roots = None
-    if ticket and not args.review:
-        try:
+    task = brief
+    tab = tab_label(args)
+    try:
+        if ticket and not args.review:
             roots = prepare_write_roots(args.label, worktree, add_dirs)
-            settings = run_sandbox.settings(roots, brief.parent, git_dirs(worktree))
-        except OSError as error:
-            raise TicketError(
-                Refusal.BAD_PATH, f"cannot prepare the writable directories: {error}"
-            ) from None
-    else:
-        # --add-dir asks about a directory Claude has not seen; settings do not.
-        granted = [str(path) for path in (brief.parent, output) if path]
-        settings = {"permissions": {"additionalDirectories": granted}}
+            # So QUESTION.md, looked for next to the brief, is where the run can write.
+            task = write_private(
+                roots.run_dir / run_sandbox.BRIEF_COPY, brief.read_bytes()
+            )
+            added = [found for path in add_dirs if (found := git_dirs(path))]
+            settings = run_sandbox.settings(
+                roots, brief.parent, git_dirs(worktree), added
+            )
+        elif args.sandbox:
+            require_sandbox()
+            settings = run_sandbox.review_settings(
+                run_sandbox.ReviewRoots(
+                    worktree, tuple(add_dirs), output, run_sandbox.scratch_dir(tab)
+                ),
+                brief.parent,
+                git_dirs(worktree),
+            )
+        else:
+            # --add-dir asks about a directory Claude has not seen; settings do not.
+            granted = [str(path) for path in (brief.parent, output) if path]
+            settings = {"permissions": {"additionalDirectories": granted}}
+        # In Rex's state directory, which no sandboxed run can write.
+        settings_file = write_private(
+            rex.state_dir() / f"rex-run-{tab}.settings.json",
+            json.dumps(settings, indent=2).encode(),
+        )
+    except OSError as error:
+        raise TicketError(
+            Refusal.BAD_PATH, f"cannot prepare the writable directories: {error}"
+        ) from None
     if ticket:
         identity = {
             ticket_guard.TICKET_ENV: ticket.id,
@@ -278,7 +347,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
         "PATH": os.environ.get("PATH", ""),
         **identity,
         "GROKBOT_CALLBACK": args.callback,
-        "GROKBOT_BRIEF": str(brief),
+        ticket_guard.BRIEF_ENV: str(task),
         "GROKBOT_LAUNCHED_AT": str(int(time.time())),  # UTC epoch seconds
     }
     if parent := os.environ.get("GROKBOT_PARENT_SESSION"):
@@ -292,6 +361,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
         environment[ticket_guard.REVIEW_OUTPUT_ENV] = str(output)
     if roots:
         environment[ticket_guard.WRITE_ROOTS_ENV] = roots.exported()
+        environment[ticket_guard.RUN_DIR_ENV] = str(roots.run_dir)
     if args.no_pr:
         environment["GROKBOT_NO_PR"] = "1"
     # Reviewer tabs are closed by hand; unticketed runs cannot write DONE.md.
@@ -304,12 +374,12 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
         "--effort",
         claude_models.effort(args.role).value,
         "--settings",
-        json.dumps(settings),
+        str(settings_file),
     ]
     for path in add_dirs:
         command += ["--add-dir", str(path)]
     if args.review:
-        # ponytail: removes the edit tools only; Bash is not restricted. Sandbox if that is not enough.
+        # Removes the edit tools only: Bash is limited just with --sandbox.
         # The worktree under review must not configure its own reviewer: project and local
         # settings can disable hooks or set env. This also drops project instructions and skills.
         command += ["--setting-sources", "user"]
@@ -323,9 +393,17 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
     elif not ticket:
         # As for reviews: project settings could disable the guard hooks.
         command += ["--setting-sources", "user", "--disallowedTools", *WRITE_TOOLS]
-    prompt = f"Read and carry out the brief at {brief}."
+    prompt = f"Read and carry out the brief at {task}."
+    if task != brief:
+        prompt += f" It is a copy: files it names may be in {brief.parent}."
     if not ticket:
         prompt = f"Read AGENTS.md and CLAUDE.md in the worktree if present. {prompt}"
+    if args.sandbox:
+        prompt += (
+            " Bash is sandboxed: the worktree is read-only and you can write only under "
+            f"{f'{output} and ' if output else ''}$TMPDIR. To run tests or anything "
+            "else that writes, copy the worktree into $TMPDIR first."
+        )
     command += ["--", prompt]
     return "\n".join(
         [
@@ -333,7 +411,8 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
             "unset GROKBOT_REVIEW GROKBOT_REVIEW_OUTPUT GROKBOT_NO_PR GROKBOT_PARENT_SESSION "
             f"{ticket_guard.TICKET_ENV} {ticket_guard.TICKET_URL_ENV} "
             f"{ticket_guard.NO_TICKET_ENV} {ticket_guard.NO_TICKET_REASON_ENV} "
-            f"{rex_autoclose.OPT_IN_ENV} {ticket_guard.WRITE_ROOTS_ENV}",
+            f"{rex_autoclose.OPT_IN_ENV} {ticket_guard.WRITE_ROOTS_ENV} "
+            f"{ticket_guard.RUN_DIR_ENV}",
             *(
                 f"export {key}={shlex.quote(value)}"
                 for key, value in environment.items()
@@ -346,15 +425,11 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
 
 
 def open_tab(args: argparse.Namespace, script_text: str) -> tuple[str, str]:
-    tab = f"{args.label}-review" if args.review else args.label
+    tab = tab_label(args)
     try:
-        script = rex.state_dir() / f"rex-run-{tab}.sh"
-        script.unlink(missing_ok=True)
-        with os.fdopen(
-            os.open(script, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700), "w"
-        ) as stream:
-            os.fchmod(stream.fileno(), 0o700)
-            stream.write(script_text)
+        script = write_private(
+            rex.state_dir() / f"rex-run-{tab}.sh", script_text.encode(), 0o700
+        )
         session = args.session or rex.main_session()
         created = rex.rex_json(
             [
@@ -425,11 +500,19 @@ def main(argv: list[str] | None = None) -> int:
         "--review-output",
         metavar="DIR",
         help="with --review: let Write create files under DIR only. User and managed "
-        "settings allow rules still apply, and Bash is not restricted",
+        "settings allow rules still apply, and Bash is limited only with --sandbox",
+    )
+    parser.add_argument(
+        "--sandbox",
+        action="store_true",
+        help="with --review: Bash also writes only under --review-output and a "
+        "scratch directory. Other ticketed runs are always sandboxed",
     )
     args = parser.parse_args(argv)
     if args.review_output is not None and not args.review:
         parser.error("--review-output requires --review")
+    if args.sandbox and not args.review:
+        parser.error("--sandbox requires --review")
     if args.no_ticket and not args.reason.strip():
         parser.error("--no-ticket requires --reason")
     if args.no_ticket and args.review:

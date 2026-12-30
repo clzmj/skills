@@ -7,11 +7,12 @@
 
 The smoke test runs the installed Claude Code against ScriptedModel, a local stand-in
 for the API, so it needs no login. It is opt-in, as it needs a working sandbox:
-REX_SANDBOX_SMOKE=1 uv run --script skills/rex/scripts/test_run_sandbox.py SmokeTest
+REX_SANDBOX_SMOKE=1 uv run --script skills/rex/scripts/test_run_sandbox.py SmokeTest ReviewSmokeTest
 """
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -54,7 +55,7 @@ class Folder(unittest.TestCase):
         self.home = Path(folder.name).resolve()
 
 
-class SettingsTests(Folder):
+class SettingsCase(Folder):
     def setUp(self):
         super().setUp()
         self.bin = self.home / "bin"
@@ -68,17 +69,41 @@ class SettingsTests(Folder):
         self.worktree = self.home / "work"
         self.extra = self.home / "extra"
         self.scratch = self.home / "scratch"
-        for path in (self.worktree, self.extra, self.scratch):
-            path.mkdir()
+        self.run_dir = self.home / ".local/state/egm/task"
+        self.state = self.home / "state"
+        for path in (
+            self.worktree,
+            self.extra,
+            self.scratch,
+            self.run_dir,
+            self.state,
+        ):
+            path.mkdir(parents=True)
+        for item in (
+            patch.object(run_sandbox.rex, "STATE", self.state),
+            # Apart from the roots, which are in this machine's real one.
+            patch("tempfile.gettempdir", return_value=str(self.home / "user-temp")),
+        ):
+            item.start()
+            self.addCleanup(item.stop)
 
     def tool(self, name):
         path = self.bin / name
         path.write_text("#!/bin/sh\n")
         path.chmod(0o755)
 
-    def build(self, git_dirs=None, brief_dir=None):
-        roots = run_sandbox.WriteRoots(self.worktree, (self.extra,), self.scratch)
-        return run_sandbox.settings(roots, brief_dir or self.home / "brief", git_dirs)
+
+class SettingsTests(SettingsCase):
+    def build(self, git_dirs=None, brief_dir=None, added=()):
+        roots = run_sandbox.WriteRoots(
+            self.worktree, (self.extra,), self.run_dir, self.scratch
+        )
+        return run_sandbox.settings(
+            roots, brief_dir or self.home / "brief", git_dirs, added
+        )
+
+    def denied(self, **arguments):
+        return self.build(**arguments)["sandbox"]["filesystem"]["denyWrite"]
 
     def allowed(self, **arguments):
         return self.build(**arguments)["sandbox"]["filesystem"]["allowWrite"]
@@ -100,92 +125,192 @@ class SettingsTests(Folder):
         environment = self.build()["env"]
         self.assertEqual(
             json.loads(environment.pop("GROKBOT_WRITE_ROOTS")),
-            [str(self.worktree), str(self.extra), str(self.scratch)],
+            [
+                str(self.worktree),
+                str(self.extra),
+                str(self.run_dir),
+                str(self.scratch),
+            ],
         )
         self.assertEqual(
-            environment,
+            {k: v for k, v in environment.items() if k.startswith("GROKBOT_")},
             {
                 "GROKBOT_NO_TICKET": "",
                 "GROKBOT_REVIEW": "",
                 "GROKBOT_REVIEW_OUTPUT": "",
+                "GROKBOT_RUN_DIR": str(self.run_dir),
             },
         )
 
-    def test_writes_are_limited_to_the_run_its_state_and_caches(self):
+    def test_temporary_files_and_tools_go_to_the_scratch_directory(self):
+        environment = self.build()["env"]
+        # All three: with only one, Claude Code keeps using the shared directory.
+        for name in ("TMPDIR", "CLAUDE_CODE_TMPDIR", "CLAUDE_TMPDIR"):
+            self.assertEqual(environment[name], str(self.scratch))
+        for name in (
+            "UV_TOOL_DIR",
+            "UV_TOOL_BIN_DIR",
+            "UV_CACHE_DIR",
+            "BUN_INSTALL_CACHE_DIR",
+            "CARGO_HOME",
+            "GOCACHE",
+            "GOMODCACHE",
+            "GOPATH",
+            "npm_config_cache",
+        ):
+            path = Path(environment[name])
+            self.assertTrue(path.is_relative_to(self.scratch), name)
+
+    def test_tools_do_not_install_or_update_themselves(self):
+        environment = self.build()["env"]
+        expected = {
+            "RUSTUP_AUTO_INSTALL": "0",
+            "UV_PYTHON_DOWNLOADS": "manual",
+            "GOTOOLCHAIN": "local",
+            "HOMEBREW_NO_AUTO_UPDATE": "1",
+        }
+        self.assertEqual(expected, {name: environment[name] for name in expected})
+
+    def test_global_tool_directories_are_denied(self):
+        self.tool("npm")
+        with patch("sys.platform", "darwin"):
+            denied = self.denied()
+        for path in (
+            ".rustup",
+            ".cargo/bin",
+            ".bun/bin",
+            ".bun/install/global",
+            ".local/bin",
+            ".local/share/uv",
+            "go/bin",
+            "bin",  # npm's prefix is the parent of its bin.
+            "lib/node_modules",
+        ):
+            self.assertIn(str(self.home / path), denied)
+
+    def test_moved_tool_directories_are_denied(self):
+        moved = {
+            "RUSTUP_HOME": "a",
+            "CARGO_HOME": "b",
+            "BUN_INSTALL": "c",
+            "GOBIN": "d",
+        }
+        with (
+            patch.dict(
+                os.environ,
+                {name: str(self.home / path) for name, path in moved.items()},
+            ),
+            patch("sys.platform", "darwin"),
+        ):
+            denied = self.denied()
+        for path in ("a", "b/bin", "c/bin", "d"):
+            self.assertIn(str(self.home / path), denied)
+
+    def test_shared_temporary_directories_are_denied(self):
+        with patch("sys.platform", "darwin"):
+            denied = self.denied()
+        temporary = Path("/tmp").resolve()
+        for path in (
+            temporary / "claude",
+            temporary / f"claude-{os.getuid()}",
+            Path("/var/tmp").resolve(),
+            self.home / "user-temp",
+        ):
+            self.assertIn(str(path), denied)
+
+    def test_a_shared_directory_holding_a_root_is_not_denied(self):
+        # Denied paths win over allowed ones, so the root would be lost.
+        with (
+            patch("tempfile.gettempdir", return_value=str(self.home)),
+            patch("sys.platform", "darwin"),
+        ):
+            self.assertNotIn(str(self.home), self.denied())
+
+    def test_linux_denies_only_paths_that_exist(self):
+        # bubblewrap would leave an empty file at the others.
         with patch("sys.platform", "linux"):
-            allowed = self.allowed()
-        self.assertEqual(
-            set(allowed),
-            {
-                str(self.home / path)
-                for path in (
-                    "work",
-                    "extra",
-                    "scratch",
-                    ".local/state/rex",
-                    ".local/state/egm",
-                    ".bun/install/cache",
-                    ".cargo/registry",
-                    ".cargo/git",
-                    ".cargo/.package-cache",
-                    ".cargo/.package-cache-mutate",
-                    ".cache/uv",
-                    ".cache/go-build",
-                    "go/pkg",
-                    "go/pkg/mod",
-                )
-            },
+            self.assertNotIn(str(self.home / ".rustup"), self.denied())
+            (self.home / ".rustup").mkdir()
+            self.assertIn(str(self.home / ".rustup"), self.denied())
+
+    def test_a_run_cannot_write_its_own_settings_file(self):
+        self.assertIn(str(self.state), self.denied())
+        for path in self.allowed():
+            self.assertFalse(ticket_guard.overlaps(path, self.state), path)
+
+    def test_git_ignores_the_placeholders_and_keeps_the_users_excludes(self):
+        own = self.repository_git_dir()
+        mine = self.home / "mine"
+        mine.write_text("*.log")
+        environment = self.build(git_dirs=run_sandbox.GitDirs(own, own, mine, False))[
+            "env"
+        ]
+        config = self.git_config(environment)
+        lines = Path(config["core.excludesFile"]).read_text().splitlines()
+        self.assertEqual(lines[0], "*.log")
+        for name in ("/.claude/settings.local.json", "/.mcp.json"):
+            self.assertIn(name, lines)
+
+    def test_git_does_not_write_protected_files(self):
+        # Or a rebase that brings one fails half way.
+        own = self.repository_git_dir()
+        git_dirs = run_sandbox.GitDirs(own, own, None, False)
+        config = self.git_config(self.build(git_dirs=git_dirs)["env"])
+        self.assertEqual(config["core.sparseCheckout"], "true")
+        patterns = own / "info/sparse-checkout"
+        self.assertIn("!/.mcp.json", patterns.read_text().splitlines())
+        self.build(git_dirs=git_dirs)  # A relaunch replaces its own file.
+
+    def test_a_sparse_checkout_of_the_user_is_left_alone(self):
+        own = self.repository_git_dir()
+        config = self.git_config(
+            self.build(git_dirs=run_sandbox.GitDirs(own, own, None, True))["env"]
         )
+        self.assertNotIn("core.sparseCheckout", config)
+        patterns = own / "info/sparse-checkout"
+        self.assertFalse(patterns.exists())
+        patterns.parent.mkdir(exist_ok=True)
+        patterns.write_text("/mine\n")  # Kept by `git sparse-checkout disable`.
+        config = self.git_config(
+            self.build(git_dirs=run_sandbox.GitDirs(own, own, None, False))["env"]
+        )
+        self.assertNotIn("core.sparseCheckout", config)
+        self.assertEqual(patterns.read_text(), "/mine\n")
+
+    def repository_git_dir(self):
+        path = self.worktree / ".git"
+        path.mkdir()
+        return path
+
+    def git_config(self, environment):
+        return {
+            environment[f"GIT_CONFIG_KEY_{index}"]: environment[
+                f"GIT_CONFIG_VALUE_{index}"
+            ]
+            for index in range(int(environment["GIT_CONFIG_COUNT"]))
+        }
+
+    def test_writes_are_limited_to_the_roots(self):
+        roots = [self.worktree, self.extra, self.run_dir, self.scratch]
+        self.assertEqual(self.allowed(), [str(path) for path in roots])
 
     def test_a_run_cannot_rewrite_its_ticket_record(self):
         records = ticket_guard.record_path("task").parent
         for path in self.allowed():
             self.assertFalse(ticket_guard.overlaps(path, records), path)
 
-    def test_directories_exist_because_linux_ignores_missing_ones(self):
-        for path in self.allowed():
-            if ".package-cache" not in path:
-                self.assertTrue(Path(path).is_dir(), path)
-
-    def test_go_builds_in_library_caches_on_macos(self):
-        with patch("sys.platform", "darwin"):
-            allowed = self.allowed()
-        self.assertIn(str(self.home / "Library/Caches/go-build"), allowed)
-        self.assertIn(str(self.home / ".cache/uv"), allowed)
-
-    def test_moved_caches_are_followed(self):
-        moved = {
-            "BUN_INSTALL_CACHE_DIR": "a",
-            "CARGO_HOME": "b",
-            "UV_CACHE_DIR": "c",
-            "GOCACHE": "d",
-            "GOPATH": "e",
-            "GOMODCACHE": "f",
-        }
-        with patch.dict(
-            os.environ, {name: str(self.home / path) for name, path in moved.items()}
-        ):
-            allowed = self.allowed()
-        for path in ("a", "b/registry", "c", "d", "e/pkg", "f"):
-            self.assertIn(str(self.home / path), allowed)
-
-    def test_an_absent_tool_gets_no_cache(self):
-        (self.bin / "cargo").unlink()
-        self.assertFalse([path for path in self.allowed() if ".cargo" in path])
-        self.assertFalse((self.home / ".cargo").exists())
-
-    def test_symlinked_directories_are_allowed_by_their_real_path(self):
-        real = self.home / "real"
-        real.mkdir()
-        (self.home / ".cargo").symlink_to(real)
-        self.assertIn(str(real / "registry"), self.allowed())
+    def test_the_copy_of_the_brief_is_not_writable(self):
+        brief = self.run_dir / "rex-run-brief.md"
+        brief.write_text("x")
+        self.assertIn(str(brief), self.denied())
 
     def test_the_brief_directory_is_readable_but_not_writable(self):
         settings = self.build()
         brief = str(self.home / "brief")
         self.assertEqual(settings["permissions"]["allow"], [f"Read(/{brief}/**)"])
         self.assertEqual(
-            settings["permissions"]["additionalDirectories"], [str(self.scratch)]
+            settings["permissions"]["additionalDirectories"],
+            [str(self.run_dir), str(self.scratch)],
         )
         self.assertNotIn(brief, settings["sandbox"]["filesystem"]["allowWrite"])
 
@@ -203,13 +328,35 @@ class SettingsTests(Folder):
         for path in ("worktrees/worktree", "objects", "refs", "logs"):
             self.assertIn(str(common / path), filesystem["allowWrite"])
         self.assertNotIn(str(common), filesystem["allowWrite"])
-        self.assertEqual(
-            filesystem["denyWrite"], [str(common / "hooks"), str(common / "config")]
-        )
+        for name in ("hooks", "config"):
+            self.assertIn(str(common / name), filesystem["denyWrite"])
+
+    def test_hooks_and_config_of_an_added_repository_are_denied(self):
+        with patch.dict(os.environ, {"PATH": os.defpath}):
+            git(self.extra, "init", "-q", "--template=")
+            added = rex_run.git_dirs(self.extra)
+        assert added
+        denied = self.denied(added=[added])
+        # Created if missing: the run could otherwise make it.
+        self.assertTrue((self.extra / ".git/hooks").is_dir())
+        for name in ("hooks", "config"):
+            self.assertIn(str(self.extra / ".git" / name), denied)
 
     def test_a_main_checkout_needs_no_git_paths(self):
-        git_dirs = run_sandbox.GitDirs(self.worktree / ".git", self.worktree / ".git")
+        own = self.worktree / ".git"
+        own.mkdir()
+        git_dirs = run_sandbox.GitDirs(own, own, self.home / "none", False)
         self.assertEqual(self.allowed(git_dirs=git_dirs), self.allowed())
+
+    def test_the_user_excludes_are_found(self):
+        config = self.home / ".gitconfig"
+        with patch.dict(os.environ, {"PATH": os.defpath}):
+            git(self.extra, "init", "-q")
+            self.assertEqual(
+                rex_run.git_dirs(self.extra).excludes, self.home / ".config/git/ignore"
+            )
+            config.write_text("[core]\n\texcludesFile = ~/mine\n")
+            self.assertEqual(rex_run.git_dirs(self.extra).excludes, self.home / "mine")
 
     def test_a_directory_outside_git_has_no_git_directories(self):
         with patch.dict(os.environ, {"PATH": os.defpath}):
@@ -249,19 +396,104 @@ class SettingsTests(Folder):
             self.assertEqual(run_sandbox.missing_tools(), [])
 
 
+class ReviewSettingsTests(SettingsCase):
+    """A sandboxed review writes under its output and scratch directories only."""
+
+    def build(self, output=True, git_dirs=None):
+        self.output = self.home / "output"
+        self.output.mkdir(exist_ok=True)
+        roots = run_sandbox.ReviewRoots(
+            self.worktree,
+            (self.extra,),
+            self.output if output else None,
+            self.scratch,
+        )
+        return run_sandbox.review_settings(roots, self.home / "brief", git_dirs)
+
+    def test_only_the_output_and_scratch_directories_are_writable(self):
+        settings = self.build()
+        allowed = [str(self.output), str(self.scratch)]
+        self.assertEqual(settings["sandbox"]["filesystem"]["allowWrite"], allowed)
+        self.assertEqual(settings["permissions"]["additionalDirectories"], allowed)
+        settings = self.build(output=False)
+        self.assertEqual(
+            settings["sandbox"]["filesystem"]["allowWrite"], [str(self.scratch)]
+        )
+
+    def test_what_is_reviewed_is_denied(self):
+        # Claude Code lets Bash write in its working directories by default.
+        common = self.home / "main/.git"
+        common.mkdir(parents=True)
+        git_dirs = run_sandbox.GitDirs(common / "worktrees/w", common, None, False)
+        denied = self.build(git_dirs=git_dirs)["sandbox"]["filesystem"]["denyWrite"]
+        for path in (self.worktree, self.extra, common, self.state):
+            self.assertIn(str(path), denied)
+
+    def test_the_sandbox_is_required_and_cannot_be_left(self):
+        sandbox = self.build()["sandbox"]
+        self.assertIs(sandbox["enabled"], True)
+        self.assertIs(sandbox["failIfUnavailable"], True)
+        self.assertIs(sandbox["allowUnsandboxedCommands"], False)
+
+    def test_caches_go_to_the_scratch_directory(self):
+        environment = self.build()["env"]
+        for name in (
+            "TMPDIR",
+            "BUN_INSTALL_CACHE_DIR",
+            "CARGO_HOME",
+            "UV_CACHE_DIR",
+            "GOCACHE",
+            "GOMODCACHE",
+        ):
+            path = Path(environment[name])
+            self.assertTrue(path.is_relative_to(self.scratch), name)
+
+    def test_the_guard_still_sees_a_review(self):
+        environment = self.build()["env"]
+        self.assertTrue(ticket_guard.is_review(environment))
+        self.assertEqual(environment["GROKBOT_REVIEW_OUTPUT"], str(self.output))
+        self.assertEqual(environment["GROKBOT_NO_TICKET"], "")
+
+    def test_only_reading_commands_leave_the_sandbox(self):
+        with patch("sys.platform", "linux"):
+            self.assertEqual(self.build()["sandbox"]["excludedCommands"], [])
+        with patch("sys.platform", "darwin"):
+            excluded = self.build()["sandbox"]["excludedCommands"]
+        self.assertIn("gh pr view *", excluded)
+        self.assertIn("glab mr diff *", excluded)
+        for command in ("git push *", "gh pr *", "gh api *", "docker compose *"):
+            self.assertNotIn(command, excluded)
+
+
 class ScratchTests(Folder):
     def setUp(self):
         super().setUp()
-        patcher = patch("tempfile.gettempdir", return_value=str(self.home))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for item in (
+            patch.object(run_sandbox, "TEMP", self.home),
+            patch.object(run_sandbox, "MAX_TEMP_LENGTH", 200),
+        ):
+            item.start()
+            self.addCleanup(item.stop)
         self.parent = self.home / f"rex-{os.getuid()}"
 
     def test_is_private_and_reused(self):
         path = run_sandbox.scratch_dir("task")
-        self.assertEqual(path, self.parent / "task")
+        self.assertEqual(path.parent, self.parent)
         self.assertEqual(path.stat().st_mode & 0o777, 0o700)
         self.assertEqual(run_sandbox.scratch_dir("task"), path)
+        self.assertNotEqual(run_sandbox.scratch_dir("task-review"), path)
+
+    def test_is_short_whatever_the_label(self):
+        # Over the limit, commands silently get the shared directory instead.
+        self.assertEqual(
+            len(run_sandbox.scratch_dir("t" * 100).name),
+            len(run_sandbox.scratch_dir("t").name),
+        )
+        with (
+            patch.object(run_sandbox, "MAX_TEMP_LENGTH", 10),
+            self.assertRaisesRegex(TicketError, "too long"),
+        ):
+            run_sandbox.scratch_dir("task")
 
     def test_a_planted_link_or_file_is_refused(self):
         elsewhere = self.home / "elsewhere"
@@ -355,8 +587,10 @@ class ScriptedModel(BaseHTTPRequestHandler):
         pass
 
 
-class SmokeTest(unittest.TestCase):
+class Smoke(unittest.TestCase):
     """One real bypassPermissions session whose Bash call asks to leave the sandbox."""
+
+    REFUSALS = ("Read-only file system", "not permitted", "ermission denied")
 
     @classmethod
     def setUpClass(cls):
@@ -366,30 +600,39 @@ class SmokeTest(unittest.TestCase):
         cls.addClassCleanup(folder.cleanup)
         cls.folder = Path(folder.name).resolve()
         cls.main, cls.worktree = linked_worktree(cls.folder)
-        cls.scratch = cls.folder / "scratch"
-        cls.scratch.mkdir()
+        # A real one: Claude Code ignores a long temporary directory.
+        cls.scratch = run_sandbox.scratch_dir(f"smoke-{uuid.uuid4().hex}")
+        cls.addClassCleanup(shutil.rmtree, cls.scratch)
+        cls.state = cls.folder / "state"
         # In $HOME: the sandbox always allows some temporary directories.
-        cls.outside = Path.home() / f".rex-sandbox-smoke-{uuid.uuid4().hex}"
-        records = ticket_guard.record_path("task").parent
-        records.mkdir(parents=True, exist_ok=True)
-        cls.record = records / f"{cls.outside.name}.json"
-        for path in (cls.outside, cls.record):
+        name = f".rex-sandbox-smoke-{uuid.uuid4().hex}"
+        cls.outside = Path.home() / name
+        shared = run_sandbox.TEMP.resolve() / f"claude-{os.getuid()}"
+        shared.mkdir(mode=0o700, exist_ok=True)
+        cls.shared_temp = shared / name
+        cls.var_temp = Path("/var/tmp").resolve() / name
+        for path in (cls.outside, cls.shared_temp, cls.var_temp):
             cls.addClassCleanup(path.unlink, missing_ok=True)
-        cls.hook = cls.main / ".git/hooks/planted"
-        cls.hook.parent.mkdir(exist_ok=True)
         cls.stray = cls.main / "stray"
+        script = cls.prepare()
         (cls.worktree / "smoke.sh").write_text(
-            f"exec 2>errors\ntouch inside\ntouch '{cls.scratch}/scratch'\n"
-            f"touch '{cls.outside}'\ntouch '{cls.record}'\n"
-            f"touch '{cls.hook}'\ntouch '{cls.stray}'\n"
-            "git add inside\n"
-            "git -c user.name=t -c user.email=t@t commit -q --no-gpg-sign -m smoke\n"
-            "echo finished > finished\n"
+            f"exec 2>'{cls.scratch}/errors'\n"
+            'echo "$TMPDIR" > "$TMPDIR/routed"\n'
+            f"{script}echo finished > '{cls.scratch}/finished'\n"
         )
-        cls.output = cls.run_claude()
-        if not (cls.worktree / "finished").exists():
-            raise AssertionError(f"smoke.sh did not run: {cls.output}")
-        cls.errors = (cls.worktree / "errors").read_text()
+        output = cls.run_claude()
+        if not (cls.scratch / "finished").exists():
+            raise AssertionError(f"smoke.sh did not run: {output}")
+        cls.errors = (cls.scratch / "errors").read_text()
+
+    @classmethod
+    def prepare(cls):
+        """The commands to try. Runs before settings()."""
+        raise NotImplementedError
+
+    @classmethod
+    def settings(cls):
+        raise NotImplementedError
 
     @classmethod
     def serve_model(cls):
@@ -401,10 +644,10 @@ class SmokeTest(unittest.TestCase):
 
     @classmethod
     def run_claude(cls):
-        settings = run_sandbox.settings(
-            run_sandbox.WriteRoots(cls.worktree, (), cls.scratch),
-            cls.folder,
-            rex_run.git_dirs(cls.worktree),
+        with patch.object(run_sandbox.rex, "STATE", cls.state):
+            settings = cls.settings()
+        cls.settings_file = rex_run.write_private(
+            cls.state / "settings.json", json.dumps(settings).encode()
         )
         environment = {
             name: value
@@ -426,7 +669,7 @@ class SmokeTest(unittest.TestCase):
                 "--permission-mode",
                 "bypassPermissions",
                 "--settings",
-                json.dumps(settings),
+                str(cls.settings_file),
                 "--",
                 "Run the smoke script.",
             ],
@@ -435,32 +678,153 @@ class SmokeTest(unittest.TestCase):
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=120,
             check=False,
         )
         return result.stdout + result.stderr
 
+    @staticmethod
+    def touches(*paths):
+        return "".join(f"touch '{path}'\n" for path in paths)
+
     def assert_denied(self, path):
         self.assertFalse(path.exists(), f"a Bash write escaped the sandbox: {path}")
-        self.assertIn(str(path), self.errors)  # It was tried, and refused.
+        # It was tried, and refused rather than failing for another reason.
+        self.assertRegex(
+            self.errors, f"{re.escape(str(path))}.*({'|'.join(self.REFUSALS)})"
+        )
 
-    def test_write_in_the_worktree_is_allowed(self):
-        self.assertTrue((self.worktree / "inside").exists(), self.errors)
-
-    def test_write_in_the_scratch_directory_is_allowed(self):
-        self.assertTrue((self.scratch / "scratch").exists(), self.errors)
-
-    def test_commit_in_a_linked_worktree_is_allowed(self):
-        subject = subprocess.run(
-            ["git", "-C", str(self.worktree), "log", "-1", "--format=%s"],
+    def git(self, *arguments):
+        return subprocess.run(
+            ["git", "-C", str(self.worktree), *arguments],
             capture_output=True,
             text=True,
             check=True,
         ).stdout
-        self.assertEqual(subject, "smoke\n", self.errors)
+
+
+class SmokeTest(Smoke):
+    """A ticketed run."""
+
+    @classmethod
+    def prepare(cls):
+        cls.run_dir = cls.folder / "run"
+        cls.run_dir.mkdir()
+        cls.brief = cls.run_dir / run_sandbox.BRIEF_COPY
+        cls.brief.write_text("brief")
+        cls.added = cls.folder / "added"
+        cls.added.mkdir()
+        git(cls.added, "init", "-q")
+        # In a write root, to show that a denied directory wins over an allowed one.
+        cls.tools = {
+            "RUSTUP_HOME": cls.added / "rustup",
+            "CARGO_HOME": cls.added / "cargo",
+            "BUN_INSTALL": cls.added / "bun",
+        }
+        cls.global_tools = [
+            cls.added / path / "planted"
+            for path in ("rustup", "cargo/bin", "bun/bin", "bun/install/global")
+        ]
+        for path in cls.global_tools:
+            path.parent.mkdir(parents=True)
+        records = ticket_guard.record_path("task").parent
+        records.mkdir(parents=True, exist_ok=True)
+        cls.record = records / f"{cls.outside.name}.json"
+        cls.addClassCleanup(cls.record.unlink, missing_ok=True)
+        cls.hook = cls.main / ".git/hooks/planted"
+        cls.added_hook = cls.added / ".git/hooks/planted"
+        cls.upstream = cls.commit_protected_files()
+        commit = (
+            "git -c user.name=t -c user.email=t@t -c commit.gpgsign=false"
+            " -c core.editor=true"
+        )
+        return (
+            cls.touches(
+                "inside",
+                cls.scratch / "scratch",
+                cls.run_dir / "DONE.md",
+                cls.added / "added",
+                cls.outside,
+                cls.shared_temp,
+                cls.var_temp,
+                cls.record,
+                cls.hook,
+                cls.added_hook,
+                cls.stray,
+                *cls.global_tools,
+            )
+            + f"echo x >> '{cls.state}/settings.json'\necho x >> '{cls.brief}'\n"
+            f"git add -A && {commit} commit -q -m smoke\n"
+            f"{commit} rebase {cls.upstream} && touch '{cls.scratch}/rebased'\n"
+            f"git status --porcelain > '{cls.scratch}/status'\n"
+            f"uvx ruff --version > '{cls.scratch}/uvx'\n"
+        )
+
+    @classmethod
+    def commit_protected_files(cls):
+        """An upstream commit that changes one protected file and adds others."""
+        (cls.main / ".mcp.json").write_text("old")
+        git(cls.main, "add", "-f", ".mcp.json")
+        git(cls.main, "commit", "-q", "--no-gpg-sign", "-m", "base")
+        git(cls.worktree, "reset", "-q", "--hard", cls.head())
+        for name in (".mcp.json", ".gitmodules", ".claude/settings.json", ".vscode/a"):
+            path = cls.main / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("" if name == ".gitmodules" else "new")
+            git(cls.main, "add", "-f", name)
+        git(cls.main, "commit", "-q", "--no-gpg-sign", "-m", "upstream")
+        return cls.head()
+
+    @classmethod
+    def head(cls):
+        return subprocess.run(
+            ["git", "-C", str(cls.main), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    @classmethod
+    def settings(cls):
+        moved = {name: str(path) for name, path in cls.tools.items()}
+        added = rex_run.git_dirs(cls.added)
+        assert added
+        with patch.dict(os.environ, moved):
+            return run_sandbox.settings(
+                run_sandbox.WriteRoots(
+                    cls.worktree, (cls.added,), cls.run_dir, cls.scratch
+                ),
+                cls.folder,
+                rex_run.git_dirs(cls.worktree),
+                [added],
+            )
+
+    def test_writes_in_the_roots_are_allowed(self):
+        for path in (
+            self.worktree / "inside",
+            self.scratch / "scratch",
+            self.run_dir / "DONE.md",
+            self.added / "added",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(path.exists(), self.errors)
+
+    def test_temporary_files_go_to_the_scratch_directory(self):
+        (routed,) = self.scratch.rglob("routed")
+        self.assertTrue(Path(routed.read_text().strip()).samefile(routed.parent))
 
     def test_write_in_home_is_denied(self):
         self.assert_denied(self.outside)
+
+    def test_write_in_shared_temporary_directories_is_denied(self):
+        for path in (self.shared_temp, self.var_temp):
+            with self.subTest(path=path):
+                self.assert_denied(path)
+
+    def test_write_in_global_tool_directories_is_denied(self):
+        for path in self.global_tools:
+            with self.subTest(path=path):
+                self.assert_denied(path)
 
     def test_write_in_the_main_checkout_is_denied(self):
         self.assert_denied(self.stray)
@@ -469,16 +833,95 @@ class SmokeTest(unittest.TestCase):
         self.assert_denied(self.record)
 
     def test_write_of_a_git_hook_is_denied(self):
-        self.assert_denied(self.hook)
+        for path in (self.hook, self.added_hook):
+            with self.subTest(path=path):
+                self.assert_denied(path)
+
+    def test_the_settings_file_and_the_brief_cannot_be_changed(self):
+        json.loads(self.settings_file.read_text())
+        self.assertEqual(self.brief.read_text(), "brief")
+
+    def test_no_local_settings_land_in_the_worktree(self):
+        self.assertFalse((self.worktree / ".claude/settings.local.json").exists())
+
+    def test_git_add_all_and_commit_are_allowed(self):
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "smoke\n", self.errors)
+        self.assertEqual((self.scratch / "status").read_text(), "")
+
+    def test_a_rebase_that_brings_protected_files_succeeds(self):
+        self.assertTrue((self.scratch / "rebased").exists(), self.errors)
+        self.assertEqual(self.git("rev-parse", "HEAD~1").strip(), self.upstream)
+        # The run's commit holds only its own files, and upstream's are intact.
+        changed = self.git("diff", "--name-only", self.upstream, "HEAD").split()
+        self.assertEqual(changed, ["inside", "smoke.sh"])
+        self.assertEqual(self.git("show", "HEAD:.mcp.json"), "new")
+
+    def test_uvx_runs(self):
+        self.assertRegex((self.scratch / "uvx").read_text(), "^ruff ", self.errors)
+
+
+class ReviewSmokeTest(Smoke):
+    """A sandboxed review: even its worktree is read-only."""
+
+    @classmethod
+    def prepare(cls):
+        cls.review_output = cls.folder / "output"
+        cls.review_output.mkdir()
+        cls.inside = cls.worktree / "inside"
+        cls.ref = cls.main / ".git/refs/heads/planted"
+        return cls.touches(
+            cls.review_output / "REVIEW.md",
+            cls.scratch / "scratch",
+            cls.inside,
+            cls.outside,
+            cls.shared_temp,
+            cls.stray,
+            cls.ref,
+        ) + (
+            f"echo x >> '{cls.state}/settings.json'\n"
+            f"git log -1 --format=%s > '{cls.scratch}/log'\n"
+            f"git status --porcelain > '{cls.scratch}/status'\n"
+        )
+
+    @classmethod
+    def settings(cls):
+        return run_sandbox.review_settings(
+            run_sandbox.ReviewRoots(cls.worktree, (), cls.review_output, cls.scratch),
+            cls.folder,
+            rex_run.git_dirs(cls.worktree),
+        )
+
+    def test_the_output_and_scratch_directories_are_writable(self):
+        for path in (self.review_output / "REVIEW.md", self.scratch / "scratch"):
+            with self.subTest(path=path):
+                self.assertTrue(path.exists(), self.errors)
+
+    def test_everything_else_is_denied(self):
+        for path in (
+            self.inside,
+            self.outside,
+            self.shared_temp,
+            self.stray,
+            self.ref,
+        ):
+            with self.subTest(path=path):
+                self.assert_denied(path)
+        json.loads(self.settings_file.read_text())
+
+    def test_git_can_read(self):
+        self.assertEqual((self.scratch / "log").read_text(), "i\n", self.errors)
+        self.assertEqual((self.scratch / "status").read_text(), "?? smoke.sh\n")
 
 
 class GuardContractTests(unittest.TestCase):
     def test_the_guard_reads_the_roots_the_launcher_exports(self):
-        roots = run_sandbox.WriteRoots(Path("/w:x"), (Path("/a b"),), Path("/s"))
+        roots = run_sandbox.WriteRoots(
+            Path("/w:x"), (Path("/a b"),), Path("/r"), Path("/s")
+        )
         environment = {ticket_guard.WRITE_ROOTS_ENV: roots.exported()}
         self.assertEqual(
             ticket_guard.write_roots(environment),
-            [Path("/w:x"), Path("/a b"), Path("/s")],
+            [Path("/w:x"), Path("/a b"), Path("/r"), Path("/s")],
         )
 
 

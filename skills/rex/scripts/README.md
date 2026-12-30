@@ -120,11 +120,19 @@ uv run --script ~/.local/share/agent-tooling/rex/install_hooks.py --uninstall-ti
 ### Write limits of a ticketed run
 
 A `rex-run --ticket` run without `--review` may write only under its **write
-roots**: the worktree, each `--add-dir`, and a private scratch directory that
-`rex-run` creates at `$TMPDIR/rex-<uid>/<label>` (`/tmp` without `TMPDIR`). Reads
-get no new limit, except that Claude Code's sandbox hides common credential
-locations such as `~/.ssh` and `~/.aws` from Bash. Review and unticketed runs are not
-sandboxed. Two layers enforce it:
+roots**: the worktree, each `--add-dir`, its run directory
+`~/.local/state/egm/<label>`, and a private scratch directory
+`/tmp/rex-<uid>/<hash of the label>`. The scratch path is short because Claude Code
+ignores a temporary directory longer than 32 characters and uses the shared
+`/tmp/claude-<uid>`. Reads get no new limit, except that Claude Code's sandbox hides
+common credential locations such as `~/.ssh` and `~/.aws` from Bash. Unticketed runs
+are not sandboxed; reviews are with [`--sandbox`](#sandboxed-reviews).
+
+`rex-run` copies the brief to `rex-run-brief.md` in the run directory, read-only to the
+run, and `QUESTION.md` and `DONE.md` go next to it. Settings are written to
+`rex-run-<tab>.settings.json` in `~/.local/state/rex-visible`, which the run cannot
+write, and passed with `--settings`; nothing is put in the worktree's `.claude`.
+Two layers enforce the limits:
 
 - **File tools.** `ticket_guard.py` denies `Write`, `Edit`, `MultiEdit` and
   `NotebookEdit` outside the roots (symlinks and `..` resolved), and says which
@@ -132,17 +140,36 @@ sandboxed. Two layers enforce it:
   would run at the next `git push`. It reads the roots from `GROKBOT_WRITE_ROOTS`, a
   JSON list.
 - **Bash and Monitor.** `run_sandbox.py` turns on Claude Code's sandbox through
-  `--settings`. Besides the roots, commands may write to:
-  - `~/.local/state/rex` and `~/.local/state/egm`. Not `~/.local/state/agent-tickets`:
-    a run must not rewrite its own ticket record;
-  - the caches of the tools on `PATH`: bun's `install/cache`, cargo's `registry`
-    and `git`, uv's cache, `GOCACHE`, `$GOPATH/pkg` and `GOMODCACHE` (locations moved
-    with environment variables are followed).
-    `bin` directories are never included. npm and pip are not: use Bun and uv;
-  - for a linked worktree, its own git directory and the main repository's
-    `objects`, `refs` and `logs`. The repository's `hooks` and `config` are denied
-    if they exist;
-  - what Claude Code always allows: its own temporary directory and `~/.npm/_logs`.
+  `--settings`. Besides the roots, commands may write only to a linked worktree's own
+  git directory, the main repository's `objects`, `refs` and `logs`, and
+  `~/.npm/_logs`, which Claude Code always allows. Denied even if your own settings
+  allow them:
+  - git `hooks` and `config` of the worktree's and each `--add-dir`'s repository;
+  - `~/.rustup`, `~/.cargo/bin`, `~/.local/bin`, uv's data directory, Go's `bin`, and
+    the global directories of Bun and npm (moved locations are followed);
+  - `/tmp/claude-<uid>`, `/var/tmp` and, on macOS, the per-user temporary directory;
+  - `~/.local/state/rex-visible`. `~/.local/state/agent-tickets` is not writable
+    either, a deliberate change from the first design: a run must not rewrite its own
+    ticket record.
+
+`TMPDIR` and the Bun, Cargo, Go, npm and uv caches point into the scratch directory, so
+each run downloads its own packages. Tools do not install or update themselves
+(`RUSTUP_AUTO_INSTALL=0`, `UV_PYTHON_DOWNLOADS=manual`, `GOTOOLCHAIN=local`,
+`HOMEBREW_NO_AUTO_UPDATE=1`); a global install fails.
+
+Bash cannot write the worktree's `.mcp.json`, `.vscode`, `.gitmodules`, shell files and
+most of `.claude`. On Linux the missing ones even appear as device files while a
+command runs. So that `git add -A` and a rebase work, `rex-run` sets git options in the
+run's environment only: an excludes file (with your global one copied in) and a
+sparse-checkout pattern in the worktree's git directory. A repository that already uses
+sparse checkout keeps its own, and a rebase there can still fail. After a run rebased,
+those files are right in the commits but old or missing on disk, and git does not say
+so. To see and restore them, from the worktree:
+
+```sh
+git ls-files -v | sed -n 's/^S //p' | git update-index --no-skip-worktree --stdin
+git status
+```
 
 `rex-run` refuses a worktree or `--add-dir` that is or holds `$HOME`, or overlaps
 [guard state](#review-runs) (exit 13).
@@ -173,9 +200,9 @@ inside it:
 | `docker compose` | Needs the Docker socket |
 
 An excluded command can write anywhere, and can run code that the run wrote: a
-compose file can mount `$HOME`, `git push` runs a pre-push hook that the repository
-keeps in the worktree (`core.hooksPath`), and `git fetch --upload-pack` runs any
-program. Nothing stops a run that does this on purpose. What limits accidents: only these
+compose file can mount `$HOME`, and `git push` runs a pre-push hook that the repository
+keeps in the worktree (`core.hooksPath`). `git fetch --upload-pack` can name a program
+too, although Claude Code 2.1.358 kept the case we tried sandboxed. Nothing stops a run that does this on purpose. What limits accidents: only these
 subcommands are listed, not `gh run download` or `docker run`, and Claude Code
 keeps a call sandboxed if it also has another command, a `cd`, a redirection, a
 substitution or a subshell. So run them alone, from the worktree, without `cd` or
@@ -183,9 +210,12 @@ substitution or a subshell. So run them alone, from the worktree, without `cd` o
 
 **Known limits.** A ticketed run cannot:
 
-- Write `DONE.md` or `QUESTION.md` with the `Write` tool: use Bash, and keep the
-  run directory and brief under one of the state directories above.
-- Write auto memory, plan files or Claude Code's own scratchpad with the file tools.
+- Write auto memory or plan files with the file tools.
+- On Linux, run a formatter or linter on the whole tree: it can fail on the device
+  files. Pass it the output of `git ls-files`.
+- On macOS, pass long text to `gh` or `glab` with a substitution, which keeps the call
+  in the sandbox: use `--body-file` or `--description-file`. Give `mktemp` a template
+  under `$TMPDIR`.
 - Use `EnterWorktree`, or isolated subagents whose worktree is outside the roots.
 - Use `rex`, `rex-run` or `claude_sessions.py note` from Bash: the sandbox blocks
   Unix sockets and `~/.local/state/rex-visible`.
@@ -203,7 +233,7 @@ does. This is not tested; if it happens, run `go mod download` outside the run f
 Not covered: MCP servers, hooks, commands typed after `!`, and any `Edit(...)`
 allow rule, `additionalDirectories` or `sandbox` entry in your user settings, which
 widens the Bash limits. A run can also leave code in its worktree, its git
-directory or a shared cache that you or a hook later runs. Anthropic does not call
+directory that you or a hook later runs. Anthropic does not call
 the Bash sandbox a security boundary: this stops stray files, not an attacker.
 
 Upgrading a machine, in this order:
@@ -215,8 +245,24 @@ Upgrading a machine, in this order:
    model, so it needs no login, and tries to write outside. CI runs it on Linux:
 
    ```sh
-   REX_SANDBOX_SMOKE=1 uv run --script skills/rex/scripts/test_run_sandbox.py SmokeTest
+   REX_SANDBOX_SMOKE=1 uv run --script skills/rex/scripts/test_run_sandbox.py SmokeTest ReviewSmokeTest
    ```
+
+### Sandboxed reviews
+
+`rex-run --review --sandbox` also limits Bash: it writes only under `--review-output`
+and a scratch directory that holds its caches. The worktree, `--add-dir` directories
+and git data are read-only, so tests run in a copy under `$TMPDIR`. Only reading `gh`
+and `glab` commands leave the sandbox, and only on macOS. The other
+[review rules](#review-runs) stay. To use it from a branch that is not installed:
+
+```sh
+uv run --script <branch checkout>/skills/rex/scripts/rex_run.py --ticket PER-7 \
+  --label <task id> --role review --review --sandbox --review-output <dir> \
+  --worktree <dir> --brief <file> --callback dinesh
+```
+
+It needs a valid ticket record. The installed hooks still apply the file-tool limit.
 
 ### Unticketed runs (Mode 2)
 
@@ -322,8 +368,7 @@ This does **not** make a review read-only:
   disable this guard.
 
 For a stronger guard, optionally enable Claude Code's Bash sandbox through
-`--settings`. `rex-run` does this only for
-[ticketed runs](#write-limits-of-a-ticketed-run).
+`--settings`: pass [`--sandbox`](#sandboxed-reviews).
 
 ## Grok Bot callbacks
 
@@ -350,10 +395,10 @@ uv run --script ~/.local/share/agent-tooling/rex/grokbot_callback.py test
 `run_finished` and `needs_input` carry `ticket_id`, `ticket_url` and
 `suggested_status` for Dinesh to apply. Linear has no blocked or review status,
 so: `suggested_label` `Blocked` for a question (not a routine approval, which
-carries no suggestion) or a `QUESTION.md` written next to the brief since
+carries no suggestion), a `QUESTION.md` in the run directory, or one written next to the brief since
 verification; `In Progress` with `status_reason` for a failed run, one that
 finished with no PR, one that left a `QUESTION.md`, or one awaiting review (open
-PR, with `pr_url`, or a review run); `Done` for a `--no-pr` run, or (with
+PR, with `pr_url`, or a review run); `Done`, only with this launch's `DONE.md` and no `QUESTION.md`, for a `--no-pr` run, or (with
 `pr_url`) when the PR of the current head is already merged.
 
 An unticketed run's events carry `no_ticket: true` and `no_ticket_reason`

@@ -386,12 +386,16 @@ class LaunchScriptTests(Home):
             add_dir=[],
             review_output=None,
             review=False,
+            sandbox=False,
             no_pr=False,
             label="task",
             reason="why",
             callback="jim",
         )
-        with patch("shutil.which", return_value="/bin/claude"):
+        with (
+            patch("shutil.which", return_value="/bin/claude"),
+            patch.object(rex_run.rex, "STATE", self.home / "state"),
+        ):
             script = rex_run.launch_script(
                 argparse.Namespace(**{**arguments, **overrides}), None
             )
@@ -408,7 +412,9 @@ class LaunchScriptTests(Home):
     def test_the_brief_directory_is_granted_without_an_add_dir_prompt(self):
         extra = self.directory("extra")
         command = self.command(add_dir=[str(extra)])
-        settings = json.loads(command[command.index("--settings") + 1])
+        settings = json.loads(
+            Path(command[command.index("--settings") + 1]).read_text()
+        )
         self.assertEqual(
             settings,
             {"permissions": {"additionalDirectories": [str(self.home / "brief")]}},

@@ -52,6 +52,8 @@ MAX_AGE_ENV = "GROKBOT_TICKET_MAX_AGE_HOURS"
 REVIEW_ENV = "GROKBOT_REVIEW"
 REVIEW_OUTPUT_ENV = "GROKBOT_REVIEW_OUTPUT"
 WRITE_ROOTS_ENV = "GROKBOT_WRITE_ROOTS"  # JSON list of resolved directories.
+RUN_DIR_ENV = "GROKBOT_RUN_DIR"  # For DONE.md and QUESTION.md.
+BRIEF_ENV = "GROKBOT_BRIEF"
 # Under $HOME: hooks, settings, the installed runtime and launcher, and ticket records.
 GUARD_STATE_DIRS = (
     ".claude",
@@ -348,7 +350,9 @@ def hook(event: object, environment: Mapping[str, str] = os.environ) -> dict | N
     if event == HookEvent.SESSION_START:
         context = f"Linear ticket for this run: {ticket.url}"
         if environment.get(WRITE_ROOTS_ENV) and not is_review(environment):
-            context += _write_limits(write_roots(environment))
+            context += _write_limits(
+                write_roots(environment), environment.get(RUN_DIR_ENV, "")
+            )
         return _specific(event, additionalContext=context)
     return None
 
@@ -357,16 +361,39 @@ def _listed(paths: list[Path]) -> str:
     return ", ".join(map(str, paths))
 
 
-def _write_limits(roots: list[Path]) -> str:
+PROTECTED_LIMITS = (
+    " The worktree's Claude Code, editor and shell settings (.claude/settings.json, "
+    ".claude/skills, .mcp.json, .vscode, .gitmodules, .zshrc and similar) are read-only "
+    "to Bash. If you change one with Edit, stage it with git add -f --sparse. A merge "
+    "or rebase commits them correctly but leaves the files on disk as they were, and "
+    "Claude Code may warn about that: check that git diff --stat against the upstream "
+    "commit lists only your changes, then go on."
+)
+MACOS_LIMITS = (
+    " gh pr, gh api, gh run list|view|watch, glab mr, glab api and glab ci "
+    "list|status|trace need the same; pass long text from a file, with gh --body-file "
+    "or glab --description-file. Give mktemp a template under $TMPDIR."
+)
+LINUX_LIMITS = (
+    " Those that do not exist show up as device files while a command runs. git "
+    "ignores them, but a formatter or linter run on the whole tree can fail on them: "
+    "pass it the files from git ls-files."
+)
+
+
+def _write_limits(roots: list[Path], run_dir: str) -> str:
+    # A run launched before rex-run exported its run directory has none.
+    own = f"Write DONE.md and QUESTION.md in {run_dir}. " if run_dir else ""
     return (
         f"\nThis run may write only under: {_listed(roots)}. The last one is your "
-        "scratch directory; use it instead of any other temporary directory. Bash is "
-        "sandboxed to the same directories, plus build caches, ~/.local/state/egm and "
-        "~/.local/state/rex: write DONE.md and QUESTION.md with Bash. git push, git "
-        "fetch, docker compose and, on macOS, gh pr, gh api, gh run list|view|watch, "
-        "glab mr, glab api and glab ci list|status|trace need to leave the sandbox: "
-        "run each alone from the worktree, without cd, git -C, redirection or command "
+        "scratch directory; $TMPDIR is in it, so use no other temporary directory. "
+        f"{own}Delete QUESTION.md once it is answered. Bash is sandboxed to the same "
+        "directories, and caches and tool installs go to the scratch directory. "
+        "git push, git fetch and docker compose need to leave the sandbox: run each "
+        "alone from the worktree, without cd, git -C, redirection or command "
         "substitution. Instead of git pull, use git fetch and then merge or rebase."
+        + PROTECTED_LIMITS
+        + (MACOS_LIMITS if sys.platform == "darwin" else LINUX_LIMITS)
     )
 
 
@@ -439,6 +466,10 @@ def root_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
     # A planted hook or config would run outside the sandbox at the next git push.
     if ".git" in _folded(os.path.realpath(target)).parts:
         return f"Blocked: {target} is git data; change it with git commands."
+    # Question escalation reads it for what the run was asked to do.
+    brief = environment.get(BRIEF_ENV)
+    if brief and os.path.realpath(target) == os.path.realpath(brief):
+        return f"Blocked: {target} is this run's brief."
     if any(_is_inside(target, root) for root in roots):
         return None
     return (

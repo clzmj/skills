@@ -85,7 +85,7 @@ jobs:
         shell: bash # With pipefail, so tee does not hide a failure.
         run: |
           claude --version
-          uv run --script skills/rex/scripts/test_run_sandbox.py SmokeTest -v 2>&1 | tee smoke.log
+          uv run --script skills/rex/scripts/test_run_sandbox.py SmokeTest ReviewSmokeTest -v 2>&1 | tee smoke.log
           # A skipped test also exits 0.
           ! grep -q skipped smoke.log
 

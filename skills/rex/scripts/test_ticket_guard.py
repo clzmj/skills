@@ -114,6 +114,22 @@ class Sandbox(unittest.TestCase):
             "TMPDIR": str(self.temporary),
         }
 
+    def rex_run(self, *argv):
+        """rex-run with its temporary files under this test's folder, not in /tmp."""
+        program = (
+            "import sys; from pathlib import Path; "
+            "sys.path.insert(0, sys.argv.pop(1)); import rex_run, run_sandbox; "
+            "run_sandbox.TEMP = Path(sys.argv.pop(1)); "
+            "run_sandbox.MAX_TEMP_LENGTH = 200; sys.exit(rex_run.main())"
+        )
+        return subprocess.run(
+            [sys.executable, "-c", program, str(SCRIPTS), str(self.temporary), *argv],
+            env=self.environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
     def fake(self, name, body):
         path = self.bin / name
         path.write_text("#!/bin/sh\n" + body)
@@ -133,13 +149,7 @@ class LauncherTests(Sandbox):
             **overrides,
         }
         argv = [item for key, value in options.items() for item in (f"--{key}", value)]
-        return subprocess.run(
-            [sys.executable, str(SCRIPTS / "rex_run.py"), *argv, *extra],
-            env=self.environment,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        return self.rex_run(*argv, *extra)
 
     def assert_refused(self, result, code, text):
         self.assertEqual(result.returncode, code, result.stderr)
@@ -271,7 +281,9 @@ class LauncherTests(Sandbox):
             (environment["GROKBOT_TASK_ID"], environment["GROKBOT_CALLBACK"]),
             (TASK, "dinesh"),
         )
-        self.assertEqual(environment["GROKBOT_BRIEF"], str(self.brief))
+        copy = self.home / ".local/state/egm" / TASK / "rex-run-brief.md"
+        self.assertEqual(environment["GROKBOT_BRIEF"], str(copy))
+        self.assertEqual(copy.read_text(), "do it")
         self.assertAlmostEqual(
             int(environment["GROKBOT_LAUNCHED_AT"]), time.time(), delta=60
         )
@@ -279,18 +291,34 @@ class LauncherTests(Sandbox):
         self.assertEqual(environment["GROKBOT_AUTOCLOSE"], "1")
         arguments = (self.home / "claude.args").read_text().splitlines()
         self.assertEqual(arguments[:4], ["--model", "sonnet", "--effort", "medium"])
-        settings = json.loads(arguments[arguments.index("--settings") + 1])
+        self.assertIn(str(copy), arguments[-1])
+        # Files it names may be next to the original.
+        self.assertIn(str(self.brief.parent), arguments[-1])
+        settings_file = Path(arguments[arguments.index("--settings") + 1])
+        self.assertEqual(
+            settings_file, self.home / "state" / f"rex-run-{TASK}.settings.json"
+        )
+        self.assertEqual(stat.S_IMODE(settings_file.stat().st_mode), 0o600)
+        settings = json.loads(settings_file.read_text())
+        # Neither Bash nor the file tools may rewrite the run's own limits.
+        self.assertIn(
+            str(settings_file.parent), settings["sandbox"]["filesystem"]["denyWrite"]
+        )
+        self.assertFalse((self.worktree / ".claude").exists())
         self.assertEqual(
             settings["permissions"]["allow"], [f"Read(/{self.brief.parent}/**)"]
         )
-        scratch = self.temporary / f"rex-{os.getuid()}" / TASK
-        self.assertTrue(scratch.is_dir())
+        (scratch,) = (self.temporary / f"rex-{os.getuid()}").iterdir()
+        run_dir = self.home / ".local/state/egm" / TASK
+        self.assertTrue(run_dir.is_dir())
+        self.assertEqual(environment["GROKBOT_RUN_DIR"], str(run_dir))
         self.assertIs(settings["sandbox"]["enabled"], True)
         allowed = settings["sandbox"]["filesystem"]["allowWrite"]
-        self.assertEqual(allowed[:2], [str(self.worktree), str(scratch)])
+        roots = [str(self.worktree), str(run_dir), str(scratch)]
+        self.assertEqual(allowed[:3], roots)
         self.assertEqual(
             json.loads(environment["GROKBOT_WRITE_ROOTS"]),
-            [str(self.worktree), str(scratch)],
+            roots,
         )
         for flag in (
             "--disallowedTools",
@@ -311,6 +339,21 @@ class LauncherTests(Sandbox):
         (line,) = [x for x in script.splitlines() if "export GROKBOT_WRITE_ROOTS" in x]
         self.assertIn(str(extra), json.loads(shlex.split(line)[1].partition("=")[2]))
 
+    def test_a_relaunch_replaces_the_copy_of_the_brief(self):
+        write_record(self.home)
+        self.assertEqual(self.launch().returncode, 0)
+        self.brief.write_text("do more")
+        self.assertEqual(self.launch().returncode, 0)
+        run_dir = self.home / ".local/state/egm" / TASK
+        self.assertEqual((run_dir / "rex-run-brief.md").read_text(), "do more")
+        # A run could leave a link there for rex-run, which is not sandboxed.
+        (run_dir / "rex-run-brief.md").unlink()
+        victim = self.home / "victim"
+        victim.write_text("keep")
+        (run_dir / "rex-run-brief.md").symlink_to(victim)
+        self.assertEqual(self.launch().returncode, 0)
+        self.assertEqual(victim.read_text(), "keep")
+
     def test_a_scratch_directory_that_cannot_be_made_is_refused(self):
         write_record(self.home)
         (self.temporary / f"rex-{os.getuid()}").write_text("")
@@ -320,7 +363,9 @@ class LauncherTests(Sandbox):
         write_record(self.home)
         guard = self.home / ".claude" / "skills"
         guard.mkdir(parents=True)
-        for path in (self.home, self.home.parent, guard, "/"):
+        state = self.home / "state"  # Holds the run's settings file.
+        state.mkdir()
+        for path in (self.home, self.home.parent, guard, state, "/"):
             for arguments in (
                 {"worktree": str(path)},
                 {"add-dir": str(path)},
@@ -343,10 +388,62 @@ class LauncherTests(Sandbox):
     def test_review_runs_are_not_sandboxed(self):
         write_record(self.home)
         self.assertEqual(self.launch("--review").returncode, 0)
-        script = (self.home / "state" / f"rex-run-{TASK}-review.sh").read_text()
-        self.assertNotIn("sandbox", script)
+        state = self.home / "state"
+        script = (state / f"rex-run-{TASK}-review.sh").read_text()
+        settings = (state / f"rex-run-{TASK}-review.settings.json").read_text()
+        self.assertEqual(list(json.loads(settings)), ["permissions"])
+        for name in ("GROKBOT_WRITE_ROOTS", "GROKBOT_RUN_DIR"):
+            self.assertNotIn(f"export {name}", script)
+            self.assertRegex(script, rf"unset [A-Z_ ]*{name}")
+
+    def test_a_review_can_be_sandboxed(self):
+        write_record(self.home)
+        output = self.home / "out"
+        output.mkdir()
+        result = self.launch("--review", "--sandbox", "--review-output", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state = self.home / "state"
+        settings = json.loads(
+            (state / f"rex-run-{TASK}-review.settings.json").read_text()
+        )
+        filesystem = settings["sandbox"]["filesystem"]
+        self.assertEqual(filesystem["allowWrite"][0], str(output))
+        self.assertIn(str(self.worktree), filesystem["denyWrite"])
+        script = (state / f"rex-run-{TASK}-review.sh").read_text()
+        # The review rules stay: no edit tools, and only this user's settings.
+        self.assertIn("--disallowedTools Edit NotebookEdit", script)
+        self.assertIn("--setting-sources user", script)
         self.assertNotIn("export GROKBOT_WRITE_ROOTS", script)
-        self.assertRegex(script, r"unset [A-Z_ ]*GROKBOT_WRITE_ROOTS")
+        self.assertIn("$TMPDIR", script)
+
+    def test_sandbox_refusals(self):
+        write_record(self.home)
+        self.assert_refused(self.launch("--sandbox"), 2, "requires --review")
+        extra = self.home / "extra"
+        (extra / "out").mkdir(parents=True)
+        # The added directory is denied, and that would win over the output.
+        self.assert_refused(
+            self.launch(
+                "--review",
+                "--sandbox",
+                "--review-output",
+                str(extra / "out"),
+                "--add-dir",
+                str(extra),
+            ),
+            13,
+            "must be apart",
+        )
+
+    @unittest.skipIf(sys.platform == "darwin", "macOS needs no extra tools")
+    def test_a_sandboxed_review_needs_the_sandbox(self):
+        write_record(self.home)
+        bare = self.home / "bare"
+        bare.mkdir()
+        for tool in ("claude", "git", "rex"):
+            (bare / tool).symlink_to(self.bin / tool)
+        self.environment["PATH"] = str(bare)
+        self.assert_refused(self.launch("--review", "--sandbox"), 15, "bwrap")
 
     def test_review_and_no_pr_and_model_override(self):
         write_record(self.home)
@@ -394,7 +491,8 @@ class LauncherTests(Sandbox):
                 "NotebookEdit",
             ],
         )
-        self.assertIn(json.dumps(str(resolved)), "\n".join(arguments))
+        settings = Path(arguments[arguments.index("--settings") + 1]).read_text()
+        self.assertIn(json.dumps(str(resolved)), settings)
         self.assertNotIn("--permission-mode", arguments)
         environment = (self.home / "claude.env").read_text().splitlines()
         self.assertIn(f"GROKBOT_REVIEW_OUTPUT={resolved}", environment)
@@ -743,6 +841,7 @@ class WriteRootTests(FileToolCase):
         self.scratch.mkdir()
         roots = [str(self.output), str(self.added), str(self.scratch)]
         self.session["GROKBOT_WRITE_ROOTS"] = json.dumps(roots)
+        self.session["GROKBOT_RUN_DIR"] = str(self.output)
 
     def test_escapes_are_denied(self):
         for tool in self.TOOLS:
@@ -779,6 +878,12 @@ class WriteRootTests(FileToolCase):
                 target = self.output / target
                 self.assertFalse(self.denied("Write", target, **self.session))
 
+    def test_the_brief_copy_is_denied(self):
+        brief = self.output / "rex-run-brief.md"
+        self.session["GROKBOT_BRIEF"] = str(brief)
+        self.assertTrue(self.denied("Write", brief, **self.session))
+        self.assertFalse(self.denied("Write", self.output / "DONE.md", **self.session))
+
     def test_the_refusal_names_the_path_and_the_roots(self):
         target = self.home / ".zshrc"
         result = self.call("Write", target, **self.session)
@@ -794,6 +899,8 @@ class WriteRootTests(FileToolCase):
         context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
         self.assertIn(URL, context)
         self.assertIn(str(self.scratch), context)
+        # Where the callback and the tab closer look for them.
+        self.assertIn(f"DONE.md and QUESTION.md in {self.output}", context)
 
     def test_unusable_roots_fail_closed(self):
         for value in ("", "x", "{}", "[]", '"/"', "[1]", '["relative"]'):
@@ -822,6 +929,7 @@ class CallbackTicketTests(Sandbox):
             "GROKBOT_TASK_ID": TASK,
             "GROKBOT_TICKET": TICKET_ID,
             "GROKBOT_BRIEF": str(self.brief),
+            "GROKBOT_LAUNCHED_AT": str(time.time() - 60),
         }
         for item in (
             patch.dict(os.environ, environment, clear=True),
@@ -857,6 +965,15 @@ class CallbackTicketTests(Sandbox):
         with patch.object(callback.subprocess, "run", return_value=completed):
             return callback.payload(self.spooled[-1])
 
+    def leave(self, name, age=0.0):
+        """A file the run leaves in its run directory, `age` seconds ago."""
+        path = self.home / ".local/state/egm" / TASK / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+        written = time.time() - age
+        os.utime(path, (written, written))
+        return path
+
     def assert_blocked_label(self, body):
         self.assertEqual(body["suggested_label"], "Blocked")
 
@@ -887,7 +1004,9 @@ class CallbackTicketTests(Sandbox):
             self.finish(session="b", gh=(1, "")), "In Progress", reason=True
         )
         with patch.dict(os.environ, {"GROKBOT_NO_PR": "1"}):
-            self.assert_suggested(self.finish(session="c"), "Done")
+            self.assert_suggested(self.finish(session="c"), "In Progress", reason=True)
+            self.leave("DONE.md")
+            self.assert_suggested(self.finish(session="c2"), "Done")
         with patch.dict(os.environ, {"GROKBOT_REVIEW": "1"}):
             self.assert_suggested(self.finish(session="d"), "In Progress", reason=True)
 
@@ -899,6 +1018,32 @@ class CallbackTicketTests(Sandbox):
         (self.brief.parent / "QUESTION.md").write_text("?")
         os.utime(self.brief.parent / "QUESTION.md", (4_000_000_000, 4_000_000_000))
         self.assert_blocked_label(self.finish(session="b"))
+
+    def test_a_question_in_the_run_directory_blocks_even_with_no_pr(self):
+        # A sandboxed run cannot write next to a brief outside its write roots.
+        write_record(self.home)
+        self.leave("DONE.md")
+        question = self.leave("QUESTION.md", age=3600)
+        with patch.dict(os.environ, {"GROKBOT_NO_PR": "1"}):
+            body = self.finish(session="a")
+            self.assert_blocked_label(body)
+            self.assert_suggested(body, "In Progress", reason=True)
+            question.unlink()
+            self.assert_suggested(self.finish(session="b"), "Done")
+
+    def test_a_done_file_of_an_earlier_launch_does_not_suggest_done(self):
+        write_record(self.home)
+        self.leave("DONE.md", age=3600)
+        with patch.dict(os.environ, {"GROKBOT_NO_PR": "1"}):
+            body = self.finish(session="a")
+        self.assert_suggested(body, "In Progress", reason=True)
+        self.assertIn("DONE.md", body["status_reason"])
+
+    def test_a_review_is_not_blocked_by_the_question_of_its_run(self):
+        write_record(self.home)
+        self.leave("QUESTION.md")
+        with patch.dict(os.environ, {"GROKBOT_REVIEW": "1"}):
+            self.assertNotIn("suggested_label", self.finish(session="a"))
 
     def test_only_questions_suggest_blocked(self):
         write_record(self.home)
@@ -937,6 +1082,9 @@ class CallbackTicketTests(Sandbox):
         older = {**merged, "url": "https://github.com/o/r/pull/0", "headRefOid": "old"}
         closed = {**merged, "state": "CLOSED"}
         opened = {**merged, "url": "https://github.com/o/r/pull/2", "state": "OPEN"}
+        body = self.finish(session="a0", gh=(0, json.dumps([merged])))
+        self.assert_suggested(body, "In Progress", reason=True)
+        self.leave("DONE.md")
         body = self.finish(session="a", gh=(0, json.dumps([merged])))
         self.assert_suggested(body, "Done")
         self.assertEqual(body["pr_url"], merged["url"])
@@ -1076,6 +1224,7 @@ class CallbackTicketTests(Sandbox):
         question = self.brief.parent / "QUESTION.md"
         os.utime(self.brief, (2_000_000_000, 2_000_000_000))
         question.write_text("?")
+        del os.environ["GROKBOT_LAUNCHED_AT"]  # setUp's patch.dict restores it.
         with patch.dict(os.environ, {"GROKBOT_TICKET_URL": URL}):
             # left by an earlier run in this state dir
             os.utime(question, (1_000_000_000, 1_000_000_000))
@@ -1642,20 +1791,7 @@ class UnticketedTests(Sandbox):
     def launch(self, *argv):
         base = ["--label", TASK, "--role", "normal", "--callback", "jim"]
         base += ["--worktree", str(self.worktree), "--brief", str(self.brief)]
-        return subprocess.run(
-            [
-                sys.executable,
-                str(SCRIPTS / "rex_run.py"),
-                *base,
-                "--session",
-                "s1",
-                *argv,
-            ],
-            env=self.environment,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        return self.rex_run(*base, "--session", "s1", *argv)
 
     def test_launch_exports_the_marker_and_keeps_the_callback(self):
         result = self.launch("--no-ticket", "--reason", "diagnosis")

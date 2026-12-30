@@ -141,7 +141,8 @@ class TicketInfo(TypedDict):
     ticket_url: str
     review: bool
     no_pr: bool
-    blocked: bool  # The run left a QUESTION.md next to its brief.
+    blocked: bool  # The run left a QUESTION.md: see left_question.
+    done: NotRequired[bool]  # This launch's DONE.md is there. Needed to suggest Done.
     unverified: NotRequired[
         str
     ]  # Why the ids come from the launch environment, not the record.
@@ -877,6 +878,22 @@ def sync_sessions(sessions: dict[str, SessionState], members, current_key=""):
         sync(key, set())
 
 
+def left_question(brief: str, review: bool, since: float) -> bool:
+    """Whether QUESTION.md is in the run directory, or was left by the brief since then.
+
+    The brief's directory may be shared, so an older one there is another run's. A
+    review shares the run directory of the run it reviews: a question there is not its.
+    """
+    own = rex_autoclose.run_dir(os.environ, Path.home())
+    if not review and own and os.path.lexists(own / rex_autoclose.QUESTION_FILE):
+        return True
+    try:
+        question = Path(brief).parent / rex_autoclose.QUESTION_FILE
+        return bool(brief) and question.stat().st_mtime >= since
+    except OSError:
+        return False
+
+
 def ticket_report(
     agent: AgentKind, *, at_prompt: bool
 ) -> tuple[TicketInfo | None, str]:
@@ -888,7 +905,7 @@ def ticket_report(
     is gone or unreadable by then, the ids rex-run exported are reported.
     """
     unverified = ""
-    brief = os.environ.get("GROKBOT_BRIEF", "")
+    brief = os.environ.get(ticket_guard.BRIEF_ENV, "")
     try:
         ticket = ticket_guard.session_ticket(current=at_prompt)
         identifier, url, since = ticket.id, ticket.url, ticket.verified_at.timestamp()
@@ -918,19 +935,15 @@ def ticket_report(
         unverified = (
             f"refusal {error.refusal.name}; ticket taken from the launch environment"
         )
-    try:
-        blocked = (
-            bool(brief)
-            and (Path(brief).parent / "QUESTION.md").stat().st_mtime >= since
-        )
-    except OSError:
-        blocked = False
+    review = os.environ.get(ticket_guard.REVIEW_ENV) == "1"
     info = TicketInfo(
         ticket_id=identifier,
         ticket_url=url,
-        review=os.environ.get("GROKBOT_REVIEW") == "1",
+        review=review,
         no_pr=os.environ.get("GROKBOT_NO_PR") == "1",
-        blocked=blocked,
+        blocked=left_question(brief, review, since),
+        # 0.0: any turn of this launch may have written it.
+        done=rex_autoclose.file_blocker(os.environ, Path.home(), 0.0) is None,
     )
     if unverified:
         info["unverified"] = unverified
@@ -991,7 +1004,9 @@ def suggest_status(
     if ticket["review"] or (pr and pr.state == PrState.OPEN):
         return TicketStatus.IN_PROGRESS, "awaiting review"
     if ticket["no_pr"] or (pr and pr.state == PrState.MERGED):
-        return TicketStatus.DONE, ""
+        if ticket.get("done"):
+            return TicketStatus.DONE, ""
+        return TicketStatus.IN_PROGRESS, "run left no current DONE.md"
     return (
         TicketStatus.IN_PROGRESS,
         "PR lookup failed" if pr is None else "finished without an open PR",

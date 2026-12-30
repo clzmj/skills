@@ -1,4 +1,4 @@
-"""Write limits of a ticketed run, as Claude Code settings.
+"""Write limits of a ticketed run or a sandboxed review, as Claude Code settings.
 
 Bash runs in Claude Code's sandbox (Seatbelt on macOS, bubblewrap on Linux) and
 writes only under the paths listed here. The file tools are limited by ticket_guard,
@@ -6,30 +6,50 @@ which gets the same WriteRoots from the environment. No read limit is added here
 the sandbox itself hides common credential locations.
 """
 
+import hashlib
 import json
 import os
 import shutil
 import stat
 import sys
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import TypedDict
 
+import rex_client as rex
 from ticket_guard import (
     NO_TICKET_ENV,
     REVIEW_ENV,
     REVIEW_OUTPUT_ENV,
+    RUN_DIR_ENV,
     WRITE_ROOTS_ENV,
     Refusal,
     TicketError,
 )
 
 MACOS = "darwin"
-# Briefs, and run directories with DONE.md. Never agent-tickets: only hooks and
-# rex-run, outside the sandbox, may write a run's ticket record.
-STATE_DIRS = ("rex", "egm")
+# Not $TMPDIR, which is too long on macOS.
+TEMP = Path("/tmp")
+# With a longer one, Claude Code 2.1.358 gives commands the shared claude-<uid> instead.
+MAX_TEMP_LENGTH = 32
+# What Claude Code's sandbox protects in the worktree. On Linux it also puts a device file
+# at each missing one while a command runs, which makes git add -A and a rebase fail.
+PROTECTED = tuple(
+    """
+    .bash_profile .bashrc .gitconfig .gitmodules .idea .mcp.json .profile .ripgreprc
+    .vscode .zprofile .zshrc .claude/agents .claude/commands .claude/hooks
+    .claude/launch.json .claude/loop.md .claude/output-styles .claude/routines
+    .claude/scheduled_tasks.json .claude/settings.json .claude/settings.local.json
+    .claude/skills .claude/workflows
+    """.split()
+)
+# Marks an info/sparse-checkout file as ours to replace.
+SPARSE_HEADER = "# Written by rex-run.\n"
+# In the run directory; the run reads it but may not change it.
+BRIEF_COPY = "rex-run-brief.md"
 # In a permission rule these are syntax.
 RULE_CHARACTERS = frozenset("*?[]()\\")
 
@@ -41,11 +61,16 @@ class LinuxTool(StrEnum):
     SOCAT = "socat"
 
 
-class BuildTool(StrEnum):
-    BUN = "bun"
-    CARGO = "cargo"
-    UV = "uv"
-    GO = "go"
+class CacheVariable(StrEnum):
+    """Where each tool keeps downloads and builds."""
+
+    BUN = "BUN_INSTALL_CACHE_DIR"
+    CARGO = "CARGO_HOME"
+    UV = "UV_CACHE_DIR"
+    GO_BUILD = "GOCACHE"
+    GO_MODULES = "GOMODCACHE"
+    GO_PATH = "GOPATH"  # Also holds the checksum database.
+    NPM = "npm_config_cache"
 
 
 class ExcludedCommand(StrEnum):
@@ -74,20 +99,47 @@ class MacExcludedCommand(StrEnum):
     GLAB_MR = "glab mr *"
 
 
+class MacReviewCommand(StrEnum):
+    """What a sandboxed review runs outside it on macOS, for the same reason. Reads only."""
+
+    GH_PR_CHECKS = "gh pr checks *"
+    GH_PR_DIFF = "gh pr diff *"
+    GH_PR_VIEW = "gh pr view *"
+    GH_RUN_LIST = MacExcludedCommand.GH_RUN_LIST
+    GH_RUN_VIEW = MacExcludedCommand.GH_RUN_VIEW
+    GH_RUN_WATCH = MacExcludedCommand.GH_RUN_WATCH
+    GLAB_CI_LIST = MacExcludedCommand.GLAB_CI_LIST
+    GLAB_CI_STATUS = MacExcludedCommand.GLAB_CI_STATUS
+    GLAB_CI_TRACE = MacExcludedCommand.GLAB_CI_TRACE
+    GLAB_MR_DIFF = "glab mr diff *"
+    GLAB_MR_VIEW = "glab mr view *"
+
+
 @dataclass(frozen=True, slots=True)
 class WriteRoots:
     """Where a run may write with any tool. Resolved paths."""
 
     worktree: Path
     add_dirs: tuple[Path, ...]
+    run_dir: Path  # For DONE.md and QUESTION.md.
     scratch: Path
 
     def paths(self) -> list[Path]:
-        return [self.worktree, *self.add_dirs, self.scratch]
+        return [self.worktree, *self.add_dirs, self.run_dir, self.scratch]
 
     def exported(self) -> str:
         """The value of ticket_guard.WRITE_ROOTS_ENV. JSON, as a path may hold a colon."""
         return json.dumps([str(path) for path in self.paths()])
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewRoots:
+    """What a sandboxed review reads, and where it may write. Resolved paths."""
+
+    worktree: Path
+    add_dirs: tuple[Path, ...]
+    output: Path | None
+    scratch: Path
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +148,8 @@ class GitDirs:
 
     own: Path
     common: Path
+    excludes: Path | None  # The user's global ignore file; it may not exist.
+    sparse: bool  # Already a sparse checkout.
 
 
 class Permissions(TypedDict):
@@ -141,8 +195,10 @@ def missing_tools() -> list[str]:
 
 def scratch_dir(label: str) -> Path:
     """This run's own temporary directory, created private to the user."""
-    parent = Path(tempfile.gettempdir()).resolve() / f"rex-{os.getuid()}"
-    path = parent / label
+    parent = TEMP.resolve() / f"rex-{os.getuid()}"
+    path = parent / hashlib.sha256(label.encode()).hexdigest()[:8]
+    if len(str(path)) > MAX_TEMP_LENGTH:
+        raise TicketError(Refusal.BAD_PATH, f"scratch directory is too long: {path}")
     # The parent's name is predictable and /tmp is shared, so do not trust what is there.
     for directory in (parent, path):
         directory.mkdir(mode=0o700, exist_ok=True)
@@ -158,46 +214,101 @@ def _from_environment(name: str, default: Path) -> Path:
     return Path(os.environ.get(name) or default)
 
 
-def _cargo_home() -> Path:
-    return _from_environment("CARGO_HOME", Path.home() / ".cargo")
+def _installed_tool_dirs() -> list[Path]:
+    """Where global installs and self-updates go, which no run may change.
 
-
-def _cache_dirs() -> dict[BuildTool, list[Path]]:
-    """Download and build caches only: never a tool's bin directory or its config."""
+    Denied by name because your own settings can allow more than this module does.
+    """
     home = Path.home()
-    xdg = _from_environment("XDG_CACHE_HOME", home / ".cache")
     bun = _from_environment("BUN_INSTALL", home / ".bun")
-    go_path = Path(os.environ.get("GOPATH", "").split(os.pathsep)[0] or home / "go")
-    go_cache = home / "Library/Caches" if sys.platform == MACOS else xdg
+    go_path = os.environ.get("GOPATH", "").split(os.pathsep)[0] or home / "go"
+    directories = [
+        home / ".local/bin",
+        _from_environment("XDG_DATA_HOME", home / ".local/share") / "uv",
+        _from_environment("RUSTUP_HOME", home / ".rustup"),
+        _from_environment(CacheVariable.CARGO, home / ".cargo") / "bin",
+        bun / "bin",
+        bun / "install/global",
+        _from_environment("GOBIN", Path(go_path) / "bin"),
+    ]
+    if npm := shutil.which("npm"):
+        # shortcut: npm's default prefix. One set in ~/.npmrc is only not allowed; ask
+        # `npm prefix -g` if it has to be denied too.
+        prefix = Path(npm).parent.parent
+        directories += [prefix / "bin", prefix / "lib/node_modules"]
+    return directories
+
+
+def _shared_temp_dirs() -> list[Path]:
+    """Claude Code lets Bash write to the claude ones by default."""
+    return [
+        Path(tempfile.gettempdir()),
+        Path("/var/tmp"),
+        TEMP / "claude",
+        TEMP / f"claude-{os.getuid()}",
+    ]
+
+
+def _denied(denied: Sequence[Path], writable: Sequence[Path]) -> list[Path]:
+    """`denied` and what no run may change. These win over any allowed path."""
+    # state_dir creates it, so it is denied on a machine's first launch too.
+    own = (*denied, rex.state_dir(), *_installed_tool_dirs())
+    paths = [path.resolve() for path in own]
+    for shared in _shared_temp_dirs():
+        directory = shared.resolve()
+        # On Linux /tmp itself may hold the scratch directory. It is not allowed anyway.
+        if not any(path.is_relative_to(directory) for path in writable):
+            paths.append(directory)
+    # On Linux, denying a missing path can leave an empty file there.
+    return [path for path in paths if sys.platform == MACOS or path.exists()]
+
+
+def _tool_environment(scratch: Path) -> dict[str, str]:
+    """Temporary files, caches and tool installs of its own, and no self-updates."""
+    caches = scratch / "cache"
     return {
-        BuildTool.BUN: [
-            _from_environment("BUN_INSTALL_CACHE_DIR", bun / "install/cache")
-        ],
-        BuildTool.CARGO: [_cargo_home() / "registry", _cargo_home() / "git"],
-        BuildTool.UV: [_from_environment("UV_CACHE_DIR", xdg / "uv")],
-        BuildTool.GO: [
-            _from_environment("GOCACHE", go_cache / "go-build"),
-            go_path / "pkg",
-            _from_environment("GOMODCACHE", go_path / "pkg/mod"),
-        ],
+        **{
+            variable.value: str(caches / variable.name.lower())
+            for variable in CacheVariable
+        },
+        # Claude Code needs all three to stop using the shared claude-<uid>.
+        "TMPDIR": str(scratch),
+        "CLAUDE_CODE_TMPDIR": str(scratch),
+        "CLAUDE_TMPDIR": str(scratch),
+        "UV_TOOL_DIR": str(scratch / "uv-tools"),
+        "UV_TOOL_BIN_DIR": str(scratch / "bin"),
+        "UV_PYTHON_DOWNLOADS": "manual",
+        "RUSTUP_AUTO_INSTALL": "0",
+        "GOTOOLCHAIN": "local",
+        "HOMEBREW_NO_AUTO_UPDATE": "1",
     }
 
 
-def _shared_dirs() -> list[Path]:
-    """State directories and the caches of installed tools, created if missing."""
-    directories = [Path.home() / ".local/state" / name for name in STATE_DIRS]
-    for tool, paths in _cache_dirs().items():
-        if shutil.which(tool):
-            directories += paths
-    # On Linux the sandbox ignores an allowed path that does not exist.
-    for directory in directories:
-        directory.mkdir(parents=True, exist_ok=True)
-    if shutil.which(BuildTool.CARGO):
-        # Lock files, so that runs sharing the registry still wait for each other.
-        directories += [
-            _cargo_home() / name for name in (".package-cache", ".package-cache-mutate")
-        ]
-    return directories
+def _git_environment(git: GitDirs, scratch: Path) -> dict[str, str]:
+    """Git settings that keep it off PROTECTED, for this run's commands only."""
+    excludes = scratch / "git-excludes"
+    # It replaces the user's ignore file, so copy that.
+    kept = git.excludes.read_bytes() if git.excludes and git.excludes.is_file() else b""
+    hidden = "".join(f"/{name}\n" for name in PROTECTED)
+    excludes.write_bytes(kept + b"\n" + hidden.encode())
+    config = {"core.excludesFile": str(excludes)}
+    patterns = git.own / "info/sparse-checkout"
+    ours = not patterns.exists() or patterns.read_text().startswith(SPARSE_HEADER)
+    if ours and not git.sparse:
+        # A rebase or merge then commits these files without writing them.
+        patterns.parent.mkdir(exist_ok=True)
+        skipped = "".join(f"!/{name}\n" for name in PROTECTED)
+        patterns.write_text(f"{SPARSE_HEADER}/*\n{skipped}")
+        config |= {
+            "core.sparseCheckout": "true",
+            "core.sparseCheckoutCone": "false",
+            "sparse.expectFilesOutsideOfPatterns": "true",
+        }
+    environment = {"GIT_CONFIG_COUNT": str(len(config))}
+    for index, (key, value) in enumerate(config.items()):
+        environment[f"GIT_CONFIG_KEY_{index}"] = key
+        environment[f"GIT_CONFIG_VALUE_{index}"] = value
+    return environment
 
 
 def _git_writes(git: GitDirs, worktree: Path) -> list[Path]:
@@ -210,6 +321,13 @@ def _git_writes(git: GitDirs, worktree: Path) -> list[Path]:
     return [git.own, *shared]
 
 
+def _git_code(git: GitDirs) -> list[Path]:
+    """Code written there would run outside the sandbox at the next git command."""
+    hooks = git.common / "hooks"
+    hooks.mkdir(exist_ok=True)  # Or the run could make it.
+    return [hooks, git.common / "config"]
+
+
 def excluded_commands() -> list[str]:
     commands: list[StrEnum] = list(ExcludedCommand)
     if sys.platform == MACOS:
@@ -217,31 +335,23 @@ def excluded_commands() -> list[str]:
     return [command.value for command in commands]
 
 
-def settings(roots: WriteRoots, brief_dir: Path, git: GitDirs | None) -> RunSettings:
+def _run_settings(
+    *,
+    environment: dict[str, str],
+    directories: Sequence[Path],
+    brief_dir: Path,
+    excluded: list[str],
+    writes: Sequence[Path],
+    denied: Sequence[Path],
+) -> RunSettings:
     """Settings for --settings, which project and local settings cannot override."""
-    writes = roots.paths() + _shared_dirs()
-    denied: list[Path] = []
-    if git:
-        writes += _git_writes(git, roots.worktree)
-        # Code written there would run outside the sandbox at the next git command.
-        # On Linux, denying a missing path can leave an empty file there.
-        denied = [
-            path
-            for path in (git.common / "hooks", git.common / "config")
-            if path.exists()
-        ]
+    writes = [path.resolve() for path in writes]
     readable = not RULE_CHARACTERS & set(str(brief_dir))
     return {
         "disableAllHooks": False,
-        # A repository's settings could otherwise set these over the exported values.
-        "env": {
-            WRITE_ROOTS_ENV: roots.exported(),
-            NO_TICKET_ENV: "",
-            REVIEW_ENV: "",
-            REVIEW_OUTPUT_ENV: "",
-        },
+        "env": environment,
         "permissions": {
-            "additionalDirectories": [str(roots.scratch)],
+            "additionalDirectories": [str(path) for path in directories],
             # Not an additional directory: the sandbox would let Bash write there.
             "allow": [f"Read(/{brief_dir}/**)"] if readable else [],
             # Also refuses edits to Claude Code settings files inside the roots.
@@ -253,12 +363,73 @@ def settings(roots: WriteRoots, brief_dir: Path, git: GitDirs | None) -> RunSett
             "autoAllowBashIfSandboxed": True,
             # Ignores dangerouslyDisableSandbox and what repository settings loosen.
             "allowUnsandboxedCommands": False,
-            "excludedCommands": excluded_commands(),
+            "excludedCommands": excluded,
             "filesystem": {
-                "allowWrite": [str(path.resolve()) for path in writes],
-                "denyWrite": [str(path) for path in denied],
+                "allowWrite": [str(path) for path in writes],
+                "denyWrite": [str(path) for path in _denied(denied, writes)],
             },
             # macOS: tests and dev servers listen on localhost.
             "network": {"allowLocalBinding": True},
         },
     }
+
+
+def settings(
+    roots: WriteRoots,
+    brief_dir: Path,
+    git: GitDirs | None,
+    added: Sequence[GitDirs] = (),
+) -> RunSettings:
+    """For a ticketed run. `added` are the repositories of its --add-dir directories."""
+    writes = roots.paths()
+    # A repository's settings could otherwise set these over the exported values.
+    environment = {
+        WRITE_ROOTS_ENV: roots.exported(),
+        RUN_DIR_ENV: str(roots.run_dir),
+        NO_TICKET_ENV: "",
+        REVIEW_ENV: "",
+        REVIEW_OUTPUT_ENV: "",
+        **_tool_environment(roots.scratch),
+    }
+    denied = [roots.run_dir / BRIEF_COPY]
+    denied += [path for repository in added for path in _git_code(repository)]
+    if git:
+        writes += _git_writes(git, roots.worktree)
+        denied += _git_code(git)
+        environment |= _git_environment(git, roots.scratch)
+    return _run_settings(
+        environment=environment,
+        directories=[roots.run_dir, roots.scratch],
+        brief_dir=brief_dir,
+        excluded=excluded_commands(),
+        writes=writes,
+        denied=denied,
+    )
+
+
+def review_settings(
+    roots: ReviewRoots, brief_dir: Path, git: GitDirs | None
+) -> RunSettings:
+    """For a sandboxed review."""
+    writes = [path for path in (roots.output, roots.scratch) if path]
+    # Working directories, and a linked worktree's repository, are writable by default.
+    denied = [roots.worktree, *roots.add_dirs]
+    if git:
+        denied.append(git.common)
+    return _run_settings(
+        environment={
+            WRITE_ROOTS_ENV: "",
+            RUN_DIR_ENV: "",
+            NO_TICKET_ENV: "",
+            REVIEW_ENV: "1",
+            REVIEW_OUTPUT_ENV: str(roots.output or ""),
+            **_tool_environment(roots.scratch),
+        },
+        directories=writes,
+        brief_dir=brief_dir,
+        excluded=[command.value for command in MacReviewCommand]
+        if sys.platform == MACOS
+        else [],
+        writes=writes,
+        denied=denied,
+    )

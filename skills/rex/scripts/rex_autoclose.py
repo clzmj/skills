@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import rex_client as rex
+from ticket_guard import RUN_DIR_ENV
 
 OPT_IN_ENV = "GROKBOT_AUTOCLOSE"
 HOME_WINDOW = "home"
@@ -118,13 +119,17 @@ def skipped(reason: AutocloseReason) -> Result:
     return Result(AutocloseOutcome.SKIPPED, reason)
 
 
+def default_run_dir(home: Path, task: str) -> Path:
+    return home / ".local/state/egm" / task
+
+
 def run_dir(environ: Mapping[str, str], home: Path) -> Path | None:
-    if explicit := environ.get("GROKBOT_RUN_DIR"):
+    if explicit := environ.get(RUN_DIR_ENV):
         return Path(explicit) if Path(explicit).is_absolute() else None
     task = environ.get("GROKBOT_TASK_ID", "")
     if task in ("", ".", "..") or "/" in task:
         return None
-    return home / ".local/state/egm" / task
+    return default_run_dir(home, task)
 
 
 def file_blocker(
