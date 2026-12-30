@@ -87,8 +87,9 @@ say) is already trusted.
 - A path that is not valid UTF-8 is not recorded.
 - A missing config, or one without a `projects` object, is left as it is.
 
-The brief (read-only in a ticketed run) and `--review-output` directories are
-granted through `--settings`, which asks nothing; a `--add-dir` directory Claude
+The brief and `--review-output` directories are granted through `--settings`, which
+asks nothing. In a ticketed run the brief directory gets a read rule only, and none
+if its path contains any of `*?[]()\`. A `--add-dir` directory Claude
 Code does not know still asks.
 Refusal exit codes: 3 task id, 4 no record, 5 invalid record, 6 other task,
 7 closed status, 8 stale, 10 ticket mismatch, 11 bad `--ticket`, 12 model,
@@ -120,20 +121,24 @@ A `rex-run --ticket` run without `--review` may write only under its **write
 roots**: the worktree, each `--add-dir`, and a private scratch directory that
 `rex-run` creates at `$TMPDIR/rex-<uid>/<label>` (`/tmp` without `TMPDIR`). Reads
 get no new limit, except that Claude Code's sandbox hides common credential
-locations such as `~/.ssh` and `~/.aws` from Bash. Review and unticketed runs are
-unchanged. Two layers enforce it:
+locations such as `~/.ssh` and `~/.aws` from Bash. Review and unticketed runs are not
+sandboxed. Two layers enforce it:
 
 - **File tools.** `ticket_guard.py` denies `Write`, `Edit`, `MultiEdit` and
   `NotebookEdit` outside the roots (symlinks and `..` resolved), and says which
-  roots are allowed. It reads them from `GROKBOT_WRITE_ROOTS`, a JSON list.
+  roots are allowed. It also denies `.git` inside the roots, where a planted hook
+  would run at the next `git push`. It reads the roots from `GROKBOT_WRITE_ROOTS`, a
+  JSON list.
 - **Bash and Monitor.** `run_sandbox.py` turns on Claude Code's sandbox through
   `--settings`. Besides the roots, commands may write to:
   - `~/.local/state/agent-tickets`, `~/.local/state/rex` and `~/.local/state/egm`;
   - the caches of the tools on `PATH`: bun's `install/cache`, cargo's `registry`
-    and `git`, uv's cache, `GOCACHE` and `$GOPATH/pkg` (moved caches are followed).
+    and `git`, uv's cache, `GOCACHE`, `$GOPATH/pkg` and `GOMODCACHE` (locations moved
+    with environment variables are followed).
     `bin` directories are never included. npm and pip are not: use Bun and uv;
   - for a linked worktree, its own git directory and the main repository's
-    `objects`, `refs` and `logs`. The repository's `hooks` and `config` are denied;
+    `objects`, `refs` and `logs`. The repository's `hooks` and `config` are denied
+    if they exist;
   - what Claude Code always allows: its own temporary directory and `~/.npm/_logs`.
 
 `rex-run` refuses a worktree or `--add-dir` that is or holds `$HOME`, or overlaps
@@ -145,9 +150,10 @@ runs with exit 15, and Claude Code itself would not start (`failIfUnavailable`).
 There is no unsandboxed fallback. macOS needs nothing.
 
 The run cannot turn the limits off: `dangerouslyDisableSandbox` is ignored,
-`--settings` takes precedence over project and local settings, and Claude Code
-(2.1.314 or later) refuses edits to its settings files, even in the worktree. So a
-ticketed run cannot change a repository's `.claude/settings.json`.
+`--settings` takes precedence over project and local settings (including `env`), and
+Claude Code (2.1.314 or later) refuses edits to its settings files, even in the
+worktree. So a ticket that changes a repository's `.claude/settings.json` needs a
+person to make that edit.
 
 These commands run **outside** the sandbox (`ExcludedCommand`), because they fail
 inside it:
@@ -155,12 +161,14 @@ inside it:
 | Commands | Why |
 | --- | --- |
 | `git push`, `git fetch` | SSH remotes: the sandbox hides keys and blocks the agent socket |
-| `gh pr`, `gh api`, `gh run list\|view\|watch` | On macOS the sandbox breaks TLS checks of Go programs |
-| `glab mr`, `glab api`, `glab ci list\|status\|trace` | Same |
+| macOS only: `gh pr`, `gh api`, `gh run list\|view\|watch` | The macOS sandbox breaks their TLS checks |
+| macOS only: `glab mr`, `glab api`, `glab ci list\|status\|trace` | Same: also a Go program |
 | `docker compose` | Needs the Docker socket |
 
-An excluded command can write anywhere: a compose file can mount `$HOME`, and
-`git push` runs the repository's pre-push hook. What limits this: only these
+An excluded command can write anywhere, and can run code that the run wrote: a
+compose file can mount `$HOME`, `git push` runs a pre-push hook that the repository
+keeps in the worktree (`core.hooksPath`), and `git fetch --upload-pack` runs any
+program. Nothing stops a run that does this on purpose. What limits accidents: only these
 subcommands are listed, not `gh run download` or `docker run`, and Claude Code
 keeps a call sandboxed if it also has another command, a `cd`, a redirection, a
 substitution or a subshell. So run them alone, from the worktree, without `cd` or
@@ -174,6 +182,12 @@ What a ticketed run can no longer do:
 - Use `EnterWorktree`, or isolated subagents whose worktree is outside the roots.
 - Use `rex`, `rex-run` or `claude_sessions.py note` from Bash: the sandbox blocks
   Unix sockets and `~/.local/state/rex-visible`.
+- Use `git pull` over SSH: use `git fetch`, then merge or rebase.
+- On Linux, reach a server on localhost from another Bash call, such as a database
+  that `docker compose` started: each sandboxed command has its own localhost. On
+  macOS every localhost port is open to it (`allowLocalBinding`).
+- Possibly, on macOS, download Go modules: `go` may fail TLS checks as `gh` does. Not
+  tested; if so, run `go mod download` outside the run first.
 - Commit with a GPG or SSH signature: the keys are hidden.
 - Commit in an `--add-dir` that is itself a linked worktree: only the main
   repository of `--worktree` is writable.
@@ -209,7 +223,7 @@ exports `GROKBOT_NO_TICKET=1` and keeps `GROKBOT_CALLBACK`, so the finish is
 still reported; ticketed launches clear an inherited marker. The run needs no
 record, and `ticket_guard.py` restricts it:
 
-- `Edit`, `Write` and `NotebookEdit` are denied, so it cannot write
+- `Edit`, `Write`, `MultiEdit` and `NotebookEdit` are denied, so it cannot write
   `DONE.md` and its tab is closed by hand.
 - `Monitor` and `PowerShell` ask for permission, and so does `Bash` unless
   `ticket_guard.read_only` recognises every command in it: a shell command can
@@ -247,7 +261,7 @@ or sits inside the worktree or guard state (`~/.claude`, `~/.agents`,
 The run keeps your own permission mode.
 
 The `ticket_guard.py` PreToolUse hook enforces the limit: with
-`GROKBOT_REVIEW_OUTPUT` set it denies `Write`, `Edit` and
+`GROKBOT_REVIEW_OUTPUT` set it denies `Write`, `Edit`, `MultiEdit` and
 `NotebookEdit` outside DIR (symlinks and `..` resolved). **With
 `GROKBOT_REVIEW=1` and no `GROKBOT_REVIEW_OUTPUT` it denies every one of those
 writes, on purpose.** A `GROKBOT_REVIEW_OUTPUT` that is `$HOME`, `/` or guard

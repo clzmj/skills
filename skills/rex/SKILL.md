@@ -29,11 +29,12 @@ Start every delegated Claude Code run with `rex-run`, in one of two modes:
   `rex-run --no-ticket --reason "..."`. It may read, and create Linear issues
   when Carlos asks; it may not edit files. It still fires `GROKBOT_CALLBACK`.
 
-A Mode 1 run may write only in its worktree, its `--add-dir` directories and its
-scratch directory. Bash runs in Claude Code's sandbox, which on Linux needs
+A Mode 1 run without `--review` may write only in its worktree, its `--add-dir`
+directories and its scratch directory; Bash may also write to build caches and a few
+state and git directories. Bash runs in Claude Code's sandbox, which on Linux needs
 `bubblewrap` and `socat`; without them `rex-run` refuses the run. `git push`,
-`git fetch`, `docker compose` and some `gh` and `glab` subcommands run outside the
-sandbox. See [scripts/README.md](scripts/README.md#write-limits-of-a-ticketed-run)
+`git fetch`, `docker compose` and, on macOS, some `gh` and `glab` subcommands run
+outside the sandbox. See [scripts/README.md](scripts/README.md#write-limits-of-a-ticketed-run)
 for the allowed paths, the reasons and the gaps.
 
 The installed hooks block other ticketless bot and Rex sessions. See

@@ -70,37 +70,24 @@ def git(path: Path, *arguments: str) -> bytes:
     ).stdout
 
 
+def rev_parse_paths(path: Path, *flags: str) -> list[Path]:
+    output = git(path, "rev-parse", "--path-format=absolute", *flags)
+    return [Path(os.fsdecode(line)).resolve() for line in output.splitlines()]
+
+
 def checkout(path: Path) -> tuple[Path, Path | None]:
     """The top of path's checkout, and the folder of its common .git directory.
 
     That folder need not be a checkout: see is_main_checkout.
     """
-    top, common = (
-        Path(os.fsdecode(line)).resolve()
-        for line in git(
-            path,
-            "rev-parse",
-            "--path-format=absolute",
-            "--show-toplevel",
-            "--git-common-dir",
-        ).splitlines()
-    )
+    top, common = rev_parse_paths(path, "--show-toplevel", "--git-common-dir")
     return top, common.parent if common.name == ".git" else None
 
 
 def git_dirs(path: Path) -> run_sandbox.GitDirs | None:
     """The git directories of path's checkout, or None outside git."""
     try:
-        own, common = (
-            Path(os.fsdecode(line)).resolve()
-            for line in git(
-                path,
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-dir",
-                "--git-common-dir",
-            ).splitlines()
-        )
+        own, common = rev_parse_paths(path, "--git-dir", "--git-common-dir")
     except (OSError, subprocess.SubprocessError):
         return None
     return run_sandbox.GitDirs(own, common)
@@ -214,7 +201,7 @@ def _record_trust(config: Path, paths: list[Path]) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
-def write_roots(
+def prepare_write_roots(
     label: str, worktree: Path, add_dirs: list[Path]
 ) -> run_sandbox.WriteRoots:
     """Where a ticketed run may write, refused if that cannot be enforced."""
@@ -265,7 +252,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
     roots = None
     if ticket and not args.review:
         try:
-            roots = write_roots(args.label, worktree, add_dirs)
+            roots = prepare_write_roots(args.label, worktree, add_dirs)
             settings = run_sandbox.settings(roots, brief.parent, git_dirs(worktree))
         except OSError as error:
             raise TicketError(

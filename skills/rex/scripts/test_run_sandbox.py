@@ -93,6 +93,21 @@ class SettingsTests(Folder):
         self.assertIs(permissions["blockWritesOutsideWorkingDirectories"], True)
         self.assertIs(settings["disableAllHooks"], False)
 
+    def test_repository_settings_cannot_change_what_the_guard_reads(self):
+        environment = self.build()["env"]
+        self.assertEqual(
+            json.loads(environment.pop("GROKBOT_WRITE_ROOTS")),
+            [str(self.worktree), str(self.extra), str(self.scratch)],
+        )
+        self.assertEqual(
+            environment,
+            {
+                "GROKBOT_NO_TICKET": "",
+                "GROKBOT_REVIEW": "",
+                "GROKBOT_REVIEW_OUTPUT": "",
+            },
+        )
+
     def test_writes_are_limited_to_the_run_its_state_and_caches(self):
         with patch("sys.platform", "linux"):
             allowed = self.allowed()
@@ -115,6 +130,7 @@ class SettingsTests(Folder):
                     ".cache/uv",
                     ".cache/go-build",
                     "go/pkg",
+                    "go/pkg/mod",
                 )
             },
         )
@@ -137,12 +153,13 @@ class SettingsTests(Folder):
             "UV_CACHE_DIR": "c",
             "GOCACHE": "d",
             "GOPATH": "e",
+            "GOMODCACHE": "f",
         }
         with patch.dict(
             os.environ, {name: str(self.home / path) for name, path in moved.items()}
         ):
             allowed = self.allowed()
-        for path in ("a", "b/registry", "c", "d", "e/pkg"):
+        for path in ("a", "b/registry", "c", "d", "e/pkg", "f"):
             self.assertIn(str(self.home / path), allowed)
 
     def test_an_absent_tool_gets_no_cache(self):
@@ -192,17 +209,20 @@ class SettingsTests(Folder):
             self.assertIsNone(rex_run.git_dirs(self.worktree))
 
     def test_only_the_listed_commands_run_unsandboxed(self):
+        everywhere = ["docker compose *", "git fetch *", "git push *"]
+        with patch("sys.platform", "linux"):
+            self.assertEqual(self.build()["sandbox"]["excludedCommands"], everywhere)
+        with patch("sys.platform", "darwin"):
+            excluded = self.build()["sandbox"]["excludedCommands"]
         self.assertEqual(
-            self.build()["sandbox"]["excludedCommands"],
+            excluded,
             [
-                "docker compose *",
+                *everywhere,
                 "gh api *",
                 "gh pr *",
                 "gh run list *",
                 "gh run view *",
                 "gh run watch *",
-                "git fetch *",
-                "git push *",
                 "glab api *",
                 "glab ci list *",
                 "glab ci status *",

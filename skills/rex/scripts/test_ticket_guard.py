@@ -767,6 +767,18 @@ class WriteRootTests(FileToolCase):
             with self.subTest(target=target):
                 self.assertTrue(self.denied("Write", target, **self.session))
 
+    def test_git_data_inside_a_root_is_denied(self):
+        # A planted hook or config would run unsandboxed at the next git push.
+        (self.output / "link").symlink_to(self.output / ".git")
+        for target in (".git", ".git/config", ".GIT/hooks/pre-push", "link/config"):
+            with self.subTest(target=target):
+                target = self.output / target
+                self.assertTrue(self.denied("Write", target, **self.session))
+        for target in (".gitignore", ".github/workflows/a.yml"):
+            with self.subTest(target=target):
+                target = self.output / target
+                self.assertFalse(self.denied("Write", target, **self.session))
+
     def test_the_refusal_names_the_path_and_the_roots(self):
         target = self.home / ".zshrc"
         result = self.call("Write", target, **self.session)

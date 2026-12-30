@@ -361,10 +361,12 @@ def _write_limits(roots: list[Path]) -> str:
     return (
         f"\nThis run may write only under: {_listed(roots)}. The last one is your "
         "scratch directory; use it instead of any other temporary directory. Bash is "
-        "sandboxed to the same directories, plus build caches and ~/.local/state/egm: "
-        "write DONE.md and QUESTION.md with Bash. Run git push, git fetch, gh, glab "
-        "and docker compose as single commands from the worktree, without cd, git -C, "
-        "redirection or command substitution, or they fail in the sandbox."
+        "sandboxed to the same directories, plus build caches, ~/.local/state/egm and "
+        "~/.local/state/rex: write DONE.md and QUESTION.md with Bash. git push, git "
+        "fetch, docker compose and, on macOS, gh pr, gh api, gh run list|view|watch, "
+        "glab mr, glab api and glab ci list|status|trace need to leave the sandbox: "
+        "run each alone from the worktree, without cd, git -C, redirection or command "
+        "substitution. Instead of git pull, use git fetch and then merge or rebase."
     )
 
 
@@ -429,13 +431,14 @@ def write_roots(environment: Mapping[str, str]) -> list[Path]:
 
 def root_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
     """Why a ticketed run may not write this file, or None. Raises on malformed input."""
-    if data["tool_name"] not in tuple(FileTool):
-        return None
     # shortcut: a run started before rex-run exported the roots has none, and is not
     # limited. Fail closed here once every machine has reinstalled for over 24 hours.
     if WRITE_ROOTS_ENV not in environment:
         return None
     target, roots = _written_path(data), write_roots(environment)
+    # A planted hook or config would run outside the sandbox at the next git push.
+    if ".git" in _folded(os.path.realpath(target)).parts:
+        return f"Blocked: {target} is git data; change it with git commands."
     if any(_is_inside(target, root) for root in roots):
         return None
     return (
@@ -445,9 +448,7 @@ def root_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
 
 
 def review_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
-    """Why a review run may not make this tool call, or None. Raises on malformed input."""
-    if data["tool_name"] not in tuple(FileTool):
-        return None
+    """Why a review run may not write this file, or None. Raises on malformed input."""
     output = environment.get(REVIEW_OUTPUT_ENV, "")
     if not output:
         return "Blocked: this review run may not write files."
@@ -821,7 +822,7 @@ def main() -> int:
             decision = None
             if os.environ.get(NO_TICKET_ENV):
                 decision = unticketed_decision(data)
-            else:
+            elif data["tool_name"] in tuple(FileTool):
                 refusal = review_refusal if is_review(os.environ) else root_refusal
                 if reason := refusal(data, os.environ):
                     decision = Decision.DENY, reason
