@@ -27,6 +27,7 @@ from pathlib import Path
 import claude_models
 import rex_autoclose
 import rex_client as rex
+import run_sandbox
 import ticket_guard
 from ticket_guard import Refusal, TicketError
 
@@ -85,6 +86,24 @@ def checkout(path: Path) -> tuple[Path, Path | None]:
         ).splitlines()
     )
     return top, common.parent if common.name == ".git" else None
+
+
+def git_dirs(path: Path) -> run_sandbox.GitDirs | None:
+    """The git directories of path's checkout, or None outside git."""
+    try:
+        own, common = (
+            Path(os.fsdecode(line)).resolve()
+            for line in git(
+                path,
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-dir",
+                "--git-common-dir",
+            ).splitlines()
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return run_sandbox.GitDirs(own, common)
 
 
 def is_main_checkout(path: Path) -> bool:
@@ -195,6 +214,27 @@ def _record_trust(config: Path, paths: list[Path]) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def write_roots(
+    label: str, worktree: Path, add_dirs: list[Path]
+) -> run_sandbox.WriteRoots:
+    """Where a ticketed run may write, refused if that cannot be enforced."""
+    if missing := run_sandbox.missing_tools():
+        raise TicketError(
+            Refusal.NO_SANDBOX,
+            f"ticketed runs need Claude Code's sandbox; install {' and '.join(missing)} "
+            "(Debian: sudo apt-get install bubblewrap socat)",
+        )
+    for path in (worktree, *add_dirs):
+        if ticket_guard.unsafe_write_root(path):
+            raise TicketError(
+                Refusal.BAD_PATH,
+                f"a ticketed run may not write to $HOME, / or guard state: {path}",
+            )
+    return run_sandbox.WriteRoots(
+        worktree, tuple(add_dirs), run_sandbox.scratch_dir(label)
+    )
+
+
 def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) -> str:
     """A None ticket is an unticketed run."""
     model = model_for(args.role, args.model)
@@ -202,29 +242,39 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
     brief = Path(args.brief).expanduser().resolve()
     if not brief.is_file():
         raise TicketError(Refusal.BAD_PATH, f"brief is not a file: {brief}")
-    # --add-dir asks about a directory Claude has not seen; settings do not.
-    granted = [str(brief.parent)]
     add_dirs = [directory(value, "add-dir") for value in args.add_dir]
     output = None
     if args.review_output is not None:
         output = directory(args.review_output, "review-output")
-        if set("*?[]()\\") & set(str(output)):
+        if run_sandbox.RULE_CHARACTERS & set(str(output)):
             raise TicketError(
                 Refusal.BAD_PATH,
                 f"review-output has permission-rule characters: {output}",
             )
         # Case is ignored here too: on APFS another spelling is the same directory.
-        if ticket_guard.overlaps(output, worktree) or ticket_guard.unsafe_review_output(
+        if ticket_guard.overlaps(output, worktree) or ticket_guard.unsafe_write_root(
             output
         ):
             raise TicketError(
                 Refusal.BAD_PATH,
                 f"review-output must be apart from the worktree, $HOME, / and guard state: {output}",
             )
-        granted.append(str(output))
     claude = shutil.which("claude")
     if not claude:
         raise TicketError(Refusal.BAD_PATH, "claude is not on PATH")
+    roots = None
+    if ticket and not args.review:
+        try:
+            roots = write_roots(args.label, worktree, add_dirs)
+            settings = run_sandbox.settings(roots, brief.parent, git_dirs(worktree))
+        except OSError as error:
+            raise TicketError(
+                Refusal.BAD_PATH, f"cannot prepare the writable directories: {error}"
+            ) from None
+    else:
+        # --add-dir asks about a directory Claude has not seen; settings do not.
+        granted = [str(path) for path in (brief.parent, output) if path]
+        settings = {"permissions": {"additionalDirectories": granted}}
     if ticket:
         identity = {
             ticket_guard.TICKET_ENV: ticket.id,
@@ -253,6 +303,8 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
         environment[ticket_guard.REVIEW_ENV] = "1"
     if output:
         environment[ticket_guard.REVIEW_OUTPUT_ENV] = str(output)
+    if roots:
+        environment[ticket_guard.WRITE_ROOTS_ENV] = roots.exported()
     if args.no_pr:
         environment["GROKBOT_NO_PR"] = "1"
     # Reviewer tabs are closed by hand; unticketed runs cannot write DONE.md.
@@ -265,7 +317,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
         "--effort",
         claude_models.effort(args.role).value,
         "--settings",
-        json.dumps({"permissions": {"additionalDirectories": granted}}),
+        json.dumps(settings),
     ]
     for path in add_dirs:
         command += ["--add-dir", str(path)]
@@ -294,7 +346,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
             "unset GROKBOT_REVIEW GROKBOT_REVIEW_OUTPUT GROKBOT_NO_PR GROKBOT_PARENT_SESSION "
             f"{ticket_guard.TICKET_ENV} {ticket_guard.TICKET_URL_ENV} "
             f"{ticket_guard.NO_TICKET_ENV} {ticket_guard.NO_TICKET_REASON_ENV} "
-            f"{rex_autoclose.OPT_IN_ENV}",
+            f"{rex_autoclose.OPT_IN_ENV} {ticket_guard.WRITE_ROOTS_ENV}",
             *(
                 f"export {key}={shlex.quote(value)}"
                 for key, value in environment.items()

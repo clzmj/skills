@@ -97,6 +97,10 @@ class Sandbox(unittest.TestCase):
             "claude",
             'env > "$HOME/claude.env"\nprintf "%s\\n" "$@" > "$HOME/claude.args"\n',
         )
+        for tool in ("bwrap", "socat"):  # Ticketed runs on Linux need both.
+            self.fake(tool, "")
+        self.temporary = self.home / "tmp"
+        self.temporary.mkdir()
         self.worktree = self.home / "work tree"
         self.worktree.mkdir()
         self.brief = self.home / "brief dir" / "brief.md"
@@ -107,6 +111,7 @@ class Sandbox(unittest.TestCase):
             "PATH": f"{self.bin}:/usr/bin:/bin",
             "REX_SERVER": "unix:///nowhere",
             "REX_VISIBLE_STATE_DIR": str(self.home / "state"),
+            "TMPDIR": str(self.temporary),
         }
 
     def fake(self, name, body):
@@ -274,7 +279,19 @@ class LauncherTests(Sandbox):
         self.assertEqual(environment["GROKBOT_AUTOCLOSE"], "1")
         arguments = (self.home / "claude.args").read_text().splitlines()
         self.assertEqual(arguments[:4], ["--model", "sonnet", "--effort", "medium"])
-        self.assertIn(json.dumps(str(self.brief.parent)), "\n".join(arguments))
+        settings = json.loads(arguments[arguments.index("--settings") + 1])
+        self.assertEqual(
+            settings["permissions"]["allow"], [f"Read(/{self.brief.parent}/**)"]
+        )
+        scratch = self.temporary / f"rex-{os.getuid()}" / TASK
+        self.assertTrue(scratch.is_dir())
+        self.assertIs(settings["sandbox"]["enabled"], True)
+        allowed = settings["sandbox"]["filesystem"]["allowWrite"]
+        self.assertEqual(allowed[:2], [str(self.worktree), str(scratch)])
+        self.assertEqual(
+            json.loads(environment["GROKBOT_WRITE_ROOTS"]),
+            [str(self.worktree), str(scratch)],
+        )
         for flag in (
             "--disallowedTools",
             "--permission-mode",
@@ -283,6 +300,53 @@ class LauncherTests(Sandbox):
         ):
             self.assertNotIn(flag, arguments)
         self.assertNotIn("GROKBOT_REVIEW_OUTPUT", environment)
+
+    def test_an_added_directory_is_a_write_root(self):
+        write_record(self.home)
+        extra = self.home / "extra"
+        extra.mkdir()
+        result = self.launch("--add-dir", str(extra))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        script = (self.home / "state" / f"rex-run-{TASK}.sh").read_text()
+        (line,) = [x for x in script.splitlines() if "export GROKBOT_WRITE_ROOTS" in x]
+        self.assertIn(str(extra), json.loads(shlex.split(line)[1].partition("=")[2]))
+
+    def test_a_scratch_directory_that_cannot_be_made_is_refused(self):
+        write_record(self.home)
+        (self.temporary / f"rex-{os.getuid()}").write_text("")
+        self.assert_refused(self.launch(), 13, "writable directories")
+
+    def test_write_roots_may_not_hold_home_or_guard_state(self):
+        write_record(self.home)
+        guard = self.home / ".claude" / "skills"
+        guard.mkdir(parents=True)
+        for path in (self.home, self.home.parent, guard, "/"):
+            for arguments in (
+                {"worktree": str(path)},
+                {"add-dir": str(path)},
+            ):
+                with self.subTest(arguments=arguments):
+                    self.assert_refused(self.launch(**arguments), 13, "guard state")
+
+    @unittest.skipIf(sys.platform == "darwin", "macOS needs no extra tools")
+    def test_refuses_a_ticketed_run_that_cannot_be_sandboxed(self):
+        write_record(self.home)
+        bare = self.home / "bare"
+        bare.mkdir()
+        for tool in ("claude", "git", "rex"):
+            (bare / tool).symlink_to(self.bin / tool)
+        self.environment["PATH"] = str(bare)
+        self.assert_refused(self.launch(), 15, "bwrap")
+        # Reviews and unticketed runs are not sandboxed, so they still start.
+        self.assertNotEqual(self.launch("--review").returncode, 15)
+
+    def test_review_runs_are_not_sandboxed(self):
+        write_record(self.home)
+        self.assertEqual(self.launch("--review").returncode, 0)
+        script = (self.home / "state" / f"rex-run-{TASK}-review.sh").read_text()
+        self.assertNotIn("sandbox", script)
+        self.assertNotIn("export GROKBOT_WRITE_ROOTS", script)
+        self.assertRegex(script, r"unset [A-Z_ ]*GROKBOT_WRITE_ROOTS")
 
     def test_review_and_no_pr_and_model_override(self):
         write_record(self.home)
@@ -528,7 +592,9 @@ class HookTests(Sandbox):
             self.assertEqual(self.hook("", raw=raw, REX_BLOCK="block:1").returncode, 2)
 
 
-class ReviewWriteTests(Sandbox):
+class FileToolCase(Sandbox):
+    """Calls the guard about files in, outside and linked from self.output."""
+
     def setUp(self):
         super().setUp()
         write_record(self.home)
@@ -539,12 +605,19 @@ class ReviewWriteTests(Sandbox):
         (self.output / "escape").symlink_to(self.outside)
         (self.output / "dangling").symlink_to(self.outside / "new.md")
         (self.outside / "back").symlink_to(self.output / "sub")
-        self.session = {
-            "GROKBOT_TASK_ID": TASK,
-            "GROKBOT_TICKET": TICKET_ID,
-            "GROKBOT_REVIEW": "1",
-            "GROKBOT_REVIEW_OUTPUT": str(self.output),
-        }
+        self.session = {"GROKBOT_TASK_ID": TASK, "GROKBOT_TICKET": TICKET_ID}
+
+    def escapes(self):
+        return (
+            self.outside / "a.md",
+            f"{self.output}/../outside/a.md",
+            f"{self.output}-sibling/a.md",
+            self.output / "escape" / "a.md",
+            self.output / "dangling",
+            f"{self.output}/escape/deep/../../a.md",
+            f"{self.outside}/back/../a.md",  # lexically outside, physically inside
+            "relative.md",
+        )
 
     def call(self, tool, target, raw=None, **environment):
         key = "notebook_path" if tool == "NotebookEdit" else "file_path"
@@ -571,7 +644,16 @@ class ReviewWriteTests(Sandbox):
         self.assertEqual(decision["permissionDecision"], "deny")
         return True
 
-    TOOLS = ("Write", "Edit", "NotebookEdit")
+    TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+
+
+class ReviewWriteTests(FileToolCase):
+    def setUp(self):
+        super().setUp()
+        self.session |= {
+            "GROKBOT_REVIEW": "1",
+            "GROKBOT_REVIEW_OUTPUT": str(self.output),
+        }
 
     def test_writes_inside_the_directory_are_allowed(self):
         for tool in self.TOOLS:
@@ -585,16 +667,7 @@ class ReviewWriteTests(Sandbox):
 
     def test_writes_outside_the_directory_are_denied(self):
         for tool in self.TOOLS:
-            for target in (
-                self.outside / "a.md",
-                f"{self.output}/../outside/a.md",
-                f"{self.output}-sibling/a.md",
-                self.output / "escape" / "a.md",
-                self.output / "dangling",
-                f"{self.output}/escape/deep/../../a.md",
-                f"{self.outside}/back/../a.md",  # lexically outside, physically inside
-                "relative.md",
-            ):
+            for target in self.escapes():
                 with self.subTest(tool=tool, target=target):
                     self.assertTrue(self.denied(tool, target, **self.session))
 
@@ -657,6 +730,74 @@ class ReviewWriteTests(Sandbox):
             with self.subTest(raw=raw):
                 result = self.call("Write", "", raw=raw, **self.session)
                 self.assertEqual(result.returncode, 2, result.stdout)
+
+
+class WriteRootTests(FileToolCase):
+    """A ticketed run: the file tools write only under the roots rex-run exports."""
+
+    def setUp(self):
+        super().setUp()
+        self.added = self.home / "added"
+        self.scratch = self.home / "scratch"
+        self.added.mkdir()
+        self.scratch.mkdir()
+        roots = [str(self.output), str(self.added), str(self.scratch)]
+        self.session["GROKBOT_WRITE_ROOTS"] = json.dumps(roots)
+
+    def test_escapes_are_denied(self):
+        for tool in self.TOOLS:
+            for target in self.escapes():
+                with self.subTest(tool=tool, target=target):
+                    self.assertTrue(self.denied(tool, target, **self.session))
+
+    def test_every_root_is_writable(self):
+        for tool in self.TOOLS:
+            for root in (self.output, self.added, self.scratch):
+                with self.subTest(tool=tool, root=root):
+                    target = root / "new" / "a.md"
+                    self.assertFalse(self.denied(tool, target, **self.session))
+
+    def test_home_files_and_guard_state_are_denied(self):
+        for target in (
+            self.home / ".zshrc",
+            "~/.zshrc",
+            self.home / ".claude/settings.json",
+            self.home / f".local/state/agent-tickets/{TASK}.json",
+        ):
+            with self.subTest(target=target):
+                self.assertTrue(self.denied("Write", target, **self.session))
+
+    def test_the_refusal_names_the_path_and_the_roots(self):
+        target = self.home / ".zshrc"
+        result = self.call("Write", target, **self.session)
+        reason = json.loads(result.stdout)["hookSpecificOutput"][
+            "permissionDecisionReason"
+        ]
+        for path in (target, self.output, self.added, self.scratch):
+            self.assertIn(str(path), reason)
+
+    def test_the_session_is_told_its_roots(self):
+        raw = json.dumps({"hook_event_name": "SessionStart"})
+        result = self.call("", "", raw=raw, **self.session)
+        context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(URL, context)
+        self.assertIn(str(self.scratch), context)
+
+    def test_unusable_roots_fail_closed(self):
+        for value in ("", "x", "{}", "[]", '"/"', "[1]", '["relative"]'):
+            with self.subTest(value=value):
+                self.session["GROKBOT_WRITE_ROOTS"] = value
+                result = self.call("Write", self.output / "a.md", **self.session)
+                self.assertEqual(result.returncode, 2, result.stdout)
+
+    def test_a_run_launched_before_the_roots_existed_keeps_working(self):
+        del self.session["GROKBOT_WRITE_ROOTS"]
+        self.assertFalse(self.denied("Write", self.outside / "a.md", **self.session))
+
+    def test_other_sessions_and_tools_are_untouched(self):
+        for tool in ("Read", "Bash", "mcp__x__write"):
+            target = self.outside / "a.md"
+            self.assertFalse(self.denied(tool, target, **self.session))
 
 
 class CallbackTicketTests(Sandbox):

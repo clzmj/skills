@@ -13,6 +13,9 @@ the same user can write the record.
 In review runs (GROKBOT_REVIEW, GROKBOT_REVIEW_OUTPUT) PreToolUse also limits the
 file tools to the review output directory. Bash and MCP tools are not covered.
 
+In other ticketed runs PreToolUse limits the file tools to the directories in
+GROKBOT_WRITE_ROOTS, set by rex-run. Bash is limited by run_sandbox's settings.
+
 Unticketed runs (GROKBOT_NO_TICKET, set by rex-run --no-ticket) need no record.
 PreToolUse denies the file tools, asks before a shell command unless read_only
 recognises a Bash command (in bypassPermissions mode no Bash command gets a
@@ -48,6 +51,7 @@ ENFORCING_ENV = ("GROKBOT_CALLBACK", "GROKBOT_TASK_ID", "REX_BLOCK", NO_TICKET_E
 MAX_AGE_ENV = "GROKBOT_TICKET_MAX_AGE_HOURS"
 REVIEW_ENV = "GROKBOT_REVIEW"
 REVIEW_OUTPUT_ENV = "GROKBOT_REVIEW_OUTPUT"
+WRITE_ROOTS_ENV = "GROKBOT_WRITE_ROOTS"  # JSON list of resolved directories.
 # Under $HOME: hooks, settings, the installed runtime and launcher, and ticket records.
 GUARD_STATE_DIRS = (
     ".claude",
@@ -94,6 +98,7 @@ class FileTool(StrEnum):
 
     WRITE = "Write"
     EDIT = "Edit"
+    MULTI_EDIT = "MultiEdit"  # Only in older Claude Code releases.
     NOTEBOOK_EDIT = "NotebookEdit"
 
 
@@ -166,6 +171,7 @@ class Refusal(IntEnum):
     BAD_MODEL = 12
     BAD_PATH = 13
     REX_FAILED = 14
+    NO_SANDBOX = 15
 
 
 class TicketError(Exception):
@@ -340,10 +346,26 @@ def hook(event: object, environment: Mapping[str, str] = os.environ) -> dict | N
             )
         return _specific(event, additionalContext=reason)
     if event == HookEvent.SESSION_START:
-        return _specific(
-            event, additionalContext=f"Linear ticket for this run: {ticket.url}"
-        )
+        context = f"Linear ticket for this run: {ticket.url}"
+        if environment.get(WRITE_ROOTS_ENV) and not is_review(environment):
+            context += _write_limits(write_roots(environment))
+        return _specific(event, additionalContext=context)
     return None
+
+
+def _listed(paths: list[Path]) -> str:
+    return ", ".join(map(str, paths))
+
+
+def _write_limits(roots: list[Path]) -> str:
+    return (
+        f"\nThis run may write only under: {_listed(roots)}. The last one is your "
+        "scratch directory; use it instead of any other temporary directory. Bash is "
+        "sandboxed to the same directories, plus build caches and ~/.local/state/egm: "
+        "write DONE.md and QUESTION.md with Bash. Run git push, git fetch, gh, glab "
+        "and docker compose as single commands from the worktree, without cd, git -C, "
+        "redirection or command substitution, or they fail in the sandbox."
+    )
 
 
 def _folded(path: str | Path) -> Path:
@@ -356,7 +378,7 @@ def overlaps(first: str | Path, second: str | Path) -> bool:
     return one.is_relative_to(other) or other.is_relative_to(one)
 
 
-def unsafe_review_output(directory: Path) -> bool:
+def unsafe_write_root(directory: Path) -> bool:
     """$HOME, / or any parent of them, or anything overlapping guard state.
 
     Case is ignored, as on APFS ~/.CLAUDE is ~/.claude. On a case-sensitive volume
@@ -374,27 +396,67 @@ def unsafe_review_output(directory: Path) -> bool:
     )
 
 
+def is_review(environment: Mapping[str, str]) -> bool:
+    return bool(
+        environment.get(REVIEW_OUTPUT_ENV) or environment.get(REVIEW_ENV) == "1"
+    )
+
+
+def _written_path(data: Mapping) -> str:
+    """The path a FileTool call writes."""
+    notebook = data["tool_name"] == FileTool.NOTEBOOK_EDIT
+    return data["tool_input"]["notebook_path" if notebook else "file_path"]
+
+
+def _is_inside(target: str, directory: Path) -> bool:
+    """Whether writing target changes a file under directory, which must be resolved.
+
+    ".." can be applied before or after following a symlink; both results must be inside.
+    """
+    return os.path.isabs(target) and all(
+        Path(os.path.realpath(path)).is_relative_to(directory)
+        for path in (target, os.path.normpath(target))
+    )
+
+
+def write_roots(environment: Mapping[str, str]) -> list[Path]:
+    """The directories a ticketed run may write under. Raises if they are unusable."""
+    roots = json.loads(environment[WRITE_ROOTS_ENV])
+    if not isinstance(roots, list) or not roots or not all(map(os.path.isabs, roots)):
+        raise ValueError(WRITE_ROOTS_ENV)
+    return [Path(root) for root in roots]
+
+
+def root_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
+    """Why a ticketed run may not write this file, or None. Raises on malformed input."""
+    if data["tool_name"] not in tuple(FileTool):
+        return None
+    # shortcut: a run started before rex-run exported the roots has none, and is not
+    # limited. Fail closed here once every machine has reinstalled for over 24 hours.
+    if WRITE_ROOTS_ENV not in environment:
+        return None
+    target, roots = _written_path(data), write_roots(environment)
+    if any(_is_inside(target, root) for root in roots):
+        return None
+    return (
+        f"Blocked: {target} is outside the directories this run may write to "
+        f"(absolute paths only): {_listed(roots)}."
+    )
+
+
 def review_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
     """Why a review run may not make this tool call, or None. Raises on malformed input."""
+    if data["tool_name"] not in tuple(FileTool):
+        return None
     output = environment.get(REVIEW_OUTPUT_ENV, "")
-    if not output and environment.get(REVIEW_ENV) != "1":
-        return None
-    tool = data["tool_name"]
-    if tool not in tuple(FileTool):
-        return None
     if not output:
         return "Blocked: this review run may not write files."
-    key = "notebook_path" if tool == FileTool.NOTEBOOK_EDIT else "file_path"
-    target = data["tool_input"][key]
+    target = _written_path(data)
     # DIR is not resolved: rex-run exports it resolved, so swapping it for a symlink gains nothing.
     allowed = Path(os.path.normpath(output))
-    if unsafe_review_output(allowed):
+    if unsafe_write_root(allowed):
         return f"Blocked: {REVIEW_OUTPUT_ENV} may not be $HOME, / or hold guard state."
-    # ".." can be applied before or after following a symlink; both results must be inside.
-    if os.path.isabs(target) and all(
-        Path(os.path.realpath(path)).is_relative_to(allowed)
-        for path in (target, os.path.normpath(target))
-    ):
+    if _is_inside(target, allowed):
         return None
     return f"Blocked: this review run may only write under {allowed}."
 
@@ -759,8 +821,10 @@ def main() -> int:
             decision = None
             if os.environ.get(NO_TICKET_ENV):
                 decision = unticketed_decision(data)
-            elif reason := review_refusal(data, os.environ):
-                decision = Decision.DENY, reason
+            else:
+                refusal = review_refusal if is_review(os.environ) else root_refusal
+                if reason := refusal(data, os.environ):
+                    decision = Decision.DENY, reason
             if decision:
                 output = _specific(
                     HookEvent.PRE_TOOL_USE,

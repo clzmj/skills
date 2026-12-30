@@ -87,11 +87,12 @@ say) is already trusted.
 - A path that is not valid UTF-8 is not recorded.
 - A missing config, or one without a `projects` object, is left as it is.
 
-The brief and `--review-output` directories are granted through `--settings`,
-which asks nothing; a `--add-dir` directory Claude Code does not know still asks.
+The brief (read-only in a ticketed run) and `--review-output` directories are
+granted through `--settings`, which asks nothing; a `--add-dir` directory Claude
+Code does not know still asks.
 Refusal exit codes: 3 task id, 4 no record, 5 invalid record, 6 other task,
 7 closed status, 8 stale, 10 ticket mismatch, 11 bad `--ticket`, 12 model,
-13 path, 14 Rex.
+13 path, 14 Rex, 15 no sandbox (see [below](#write-limits-of-a-ticketed-run)).
 
 `ticket_guard.py` hooks block the prompt and deny every tool when
 `GROKBOT_CALLBACK`, `GROKBOT_TASK_ID` or `REX_BLOCK` is set and the record is
@@ -103,7 +104,7 @@ requires Claude Code >= 2.1.295. The installer warns below that version but stil
 installs. In an enforced session a missing uv or a crashing guard exits 2, which
 blocks without that field; only a hook timeout still depends on it. The record
 is rechecked on every tool call, so a run stops when it expires until Dinesh
-verifies again. This is a guardrail, not a sandbox: a process running as the same
+verifies again. The ticket check is a guardrail: a process running as the same
 user can write records.
 
 To remove the guard hooks (including the review write limit) and the `rex-run` shim (other hooks stay, a `rex-run`
@@ -112,6 +113,87 @@ that the install replaced is restored, and reinstalling adds the guard back):
 ```sh
 uv run --script ~/.local/share/agent-tooling/rex/install_hooks.py --uninstall-ticket-guard
 ```
+
+### Write limits of a ticketed run
+
+A `rex-run --ticket` run without `--review` may write only under its **write
+roots**: the worktree, each `--add-dir`, and a private scratch directory that
+`rex-run` creates at `$TMPDIR/rex-<uid>/<label>` (`/tmp` without `TMPDIR`). Reads
+get no new limit, except that Claude Code's sandbox hides common credential
+locations such as `~/.ssh` and `~/.aws` from Bash. Review and unticketed runs are
+unchanged. Two layers enforce it:
+
+- **File tools.** `ticket_guard.py` denies `Write`, `Edit`, `MultiEdit` and
+  `NotebookEdit` outside the roots (symlinks and `..` resolved), and says which
+  roots are allowed. It reads them from `GROKBOT_WRITE_ROOTS`, a JSON list.
+- **Bash and Monitor.** `run_sandbox.py` turns on Claude Code's sandbox through
+  `--settings`. Besides the roots, commands may write to:
+  - `~/.local/state/agent-tickets`, `~/.local/state/rex` and `~/.local/state/egm`;
+  - the caches of the tools on `PATH`: bun's `install/cache`, cargo's `registry`
+    and `git`, uv's cache, `GOCACHE` and `$GOPATH/pkg` (moved caches are followed).
+    `bin` directories are never included. npm and pip are not: use Bun and uv;
+  - for a linked worktree, its own git directory and the main repository's
+    `objects`, `refs` and `logs`. The repository's `hooks` and `config` are denied;
+  - what Claude Code always allows: its own temporary directory and `~/.npm/_logs`.
+
+`rex-run` refuses a worktree or `--add-dir` that is or holds `$HOME`, or overlaps
+[guard state](#review-runs) (exit 13).
+
+**Linux needs `bubblewrap` and `socat`**
+(`sudo apt-get install bubblewrap socat`). Without them `rex-run` refuses ticketed
+runs with exit 15, and Claude Code itself would not start (`failIfUnavailable`).
+There is no unsandboxed fallback. macOS needs nothing.
+
+The run cannot turn the limits off: `dangerouslyDisableSandbox` is ignored,
+`--settings` takes precedence over project and local settings, and Claude Code
+(2.1.314 or later) refuses edits to its settings files, even in the worktree. So a
+ticketed run cannot change a repository's `.claude/settings.json`.
+
+These commands run **outside** the sandbox (`ExcludedCommand`), because they fail
+inside it:
+
+| Commands | Why |
+| --- | --- |
+| `git push`, `git fetch` | SSH remotes: the sandbox hides keys and blocks the agent socket |
+| `gh pr`, `gh api`, `gh run list\|view\|watch` | On macOS the sandbox breaks TLS checks of Go programs |
+| `glab mr`, `glab api`, `glab ci list\|status\|trace` | Same |
+| `docker compose` | Needs the Docker socket |
+
+An excluded command can write anywhere: a compose file can mount `$HOME`, and
+`git push` runs the repository's pre-push hook. What limits this: only these
+subcommands are listed, not `gh run download` or `docker run`, and Claude Code
+keeps a call sandboxed if it also has another command, a `cd`, a redirection, a
+substitution or a subshell. So run them alone, from the worktree, without `cd` or
+`git -C`.
+
+What a ticketed run can no longer do:
+
+- Write `DONE.md` or `QUESTION.md` with the `Write` tool: use Bash, and keep the
+  run directory and brief under one of the state directories above.
+- Write auto memory, plan files or Claude Code's own scratchpad with the file tools.
+- Use `EnterWorktree`, or isolated subagents whose worktree is outside the roots.
+- Use `rex`, `rex-run` or `claude_sessions.py note` from Bash: the sandbox blocks
+  Unix sockets and `~/.local/state/rex-visible`.
+- Commit with a GPG or SSH signature: the keys are hidden.
+- Commit in an `--add-dir` that is itself a linked worktree: only the main
+  repository of `--worktree` is writable.
+
+Not covered: MCP servers, hooks, commands typed after `!`, and any `Edit(...)`
+allow rule, `additionalDirectories` or `sandbox` entry in your user settings, which
+widens the Bash limits. A run can also leave code in its worktree, its git
+directory or a shared cache that you or a hook later runs. Anthropic does not call
+the Bash sandbox a security boundary: this stops stray files, not an attacker.
+
+Upgrading a machine, in this order:
+
+1. On Linux, install `bubblewrap` and `socat`.
+2. Reinstall the hooks. Runs already open keep working without the new limits,
+   because they have no `GROKBOT_WRITE_ROOTS` and the guard then does not apply it.
+3. Run the smoke test, which starts one Haiku session that tries to escape:
+
+   ```sh
+   REX_SANDBOX_SMOKE=1 uv run --script skills/rex/scripts/test_run_sandbox.py SmokeTest
+   ```
 
 ### Unticketed runs (Mode 2)
 
@@ -217,7 +299,8 @@ This does **not** make a review read-only:
   disable this guard.
 
 For a stronger guard, optionally enable Claude Code's Bash sandbox through
-`--settings`. `rex-run` does not do this.
+`--settings`. `rex-run` does this only for
+[ticketed runs](#write-limits-of-a-ticketed-run).
 
 ## Grok Bot callbacks
 
