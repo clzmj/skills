@@ -288,7 +288,15 @@ elif args[:2] == ["window", "ls"]:
 elif args[:2] == ["session", "inspect"]:
     path = root / "windows.json"
     windows = json.loads(path.read_text()) if path.exists() else {}
-    print(json.dumps({"windows": windows.get(args[2], [])}))
+    path = root / "active.json"
+    active = json.loads(path.read_text()) if path.exists() else {}
+    view = {"windows": windows.get(args[2], [])}
+    if args[2] in active:
+        view["active_window_id"] = active[args[2]]
+    print(json.dumps(view))
+elif args[:2] == ["client", "ls"]:
+    path = root / "clients.json"
+    print(path.read_text() if path.exists() else '{"clients": []}')
 elif args[:2] == ["block", "call"]:
     pane = world[session()][args[args.index("-b") + 1]]
     if "format" in args:
@@ -301,7 +309,12 @@ elif args[:2] == ["block", "call"]:
     else:
         print(json.dumps(pane["process"]))
 elif args[:2] == ["block", "capture"]:
-    pane = world[session()][args[args.index("-b") + 1]]
+    block = args[args.index("-b") + 1]
+    pane = world[session()][block]
+    if (root / "registers").exists():  # A run record written mid-pass.
+        runs = root / "state/runs"
+        runs.mkdir(parents=True, exist_ok=True)
+        (runs / f"{block.removeprefix('block:')}.json").write_text("{}")
     with (root / "reads").open("a") as reads:
         reads.write("everything\\n")
     sys.stdout.write(pane.get("history", "") + pane["screen"])
@@ -485,6 +498,9 @@ class CliTests(unittest.TestCase):
                         launched_at=time.time() - 7200,
                     )
                 )
+
+    def claude(self):
+        return {"process": CLAUDE, "screen": screen(GHOST)}
 
     def pr(self, state, head=None, age=3600):
         """A PR closed `age` seconds ago; recorded runs launched 7200 ago."""
@@ -751,6 +767,56 @@ class CliTests(unittest.TestCase):
         self.assertEqual(
             self.calls(), ["block close -s s1 block:coordinator", "session kill s1"]
         )
+
+    def attach(self, active, *sessions):
+        """An app attached to `sessions`; `active` is each session's shown window."""
+        clients = [{"client_id": "client:app", "session_ids": list(sessions)}]
+        (self.root / "clients.json").write_text(json.dumps({"clients": clients}))
+        (self.root / "active.json").write_text(json.dumps(active))
+
+    def test_the_focused_window_of_an_attached_session_is_kept(self):
+        self.pr("MERGED")
+        for name, window in (("read", "w"), ("beside", "w"), ("away", "x")):
+            self.block(name, pane={**self.claude(), "window": f"window:{window}"})
+        self.orphan("shell", window="window:w")
+        self.block("unwatched", "s2", pane={**self.claude(), "window": "window:y"})
+        self.attach({"s1": "window:w", "s2": "window:y"}, "s1")
+        for arguments in (("--dry-run",), ()):
+            output = self.run_reaper(*arguments)
+            for name in (
+                "block:read PER-9",
+                "block:beside PER-9",
+                "block:shell orphan",
+            ):
+                self.assertIn(f"keep {name} focused", output)
+        self.assertEqual(
+            [call for call in self.calls() if call.startswith("block close")],
+            ["block close -s s1 block:away", "block close -s s2 block:unwatched"],
+        )
+
+    def test_a_focused_empty_window_is_kept(self):
+        self.world["hand"] = {}
+        self.windows("hand", {"window_id": "window:left", "layers": []})
+        self.attach({"hand": "window:left"}, "hand")
+        self.run_reaper()
+        self.assertIn("keep window:left focused", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+
+    def test_unreadable_focus_keeps(self):
+        self.pr("MERGED")
+        self.block("done")
+        (self.root / "clients.json").write_text("[]")
+        self.assertIn("keep block:done error", self.run_reaper())
+        # Attached, but Rex does not say which window the session shows.
+        self.attach({}, "s1")
+        self.assertIn("keep block:done error", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+
+    def test_a_run_recorded_during_the_pass_keeps_its_block(self):
+        self.orphan("new")
+        (self.root / "registers").touch()
+        self.assertIn("keep block:new orphan not_finished", self.run_reaper())
+        self.assertEqual(self.calls(), [])
 
     def test_a_shell_running_a_foreground_job_is_kept(self):
         self.orphan("ctrl")

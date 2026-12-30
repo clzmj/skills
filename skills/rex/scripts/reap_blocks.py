@@ -90,6 +90,7 @@ class Reason(StrEnum):
     WORK_DONE = "work_done"  # Ticket closed, or PR/MR merged or closed.
     IDLE = "idle"  # Review or unticketed run, long idle.
     NOT_FINISHED = "not_finished"
+    FOCUSED = "focused"
     QUESTION = "question"
     BUSY = "busy"
     UNSENT = "unsent_text"
@@ -414,6 +415,8 @@ def terminal_idle(session: str, block: str) -> float | None:
 
 
 def observe_unrecorded(session: str, block: str, sightings: "Sightings") -> Verdict:
+    if record_path(block).exists():  # A run registered since the blocks were listed.
+        return Verdict(False, Reason.NOT_FINISHED)
     listed = find_block(list_blocks(session), block)
     terminal_block = listed and listed.flavor.startswith(TERMINAL_FLAVOR_PREFIX)
     if terminal_block and read_process(session, block).exited:
@@ -667,6 +670,20 @@ def window_ids(session: str) -> list[str]:
     return [window["window_id"] for window in windows]
 
 
+def on_screen(session: str, window: str | None) -> bool:
+    """Whether this is the window an attached session shows: it may be being read.
+
+    Rex tells which sessions a client is attached to, not which one it displays.
+    """
+    if window is None:
+        return False
+    clients = rex.rex_json(["client", "ls", "--json"])["clients"]
+    if not any(session in client.get("session_ids", []) for client in clients):
+        return False
+    view = rex.rex_json(["session", "inspect", session, "--json"])
+    return window == view["active_window_id"]
+
+
 def rebalance(session: str, window: str) -> None:
     """The panes left behind share the room evenly. The close already happened."""
     try:
@@ -691,15 +708,17 @@ def settle(
     session: str,
     dry_run: bool,
     block: str | None = None,
+    empty_window: str | None = None,
 ) -> bool:
     """Act on a verdict; whether the close happened."""
-    window = None
     if verdict.close and not dry_run:
         if block:
-            window = window_of(session, block)
             save_scrollback(session, block)
         # Looked at again, as close to the close as it gets: lookups take a while.
         verdict = recheck()
+    window = window_of(session, block) if verdict.close and block else None
+    if verdict.close and on_screen(session, window or empty_window):
+        verdict = Verdict(False, Reason.FOCUSED)
     if not verdict.close:
         print(f"keep {name} {verdict.reason}")
         return False
@@ -817,6 +836,7 @@ def reap_window(window: str, session: str, dry_run: bool, seen: Sightings) -> No
         ("window", "close", "-s", session, window),
         session,
         dry_run,
+        empty_window=window,
     )
 
 

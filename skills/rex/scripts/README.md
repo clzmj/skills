@@ -427,6 +427,18 @@ run launched on the default branch has none.
 `LINEAR_API_KEY`, by design, so a ticket that is Done with no merged or closed
 PR/MR closes nothing. The reaper asks Linear only if that variable is set.
 
+#### The window you are looking at
+
+No pane, and no empty window, closes while it is in the active window of a
+session that a client (an app) is attached to, so a pane being read stays. This
+overrides every rule above and below; `--dry-run` shows it as `focused`. It is
+checked right before the close, and if it cannot be read the block stays.
+
+Rex says which sessions a client is attached to, not which of them it is
+displaying. So the active window of every attached session is kept, and a session
+with one tab keeps it for as long as a client stays attached. With no client
+attached, nothing is focused.
+
 #### Orphan shells
 
 A block with no run record and a running program closes only when it is an idle
