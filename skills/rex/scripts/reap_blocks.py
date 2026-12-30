@@ -295,6 +295,7 @@ BUSY_FOOTER = re.compile(
     r"|· *\d+ +[^\W\d]"  # A count of anything else: labels change.
 )
 RULE = "─" * 6
+MODE_LINE = ("⏵⏵", "⏸")  # How Claude Code's permission mode line starts.
 
 
 def gray(codes: list[int]) -> bool:
@@ -347,7 +348,7 @@ def screen_lines(screen: str) -> list[list[tuple[str, bool]]]:
 
 
 def input_state(screen: str) -> PaneState:
-    """Recognise the idle input box positively: two rules, "❯", one footer line."""
+    """Recognise the idle input box positively: two rules, "❯", the footer."""
     lines = screen_lines(screen)
     text = ["".join(c for c, _ in line).strip() for line in lines]
     rules = [
@@ -360,6 +361,10 @@ def input_state(screen: str) -> PaneState:
     footer = [line for line in text[bottom + 1 :] if line]
     if not box or not text[top + 1].startswith("❯") or not footer:
         return PaneState.UNREADABLE
+    # A custom status line sits above the mode line. It is free text (and may be
+    # cut short with "…"), so only the mode line is searched for running work.
+    if len(footer) == 2 and footer[1].startswith(MODE_LINE):
+        footer = footer[1:]
     if BUSY_FOOTER.search("\n".join(footer)):
         return PaneState.BUSY
     if len(footer) > 1:
