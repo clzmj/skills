@@ -29,6 +29,7 @@ from typing import TypedDict
 import claude_models
 import rex_autoclose
 import rex_client as rex
+import run_records
 import run_sandbox
 import ticket_guard
 from run_sandbox import write_private
@@ -441,7 +442,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
         environment[run_sandbox.INTEGRITY_ENV] = str(integrity)
     if args.no_pr:
         environment["GROKBOT_NO_PR"] = "1"
-    # Reviewer tabs are closed by hand; unticketed runs cannot write DONE.md.
+    # Reviewer tabs are left to reap_blocks; unticketed runs cannot write DONE.md.
     if ticket and not args.review:
         environment[rex_autoclose.OPT_IN_ENV] = "1"
     command = [
@@ -552,6 +553,35 @@ def open_tab(args: argparse.Namespace, script_text: str) -> tuple[str, str]:
         ) from None
 
 
+def record_run(
+    args: argparse.Namespace, ticket: ticket_guard.Ticket | None, block: str
+) -> None:
+    """What reap_blocks needs. Best effort."""
+    worktree = Path(args.worktree).expanduser().resolve()
+    try:
+        branch = git(worktree, "rev-parse", "--abbrev-ref", "HEAD").decode().strip()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        branch = ""
+    kind = run_records.RunKind.NO_TICKET
+    if ticket:
+        kind = run_records.RunKind.REVIEW if args.review else run_records.RunKind.TICKET
+    try:
+        run_records.save_record(
+            run_records.RunRecord(
+                block_id=block,
+                kind=kind,
+                task_id=ticket.task_id if ticket else args.label,
+                ticket_id=ticket.id if ticket else "",
+                worktree=str(worktree),
+                branch=branch,
+                brief=str(Path(args.brief).expanduser().resolve()),
+                launched_at=time.time(),
+            )
+        )
+    except OSError as error:
+        print(f"rex-run: no run record: {type(error).__name__}", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -638,6 +668,7 @@ def main(argv: list[str] | None = None) -> int:
         script = launch_script(args, ticket)
         pre_trust(Path(args.worktree).expanduser())
         window, block = open_tab(args, script)
+        record_run(args, ticket, block)
     except TicketError as error:
         print(f"rex-run refused: {error}", file=sys.stderr)
         if isinstance(error, NeedsInputError):

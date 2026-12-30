@@ -373,6 +373,34 @@ class PreTrustTests(Home):
         self.assert_trusts_only(self.home / "link", path)
 
 
+class LaunchRecordTests(Home):
+    def test_a_launch_records_the_run_for_the_reaper(self):
+        worktree = self.directory("repo")
+        subprocess.run(["git", "init", "-q", "-b", "topic", worktree], check=True)
+        subprocess.run(
+            ["git", "-C", worktree, "-c", "user.name=t", "-c", "user.email=t@t"]
+            + ["commit", "-qm", "x", "--allow-empty"],
+            check=True,
+        )
+        brief = self.home / "brief.md"
+        brief.write_text("x")
+        argv = ["--no-ticket", "--worktree", str(worktree), "--brief", str(brief)]
+        with (
+            patch.object(rex_run.rex, "STATE", self.home / "state"),
+            patch.object(rex_run, "launch_script", return_value=""),
+            patch.object(rex_run, "open_tab", return_value=("window:1", "block:1")),
+        ):
+            argv += ["--label", "spike", "--reason", "why", "--role", "normal"]
+            argv += ["--callback", "bot"]
+            self.assertEqual(rex_run.main(argv), 0)
+            (record,) = rex_run.run_records.load_records()
+        self.assertEqual(
+            (record.block_id, record.kind, record.task_id, record.branch),
+            ("block:1", rex_run.run_records.RunKind.NO_TICKET, "spike", "topic"),
+        )
+        self.assertEqual((record.worktree, record.brief), (str(worktree), str(brief)))
+
+
 class LaunchScriptTests(Home):
     def script(self, **overrides):
         worktree = self.directory("work")

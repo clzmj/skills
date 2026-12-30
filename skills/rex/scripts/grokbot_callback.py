@@ -801,6 +801,20 @@ def actor_state(actor: str) -> SessionState | None:
         return None
 
 
+def block_sessions(block: str) -> list[SessionState]:
+    """Every session recorded on a Rex block, read-only. Raises when unreadable."""
+    path = rex.STATE / "grokbot-callback.sqlite3"
+    with closing(
+        sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+    ) as db:
+        records = [row[0] for row in db.execute("SELECT record FROM sessions")]
+    return [
+        _parse_session_state(record)
+        for record in records
+        if json.loads(record).get("rex_block") == block
+    ]
+
+
 def session_lineage(state: SessionState) -> Lineage:
     """Build lineage from the session plus its root and parent records, read-only."""
     sessions = {state["key"]: state}
