@@ -168,7 +168,7 @@ After the run, outside the sandbox, `rex-run` restores every protected file trac
 `HEAD` that is missing or differs, in the `--worktree` only. This happens when Claude
 Code exits or the tab hangs up, and before the tab closes itself. It also undoes an
 edit that nobody committed, so it saves what was there first. The log and the saved
-files are `rex-run-<tab>.integrity.log` and `.saved/` in `~/.local/state/rex`. A file
+files are `rex-run-<tab>.integrity.log` and `.saved/` in `~/.local/state/rex-visible`. A file
 that `HEAD` no longer tracks is left on disk. The check reads blobs with `git ls-tree`
 and `git cat-file`, never `git diff` or `git checkout`, which would run filters and
 hooks that the run could have planted.
