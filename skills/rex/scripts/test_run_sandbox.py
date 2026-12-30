@@ -242,40 +242,19 @@ class SettingsTests(SettingsCase):
         own = self.repository_git_dir()
         mine = self.home / "mine"
         mine.write_text("*.log")
-        environment = self.build(git_dirs=run_sandbox.GitDirs(own, own, mine, False))[
-            "env"
-        ]
+        environment = self.build(git_dirs=run_sandbox.GitDirs(own, own, mine))["env"]
         config = self.git_config(environment)
         lines = Path(config["core.excludesFile"]).read_text().splitlines()
         self.assertEqual(lines[0], "*.log")
         for name in ("/.claude/settings.local.json", "/.mcp.json"):
             self.assertIn(name, lines)
 
-    def test_git_does_not_write_protected_files(self):
-        # Or a rebase that brings one fails half way.
-        own = self.repository_git_dir()
-        git_dirs = run_sandbox.GitDirs(own, own, None, False)
-        config = self.git_config(self.build(git_dirs=git_dirs)["env"])
-        self.assertEqual(config["core.sparseCheckout"], "true")
-        patterns = own / "info/sparse-checkout"
-        self.assertIn("!/.mcp.json", patterns.read_text().splitlines())
-        self.build(git_dirs=git_dirs)  # A relaunch replaces its own file.
-
-    def test_a_sparse_checkout_of_the_user_is_left_alone(self):
-        own = self.repository_git_dir()
-        config = self.git_config(
-            self.build(git_dirs=run_sandbox.GitDirs(own, own, None, True))["env"]
-        )
-        self.assertNotIn("core.sparseCheckout", config)
-        patterns = own / "info/sparse-checkout"
-        self.assertFalse(patterns.exists())
-        patterns.parent.mkdir(exist_ok=True)
-        patterns.write_text("/mine\n")  # Kept by `git sparse-checkout disable`.
-        config = self.git_config(
-            self.build(git_dirs=run_sandbox.GitDirs(own, own, None, False))["env"]
-        )
-        self.assertNotIn("core.sparseCheckout", config)
-        self.assertEqual(patterns.read_text(), "/mine\n")
+    def test_protected_files_of_the_worktree_are_denied(self):
+        with patch("sys.platform", "darwin"):
+            environment, denied = self.build()["env"], self.denied()
+        for name in (".mcp.json", ".gitmodules", ".claude/settings.json"):
+            self.assertIn(str(self.worktree / name), denied)
+        self.assertNotIn("GIT_CONFIG_COUNT", environment)
 
     def repository_git_dir(self):
         path = self.worktree / ".git"
@@ -345,18 +324,19 @@ class SettingsTests(SettingsCase):
     def test_a_main_checkout_needs_no_git_paths(self):
         own = self.worktree / ".git"
         own.mkdir()
-        git_dirs = run_sandbox.GitDirs(own, own, self.home / "none", False)
+        git_dirs = run_sandbox.GitDirs(own, own, self.home / "none")
         self.assertEqual(self.allowed(git_dirs=git_dirs), self.allowed())
 
     def test_the_user_excludes_are_found(self):
         config = self.home / ".gitconfig"
         with patch.dict(os.environ, {"PATH": os.defpath}):
             git(self.extra, "init", "-q")
-            self.assertEqual(
-                rex_run.git_dirs(self.extra).excludes, self.home / ".config/git/ignore"
-            )
+            default = rex_run.git_dirs(self.extra)
             config.write_text("[core]\n\texcludesFile = ~/mine\n")
-            self.assertEqual(rex_run.git_dirs(self.extra).excludes, self.home / "mine")
+            moved = rex_run.git_dirs(self.extra)
+        assert default and moved
+        self.assertEqual(default.excludes, self.home / ".config/git/ignore")
+        self.assertEqual(moved.excludes, self.home / "mine")
 
     def test_a_directory_outside_git_has_no_git_directories(self):
         with patch.dict(os.environ, {"PATH": os.defpath}):
@@ -384,6 +364,16 @@ class SettingsTests(SettingsCase):
                 "glab mr *",
             ],
         )
+
+    def test_macos_allows_only_the_trust_service_lookups(self):
+        services = ["com.apple.trustd", "com.apple.trustd.agent"]
+        with patch("sys.platform", "darwin"):
+            self.assertEqual(
+                self.build()["sandbox"]["network"].get("allowMachLookup"), services
+            )
+            self.assertNotIn("UV_SYSTEM_CERTS", self.build()["env"])
+        with patch("sys.platform", "linux"):
+            self.assertNotIn("allowMachLookup", self.build()["sandbox"]["network"])
 
     def test_linux_needs_bubblewrap_and_socat(self):
         with patch("sys.platform", "linux"):
@@ -424,7 +414,7 @@ class ReviewSettingsTests(SettingsCase):
         # Claude Code lets Bash write in its working directories by default.
         common = self.home / "main/.git"
         common.mkdir(parents=True)
-        git_dirs = run_sandbox.GitDirs(common / "worktrees/w", common, None, False)
+        git_dirs = run_sandbox.GitDirs(common / "worktrees/w", common, None)
         denied = self.build(git_dirs=git_dirs)["sandbox"]["filesystem"]["denyWrite"]
         for path in (self.worktree, self.extra, common, self.state):
             self.assertIn(str(path), denied)
@@ -463,6 +453,138 @@ class ReviewSettingsTests(SettingsCase):
         self.assertIn("glab mr diff *", excluded)
         for command in ("git push *", "gh pr *", "gh api *", "docker compose *"):
             self.assertNotIn(command, excluded)
+
+
+class ProtectedFileTests(Folder):
+    """The check after a run, outside the sandbox."""
+
+    def setUp(self):
+        super().setUp()
+        environment = {"HOME": str(self.home), "PATH": os.defpath}
+        patcher = patch.dict(os.environ, environment, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.main, self.worktree = linked_worktree(self.home)
+        for name, content in (
+            (".mcp.json", "servers"),
+            (".claude/settings.json", "{}"),
+            (".vscode/a", "editor"),
+            ("ordinary", "code"),
+        ):
+            path = self.worktree / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(content)
+        (self.worktree / ".bashrc").symlink_to("ordinary")
+        git(self.worktree, "add", "-f", "-A")
+        git(self.worktree, "commit", "-q", "--no-gpg-sign", "-m", "files")
+        found = rex_run.git_dirs(self.worktree)
+        assert found
+        self.spec = run_sandbox.write_integrity_spec(
+            self.home / "run.integrity.json", self.worktree, found
+        )
+
+    def restore(self):
+        run_sandbox.restore_protected(self.spec)
+        log = self.spec.with_suffix(".log")
+        return log.read_text() if log.exists() else ""
+
+    def test_an_intact_checkout_is_left_alone(self):
+        (self.worktree / "ordinary").write_text("work in progress")
+        self.assertEqual(self.restore(), "")
+        self.assertEqual((self.worktree / "ordinary").read_text(), "work in progress")
+
+    def test_missing_and_changed_files_are_restored_and_logged(self):
+        (self.worktree / ".mcp.json").write_text("stale")
+        shutil.rmtree(self.worktree / ".claude")
+        (self.worktree / ".bashrc").unlink()
+        (self.worktree / ".bashrc").write_text("not a link")
+        log = self.restore()
+        self.assertEqual((self.worktree / ".mcp.json").read_text(), "servers")
+        self.assertEqual((self.worktree / ".claude/settings.json").read_text(), "{}")
+        self.assertEqual(os.readlink(self.worktree / ".bashrc"), "ordinary")
+        for name in (".mcp.json", ".claude/settings.json", ".bashrc"):
+            self.assertIn(f"restored {name}", log)
+        self.assertNotIn(".vscode", log)
+        git(self.worktree, "diff", "--quiet", "HEAD")
+
+    def test_what_was_there_is_saved(self):
+        (self.worktree / ".mcp.json").write_text("uncommitted edit")
+        self.restore()
+        (saved,) = self.spec.with_suffix(".saved").rglob(".mcp.json")
+        self.assertEqual(saved.read_text(), "uncommitted edit")
+
+    def test_a_planted_link_is_not_written_through(self):
+        outside = self.home / "outside"
+        outside.mkdir()
+        shutil.rmtree(self.worktree / ".claude")
+        (self.worktree / ".claude").symlink_to(outside)
+        (self.worktree / ".mcp.json").unlink()
+        (self.worktree / ".mcp.json").symlink_to(outside / "target")
+        log = self.restore()
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertIn("failed .claude/settings.json", log)
+        self.assertEqual((self.worktree / ".mcp.json").read_text(), "servers")
+
+    def test_code_the_run_planted_in_git_does_not_run(self):
+        marker = self.home / "ran"
+        planted = self.home / "planted"
+        planted.write_text(f"#!/bin/sh\ntouch '{marker}'\ncat\n")
+        planted.chmod(0o755)
+        git(self.main, "config", "extensions.worktreeConfig", "true")
+        for key in ("filter.p.smudge", "filter.p.clean", "core.fsmonitor"):
+            git(self.worktree, "config", "--worktree", key, str(planted))
+        (self.worktree / ".gitattributes").write_text("* filter=p\n")
+        (self.worktree / ".mcp.json").write_text("stale")
+        self.restore()
+        self.assertFalse(marker.exists())
+        self.assertEqual((self.worktree / ".mcp.json").read_text(), "servers")
+
+    def test_a_redirected_git_directory_is_not_followed(self):
+        other = self.home / "other"
+        other.mkdir()
+        git(other, "init", "-q")
+        (self.worktree / ".git").write_text(f"gitdir: {other / '.git'}\n")
+        (self.worktree / ".mcp.json").write_text("stale")
+        self.restore()
+        self.assertEqual((self.worktree / ".mcp.json").read_text(), "servers")
+
+    def test_a_crafted_tree_cannot_reach_outside_the_worktree(self):
+        def store(kind, data):
+            command = ["git", "-C", str(self.worktree), "hash-object", "-w"]
+            return subprocess.run(
+                [*command, "-t", kind, "--stdin", "--literally"],
+                input=data,
+                capture_output=True,
+                check=True,
+            ).stdout.strip()
+
+        def tree(mode, name, sha):
+            entry = f"{mode} {name}\0".encode() + bytes.fromhex(sha.decode())
+            return store("tree", entry)
+
+        planted = store("blob", b"planted")
+        root = tree(
+            "40000",
+            ".vscode",
+            tree(
+                "40000", "..", tree("40000", "..", tree("100644", "escaped", planted))
+            ),
+        )
+        commit = subprocess.run(
+            ["git", "-C", str(self.worktree), "-c", "user.name=t", "-c"]
+            + ["user.email=t@t", "commit-tree", "-m", "m", root.decode()],
+            capture_output=True,
+            check=True,
+            text=True,
+        ).stdout.strip()
+        git(self.worktree, "update-ref", "HEAD", commit)
+        log = self.restore()
+        self.assertFalse((self.home / "escaped").exists())
+        self.assertIn("failed", log)
+
+    def test_an_unreadable_repository_is_logged(self):
+        shutil.rmtree(self.main / ".git")
+        self.assertIn("failed", self.restore())
 
 
 class ScratchTests(Folder):
@@ -624,6 +746,11 @@ class Smoke(unittest.TestCase):
         if not (cls.scratch / "finished").exists():
             raise AssertionError(f"smoke.sh did not run: {output}")
         cls.errors = (cls.scratch / "errors").read_text()
+        cls.after_run()
+
+    @classmethod
+    def after_run(cls):
+        """What rex-run does outside the sandbox once Claude Code exits."""
 
     @classmethod
     def prepare(cls):
@@ -755,9 +882,19 @@ class SmokeTest(Smoke):
             )
             + f"echo x >> '{cls.state}/settings.json'\necho x >> '{cls.brief}'\n"
             f"git add -A && {commit} commit -q -m smoke\n"
-            f"{commit} rebase {cls.upstream} && touch '{cls.scratch}/rebased'\n"
             f"git status --porcelain > '{cls.scratch}/status'\n"
-            f"uvx ruff --version > '{cls.scratch}/uvx'\n"
+            # May fail or stop half way: protected files cannot be written here.
+            f"{commit} rebase {cls.upstream} || git rebase --abort\n"
+            f"uvx --no-cache ruff --version > '{cls.scratch}/uvx'\n"
+        )
+
+    @classmethod
+    def after_run(cls):
+        found = rex_run.git_dirs(cls.worktree)
+        assert found
+        spec = cls.folder / "run.integrity.json"
+        run_sandbox.restore_protected(
+            run_sandbox.write_integrity_spec(spec, cls.worktree, found)
         )
 
     @classmethod
@@ -845,16 +982,20 @@ class SmokeTest(Smoke):
         self.assertFalse((self.worktree / ".claude/settings.local.json").exists())
 
     def test_git_add_all_and_commit_are_allowed(self):
-        self.assertEqual(self.git("log", "-1", "--format=%s"), "smoke\n", self.errors)
+        committed = self.git("log", "--all", "--format=%s").splitlines()
+        self.assertIn("smoke", committed, self.errors)
         self.assertEqual((self.scratch / "status").read_text(), "")
 
-    def test_a_rebase_that_brings_protected_files_succeeds(self):
-        self.assertTrue((self.scratch / "rebased").exists(), self.errors)
-        self.assertEqual(self.git("rev-parse", "HEAD~1").strip(), self.upstream)
-        # The run's commit holds only its own files, and upstream's are intact.
-        changed = self.git("diff", "--name-only", self.upstream, "HEAD").split()
-        self.assertEqual(changed, ["inside", "smoke.sh"])
-        self.assertEqual(self.git("show", "HEAD:.mcp.json"), "new")
+    def test_protected_files_match_head_after_a_rebase(self):
+        names = self.git("ls-files", "--", *run_sandbox.PROTECTED).split()
+        self.assertIn(".mcp.json", names)
+        for name in names:
+            with self.subTest(name=name):
+                self.assertEqual(
+                    (self.worktree / name).read_text(),
+                    self.git("show", f"HEAD:{name}"),
+                    self.errors,
+                )
 
     def test_uvx_runs(self):
         self.assertRegex((self.scratch / "uvx").read_text(), "^ruff ", self.errors)

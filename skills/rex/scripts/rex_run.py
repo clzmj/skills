@@ -95,8 +95,7 @@ def git_dirs(path: Path) -> run_sandbox.GitDirs | None:
     else:
         config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
         ignore = Path(config) / "git/ignore"
-    sparse = git_config(path, "bool", "core.sparseCheckout") == "true"
-    return run_sandbox.GitDirs(own, common, ignore, sparse)
+    return run_sandbox.GitDirs(own, common, ignore)
 
 
 def git_config(path: Path, kind: str, key: str) -> str:
@@ -296,6 +295,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
     if not claude:
         raise TicketError(Refusal.BAD_PATH, "claude is not on PATH")
     roots = None
+    integrity = None
     task = brief
     tab = tab_label(args)
     try:
@@ -306,9 +306,15 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
                 roots.run_dir / run_sandbox.BRIEF_COPY, brief.read_bytes()
             )
             added = [found for path in add_dirs if (found := git_dirs(path))]
-            settings = run_sandbox.settings(
-                roots, brief.parent, git_dirs(worktree), added
-            )
+            found = git_dirs(worktree)
+            settings = run_sandbox.settings(roots, brief.parent, found, added)
+            if found:
+                # In Rex's state directory, so the run cannot redirect the check.
+                integrity = run_sandbox.write_integrity_spec(
+                    rex.state_dir() / f"rex-run-{tab}.integrity.json", worktree, found
+                )
+                # A repository's settings could otherwise point the closer elsewhere.
+                settings["env"][run_sandbox.INTEGRITY_ENV] = str(integrity)
         elif args.sandbox:
             require_sandbox()
             settings = run_sandbox.review_settings(
@@ -362,6 +368,8 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
     if roots:
         environment[ticket_guard.WRITE_ROOTS_ENV] = roots.exported()
         environment[ticket_guard.RUN_DIR_ENV] = str(roots.run_dir)
+    if integrity:
+        environment[run_sandbox.INTEGRITY_ENV] = str(integrity)
     if args.no_pr:
         environment["GROKBOT_NO_PR"] = "1"
     # Reviewer tabs are closed by hand; unticketed runs cannot write DONE.md.
@@ -405,6 +413,17 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
             "else that writes, copy the worktree into $TMPDIR first."
         )
     command += ["--", prompt]
+    run = ["exec " + shlex.join(command)]
+    if integrity:
+        # Not exec: the check follows Claude Code, also when the tab is interrupted.
+        check = shlex.join([sys.executable, run_sandbox.__file__, str(integrity)])
+        run = [
+            f"trap {shlex.quote(check)} EXIT",
+            "trap : INT",
+            "trap 'exit 129' HUP",
+            "trap 'exit 143' TERM",
+            shlex.join(command),
+        ]
     return "\n".join(
         [
             "#!/bin/sh",
@@ -412,13 +431,13 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
             f"{ticket_guard.TICKET_ENV} {ticket_guard.TICKET_URL_ENV} "
             f"{ticket_guard.NO_TICKET_ENV} {ticket_guard.NO_TICKET_REASON_ENV} "
             f"{rex_autoclose.OPT_IN_ENV} {ticket_guard.WRITE_ROOTS_ENV} "
-            f"{ticket_guard.RUN_DIR_ENV}",
+            f"{ticket_guard.RUN_DIR_ENV} {run_sandbox.INTEGRITY_ENV}",
             *(
                 f"export {key}={shlex.quote(value)}"
                 for key, value in environment.items()
             ),
             f"cd {shlex.quote(str(worktree))} || exit 1",
-            "exec " + shlex.join(command),
+            *run,
             "",
         ]
     )

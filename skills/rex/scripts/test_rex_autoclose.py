@@ -280,6 +280,19 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.hook(), [])  # A second Stop of the same turn.
         self.assertEqual(self.receipts()[-1][0], "autoclose_skipped")
 
+    def test_protected_files_are_checked_before_the_tab_is_closed(self):
+        closer = self.closer_after_clean_stop()
+        closer[1]["GROKBOT_INTEGRITY"] = "/state/run.integrity.json"
+        checked = []
+        with patch.object(
+            rex_autoclose.run_sandbox,
+            "restore_protected",
+            lambda spec: checked.append((spec, list(self.fake.closed))),
+        ):
+            self.finish(closer)
+        self.assertEqual(checked, [(Path("/state/run.integrity.json"), [])])
+        self.assertEqual(self.fake.closed, [CLOSE_OWN])
+
     def test_stop_without_done_does_not_close(self):
         self.assert_no_close("no_done", self.stop_after_prompt())
 

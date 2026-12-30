@@ -1,23 +1,28 @@
 """Write limits of a ticketed run or a sandboxed review, as Claude Code settings.
 
+Run with the path of a write_integrity_spec file, it restores the protected files.
+
 Bash runs in Claude Code's sandbox (Seatbelt on macOS, bubblewrap on Linux) and
 writes only under the paths listed here. The file tools are limited by ticket_guard,
 which gets the same WriteRoots from the environment. No read limit is added here, but
 the sandbox itself hides common credential locations.
 """
 
+import contextlib
 import hashlib
 import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 import rex_client as rex
 from ticket_guard import (
@@ -46,8 +51,8 @@ PROTECTED = tuple(
     .claude/skills .claude/workflows
     """.split()
 )
-# Marks an info/sparse-checkout file as ours to replace.
-SPARSE_HEADER = "# Written by rex-run.\n"
+# Where rex-run tells the auto-closer which checkout to check.
+INTEGRITY_ENV = "GROKBOT_INTEGRITY"
 # In the run directory; the run reads it but may not change it.
 BRIEF_COPY = "rex-run-brief.md"
 # In a permission rule these are syntax.
@@ -149,7 +154,6 @@ class GitDirs:
     own: Path
     common: Path
     excludes: Path | None  # The user's global ignore file; it may not exist.
-    sparse: bool  # Already a sparse checkout.
 
 
 class Permissions(TypedDict):
@@ -163,8 +167,18 @@ class Filesystem(TypedDict):
     denyWrite: list[str]
 
 
+class MachService(StrEnum):
+    """macOS services a sandboxed command may look up. A lookup grants no write."""
+
+    # uv (rustls-platform-verifier), and others that verify TLS with Security.framework,
+    # ask trustd. Without it every download fails with OSStatus -26276.
+    TRUSTD = "com.apple.trustd"
+    TRUSTD_AGENT = "com.apple.trustd.agent"
+
+
 class Network(TypedDict):
     allowLocalBinding: bool
+    allowMachLookup: NotRequired[list[str]]
 
 
 class Sandbox(TypedDict):
@@ -285,30 +299,17 @@ def _tool_environment(scratch: Path) -> dict[str, str]:
 
 
 def _git_environment(git: GitDirs, scratch: Path) -> dict[str, str]:
-    """Git settings that keep it off PROTECTED, for this run's commands only."""
+    """For this run's commands only: ignore the device files Linux puts at PROTECTED."""
     excludes = scratch / "git-excludes"
     # It replaces the user's ignore file, so copy that.
     kept = git.excludes.read_bytes() if git.excludes and git.excludes.is_file() else b""
     hidden = "".join(f"/{name}\n" for name in PROTECTED)
     excludes.write_bytes(kept + b"\n" + hidden.encode())
-    config = {"core.excludesFile": str(excludes)}
-    patterns = git.own / "info/sparse-checkout"
-    ours = not patterns.exists() or patterns.read_text().startswith(SPARSE_HEADER)
-    if ours and not git.sparse:
-        # A rebase or merge then commits these files without writing them.
-        patterns.parent.mkdir(exist_ok=True)
-        skipped = "".join(f"!/{name}\n" for name in PROTECTED)
-        patterns.write_text(f"{SPARSE_HEADER}/*\n{skipped}")
-        config |= {
-            "core.sparseCheckout": "true",
-            "core.sparseCheckoutCone": "false",
-            "sparse.expectFilesOutsideOfPatterns": "true",
-        }
-    environment = {"GIT_CONFIG_COUNT": str(len(config))}
-    for index, (key, value) in enumerate(config.items()):
-        environment[f"GIT_CONFIG_KEY_{index}"] = key
-        environment[f"GIT_CONFIG_VALUE_{index}"] = value
-    return environment
+    return {
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "core.excludesFile",
+        "GIT_CONFIG_VALUE_0": str(excludes),
+    }
 
 
 def _git_writes(git: GitDirs, worktree: Path) -> list[Path]:
@@ -346,6 +347,10 @@ def _run_settings(
 ) -> RunSettings:
     """Settings for --settings, which project and local settings cannot override."""
     writes = [path.resolve() for path in writes]
+    # macOS: tests and dev servers listen on localhost.
+    network: Network = {"allowLocalBinding": True}
+    if sys.platform == MACOS:
+        network["allowMachLookup"] = [service.value for service in MachService]
     readable = not RULE_CHARACTERS & set(str(brief_dir))
     return {
         "disableAllHooks": False,
@@ -368,8 +373,7 @@ def _run_settings(
                 "allowWrite": [str(path) for path in writes],
                 "denyWrite": [str(path) for path in _denied(denied, writes)],
             },
-            # macOS: tests and dev servers listen on localhost.
-            "network": {"allowLocalBinding": True},
+            "network": network,
         },
     }
 
@@ -392,6 +396,7 @@ def settings(
         **_tool_environment(roots.scratch),
     }
     denied = [roots.run_dir / BRIEF_COPY]
+    denied += [roots.worktree / name for name in PROTECTED]
     denied += [path for repository in added for path in _git_code(repository)]
     if git:
         writes += _git_writes(git, roots.worktree)
@@ -423,6 +428,7 @@ def review_settings(
             NO_TICKET_ENV: "",
             REVIEW_ENV: "1",
             REVIEW_OUTPUT_ENV: str(roots.output or ""),
+            INTEGRITY_ENV: "",
             **_tool_environment(roots.scratch),
         },
         directories=writes,
@@ -433,3 +439,169 @@ def review_settings(
         writes=writes,
         denied=denied,
     )
+
+
+class GitMode(StrEnum):
+    """What a tree entry can be."""
+
+    FILE = "100644"
+    EXECUTABLE = "100755"
+    LINK = "120000"
+    SUBMODULE = "160000"
+
+
+class Outcome(StrEnum):
+    RESTORED = "restored"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True)
+class IntegritySpec:
+    """A checkout as it was at launch, before the run could redirect it."""
+
+    worktree: str
+    git_dir: str
+    common_dir: str
+
+
+@dataclass(frozen=True, slots=True)
+class Entry:
+    mode: GitMode
+    content: bytes  # A link's target for GitMode.LINK.
+
+
+def write_integrity_spec(path: Path, worktree: Path, git: GitDirs) -> Path:
+    """`path` must be where the run cannot write."""
+    spec = IntegritySpec(str(worktree), str(git.own), str(git.common))
+    path.write_text(json.dumps(asdict(spec)))
+    return path
+
+
+def _read_git(spec: IntegritySpec, *arguments: str) -> bytes:
+    # Not git diff or git checkout: the run can write its git directory and worktree, and
+    # filters or hooks planted there would run here, outside the sandbox. ls-tree and
+    # cat-file run none.
+    environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    environment |= {
+        "GIT_DIR": spec.git_dir,
+        "GIT_COMMON_DIR": spec.common_dir,
+        "GIT_NO_LAZY_FETCH": "1",
+    }
+    return subprocess.run(
+        ["git", "--no-replace-objects", "-c", "core.fsmonitor=false", *arguments],
+        cwd=spec.common_dir,
+        env=environment,
+        capture_output=True,
+        check=True,
+        timeout=30,
+    ).stdout
+
+
+def _open_parent(worktree: str, name: Path) -> int:
+    """The directory holding `name`, made if missing, never reached through a link."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    descriptor = os.open(worktree, flags)
+    try:
+        for part in name.parent.parts:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(part, dir_fd=descriptor)
+            inner = os.open(part, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = inner
+    except OSError:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def _on_disk(parent: int, name: str) -> Entry | None:
+    """None when missing, or neither a file nor a link."""
+    try:
+        mode = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(mode):
+        return Entry(GitMode.LINK, os.fsencode(os.readlink(name, dir_fd=parent)))
+    if not stat.S_ISREG(mode):
+        return None
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(name, flags, dir_fd=parent), "rb") as stream:
+        kind = GitMode.EXECUTABLE if mode & stat.S_IXUSR else GitMode.FILE
+        return Entry(kind, stream.read())
+
+
+def _replace(parent: int, name: str, entry: Entry) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(name, dir_fd=parent)
+    if entry.mode == GitMode.LINK:
+        os.symlink(os.fsdecode(entry.content), name, dir_fd=parent)
+        return
+    permissions = 0o777 if entry.mode == GitMode.EXECUTABLE else 0o666
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    with os.fdopen(os.open(name, flags, permissions, dir_fd=parent), "wb") as stream:
+        stream.write(entry.content)
+
+
+def _restore(spec: IntegritySpec, name: Path, wanted: Entry, saved: Path) -> str | None:
+    """What to log, or None when the file already matches."""
+    parent = _open_parent(spec.worktree, name)
+    try:
+        found = _on_disk(parent, name.name)
+        if found == wanted:
+            return None
+        note = ""
+        if found:
+            # It may be an edit nobody committed.
+            copy = saved / name
+            copy.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            copy.write_bytes(found.content)
+            note = f" (saved {copy})"
+        _replace(parent, name.name, wanted)
+        return f"{Outcome.RESTORED} {name}{note}"
+    finally:
+        os.close(parent)
+
+
+def restore_protected(path: Path) -> None:
+    """After a run, outside the sandbox: PROTECTED files tracked at HEAD must match it.
+
+    Logs beside `path`, the spec, what it restored or could not.
+    """
+    saved = path.with_suffix(".saved") / str(time.time_ns())
+    lines: list[str] = []
+    try:
+        spec = IntegritySpec(**json.loads(path.read_text()))
+        listing = _read_git(
+            spec, "ls-tree", "-r", "-z", "--full-tree", "HEAD", "--", *PROTECTED
+        )
+        for record in filter(None, listing.split(b"\0")):
+            details, _, raw = record.partition(b"\t")
+            mode, _, sha = details.decode().split()
+            if GitMode(mode) == GitMode.SUBMODULE:
+                continue
+            name = Path(os.fsdecode(raw))
+            try:
+                # git checkout refuses these names, ls-tree lists them: the run can
+                # commit a tree whose ".." leads out of the worktree.
+                if name.is_absolute() or {"..", ".git"} & {
+                    p.lower() for p in name.parts
+                }:
+                    raise ValueError("unsafe path in HEAD")
+                wanted = Entry(GitMode(mode), _read_git(spec, "cat-file", "blob", sha))
+                if line := _restore(spec, name, wanted, saved):
+                    lines.append(line)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                lines.append(f"{Outcome.FAILED} {name}: {error}")
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
+        lines.append(f"{Outcome.FAILED} to check the protected files: {error}")
+    if not lines:
+        return
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    text = "".join(f"{now} {line}\n" for line in lines)
+    with path.with_suffix(".log").open("a") as log:
+        log.write(text)
+    print(f"rex-run: protected files:\n{text}", end="", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    restore_protected(Path(sys.argv[1]))

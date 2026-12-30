@@ -158,18 +158,26 @@ each run downloads its own packages. Tools do not install or update themselves
 `HOMEBREW_NO_AUTO_UPDATE=1`); a global install fails.
 
 Bash cannot write the worktree's `.mcp.json`, `.vscode`, `.gitmodules`, shell files and
-most of `.claude`. On Linux the missing ones even appear as device files while a
-command runs. So that `git add -A` and a rebase work, `rex-run` sets git options in the
-run's environment only: an excludes file (with your global one copied in) and a
-sparse-checkout pattern in the worktree's git directory. A repository that already uses
-sparse checkout keeps its own, and a rebase there can still fail. After a run rebased,
-those files are right in the commits but old or missing on disk, and git does not say
-so. To see and restore them, from the worktree:
+most of `.claude` (`PROTECTED` in `run_sandbox.py`). On Linux the missing ones even
+appear as device files while a command runs, so `rex-run` sets an excludes file (with
+your global one copied in) in the run's environment only, and `git add -A` works. A
+rebase, merge or checkout that changes a protected file fails in the run, or stops
+half way.
 
-```sh
-git ls-files -v | sed -n 's/^S //p' | git update-index --no-skip-worktree --stdin
-git status
-```
+After the run, outside the sandbox, `rex-run` restores every protected file tracked at
+`HEAD` that is missing or differs, in the `--worktree` only. This happens when Claude
+Code exits or the tab hangs up, and before the tab closes itself. It also undoes an
+edit that nobody committed, so it saves what was there first. The log and the saved
+files are `rex-run-<tab>.integrity.log` and `.saved/` in `~/.local/state/rex`. A file
+that `HEAD` no longer tracks is left on disk. The check reads blobs with `git ls-tree`
+and `git cat-file`, never `git diff` or `git checkout`, which would run filters and
+hooks that the run could have planted.
+
+On macOS, sandboxed commands may look up `com.apple.trustd` and
+`com.apple.trustd.agent`: `uv` and other programs ask it to verify TLS certificates,
+and otherwise fail with `OSStatus -26276`. It grants no write. Claude Code documents
+this service as a possible way around its network proxy, as `trustd` makes requests of
+its own.
 
 `rex-run` refuses a worktree or `--add-dir` that is or holds `$HOME`, or overlaps
 [guard state](#review-runs) (exit 13).

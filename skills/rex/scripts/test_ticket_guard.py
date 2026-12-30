@@ -8,6 +8,7 @@
 import json
 import os
 import shlex
+import signal
 import stat
 import subprocess
 import sys
@@ -328,6 +329,51 @@ class LauncherTests(Sandbox):
         ):
             self.assertNotIn(flag, arguments)
         self.assertNotIn("GROKBOT_REVIEW_OUTPUT", environment)
+
+    def run_tab_script(self, claude):
+        """Launch in a repository with a protected file, then run the tab's script."""
+        write_record(self.home)
+        for arguments in (
+            ["init", "-q"],
+            ["add", "-f", ".mcp.json"],
+            ["commit", "-q", "--no-gpg-sign", "-m", "i"],
+        ):
+            (self.worktree / ".mcp.json").write_text("servers")
+            subprocess.run(
+                ["git", "-C", str(self.worktree), "-c", "user.name=t"]
+                + ["-c", "user.email=t@t", *arguments],
+                env=self.environment,
+                check=True,
+            )
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.fake("claude", claude)
+        script = self.home / "state" / f"rex-run-{TASK}.sh"
+        return subprocess.Popen(
+            ["/bin/sh", str(script)],
+            env=self.environment,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+    def test_protected_files_are_restored_when_claude_exits(self):
+        tab = self.run_tab_script("echo stale > .mcp.json\nexit 3\n")
+        self.assertEqual(tab.wait(30), 3)
+        self.assertEqual((self.worktree / ".mcp.json").read_text(), "servers")
+        log = self.home / "state" / f"rex-run-{TASK}.integrity.log"
+        self.assertIn("restored .mcp.json", log.read_text())
+
+    def test_protected_files_are_restored_when_the_tab_hangs_up(self):
+        ready = self.home / "ready"
+        tab = self.run_tab_script(
+            f"rm .mcp.json\ntouch {shlex.quote(str(ready))}\nexec sleep 30\n"
+        )
+        deadline = time.monotonic() + 20
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        os.killpg(tab.pid, signal.SIGHUP)
+        self.assertEqual(tab.wait(30), 129)
+        self.assertEqual((self.worktree / ".mcp.json").read_text(), "servers")
 
     def test_an_added_directory_is_a_write_root(self):
         write_record(self.home)
