@@ -172,7 +172,7 @@ class View:
 class Client:
     """A row of `rex client ls`."""
 
-    sessions: frozenset[str] | None  # Those attached to; None when Rex does not say.
+    sessions: frozenset[str]  # Those attached to; Rex leaves the field out if none.
 
 
 @dataclass(frozen=True, slots=True)
@@ -772,22 +772,16 @@ def session_view(session: str) -> View:
 
 def list_clients() -> list[Client]:
     rows = rex.rex_json(["client", "ls", "--json"])["clients"]
-    return [
-        Client(frozenset(row["session_ids"]) if "session_ids" in row else None)
-        for row in rows
-    ]
+    return [Client(frozenset(row.get("session_ids", ()))) for row in rows]
 
 
 def focused(session: str, view: View, window: str, block: str) -> bool:
     """Whether the block has the focus in a session a client is attached to.
 
-    Rex does not say which of those a client displays. What it leaves out counts
-    as the focus.
+    Rex does not say which of those a client displays. An active window or focused
+    block it leaves out counts as the focus.
     """
-    if not any(
-        client.sessions is None or session in client.sessions
-        for client in list_clients()
-    ):
+    if not any(session in client.sessions for client in list_clients()):
         return False
     if view.active_window not in (window, None):
         return False
