@@ -12,8 +12,10 @@ run by hand. --dry-run changes nothing.
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -52,7 +54,6 @@ IDLE_SECONDS = 30 * 60  # For runs that no ticket or PR can finish.
 DONE_IDLE_SECONDS = 10 * 60  # A ticket run's last reply may still be being read.
 ORPHAN_IDLE_SECONDS = 60 * 60  # No input or output on an unrecorded shell.
 EXITED_IDLE_SECONDS = 30 * 60  # Since the reaper first saw the pane exited.
-FOCUS_INPUT_SECONDS = 15 * 60  # Typed in this lately, a focused pane is being read.
 TERMINAL_FLAVOR_PREFIX = "com.superlogical.terminal."
 # Where Rex starts reading: the screen as it is now, none of the scrollback.
 LIVE_SCREEN = {"tag": "active", "x": 0, "y": 0}
@@ -147,6 +148,37 @@ class Block:
     flavor: str
     label: str
     host_id: str  # The machine and account it runs as; empty when Rex does not say.
+
+
+@dataclass(frozen=True, slots=True)
+class Window:
+    """A row of `rex window ls`."""
+
+    window_id: str
+    blank: bool  # No layer holds a block.
+
+
+@dataclass(frozen=True, slots=True)
+class Shown:
+    """A window in the reply of `rex session inspect`."""
+
+    label: str
+    focused_block: str | None  # None when Rex does not say.
+
+
+@dataclass(frozen=True, slots=True)
+class View:
+    """The reply of `rex session inspect`."""
+
+    active_window: str | None  # None when Rex does not say.
+    windows: dict[str, Shown]
+
+
+@dataclass(frozen=True, slots=True)
+class Client:
+    """A row of `rex client ls`."""
+
+    sessions: frozenset[str] | None  # Those attached to; None when Rex does not say.
 
 
 @dataclass(frozen=True, slots=True)
@@ -635,6 +667,10 @@ def log(line: str) -> None:
         stream.write(f"{datetime.now(UTC).isoformat(timespec='seconds')} {line}\n")
 
 
+def list_sessions() -> list[str]:
+    return [row["session_id"] for row in rex.rex_json(["ls", "--json"])["sessions"]]
+
+
 def block_ids(session: str) -> list[str]:
     return [block.block_id for block in list_blocks(session)]
 
@@ -683,52 +719,61 @@ def window_of(session: str, block: str) -> str | None:
     return found.window_id if found else None
 
 
-def window_ids(session: str) -> list[str]:
-    windows = rex.rex_json(["window", "ls", "-s", session, "--json"])["windows"]
-    return [window["window_id"] for window in windows]
+def list_windows(session: str) -> list[Window]:
+    listed = rex.rex_json(["window", "ls", "-s", session, "--json"])
+    return [Window(row["window_id"], blank(row["layers"])) for row in listed["windows"]]
 
 
-def recent_input(session: str) -> bool:
-    """Whether somebody typed in the session lately; what cannot be told counts."""
-    for block in list_blocks(session):
-        if not block.flavor.startswith(TERMINAL_FLAVOR_PREFIX):
-            continue
-        process = read_process(session, block.block_id)
-        if process.exited:
-            continue  # Nothing reads its input.
-        found = terminal_of(session, block.block_id, process)
-        if not found or found.input_idle_seconds < FOCUS_INPUT_SECONDS:
-            return True
-    return False
+def blank(layers: list[dict[str, Any]]) -> bool:
+    """A layer that does not list its blocks is not known to hold none."""
+    return all(layer.get("blocks") == [] for layer in layers)
 
 
-def being_read(session: str, view: dict[str, Any], window: str, block: str) -> bool:
-    """The focused pane of an attached session's active window, typed in lately.
+def session_view(session: str) -> View:
+    view = rex.rex_json(["session", "inspect", session, "--json"])
+    shown = {
+        row["window_id"]: Shown(row.get("label", ""), row.get("focused_block_id"))
+        for row in view["windows"]
+    }
+    return View(view.get("active_window_id"), shown)
 
-    Rex tells which sessions a client is attached to, not what it displays.
+
+def list_clients() -> list[Client]:
+    rows = rex.rex_json(["client", "ls", "--json"])["clients"]
+    return [
+        Client(frozenset(row["session_ids"]) if "session_ids" in row else None)
+        for row in rows
+    ]
+
+
+def focused(session: str, view: View, window: str, block: str) -> bool:
+    """Whether the block has the focus in a session a client is attached to.
+
+    Rex does not say which of those a client displays. What it leaves out counts
+    as the focus.
     """
-    clients = rex.rex_json(["client", "ls", "--json"])["clients"]
-    if not any(session in client.get("session_ids", []) for client in clients):
+    if not any(
+        client.sessions is None or session in client.sessions
+        for client in list_clients()
+    ):
         return False
-    if window != view["active_window_id"]:
+    if view.active_window not in (window, None):
         return False
-    shown = next(w for w in view["windows"] if w["window_id"] == window)
-    return block == shown["focused_block_id"] and recent_input(session)
+    shown = view.windows.get(window)
+    return not shown or shown.focused_block in (block, None)
 
 
 def protection(session: str, window: str | None, block: str | None) -> Reason | None:
     """Why this window, or a pane in it, stays whatever its verdict."""
     if window is None:
         return None
-    view = rex.rex_json(["session", "inspect", session, "--json"])
-    if any(
-        w["window_id"] == window and w.get("label") == rex_autoclose.HOME_WINDOW
-        for w in view["windows"]
-    ):
+    view = session_view(session)
+    shown = view.windows.get(window)
+    if shown and shown.label == rex_autoclose.HOME_WINDOW:
         return Reason.HOME_WINDOW
     if (own := os.environ.get("REX_BLOCK")) and window_of(session, own) == window:
         return Reason.CALLER_WINDOW
-    if block and being_read(session, view, window, block):
+    if block and focused(session, view, window, block):
         return Reason.FOCUSED
     return None
 
@@ -750,7 +795,7 @@ def rebalance(session: str, window: str) -> None:
 
 def settle(
     name: str,
-    verdict: Verdict,
+    look: Callable[[], Verdict],
     recheck: Callable[[], Verdict],
     close: tuple[str, ...],
     session: str,
@@ -758,15 +803,26 @@ def settle(
     block: str | None = None,
     empty_window: str | None = None,
 ) -> bool:
-    """Act on a verdict; whether the close happened."""
+    """Look, then act on the verdict; whether the close happened."""
+
+    def protected() -> tuple[str | None, Reason | None]:
+        window = window_of(session, block) if block else None
+        return window, protection(session, window or empty_window, block)
+
+    # Protection comes first: a protected pane is never read or saved.
+    window, kept = protected()
+    verdict = Verdict(False, kept) if kept else look()
     if verdict.close and not dry_run:
-        if block:
-            save_scrollback(session, block)
-        # Looked at again, as close to the close as it gets: lookups take a while.
-        verdict = recheck()
-    window = window_of(session, block) if verdict.close and block else None
-    if verdict.close and (kept := protection(session, window or empty_window, block)):
-        verdict = Verdict(False, kept)
+        # Looking takes a while: protection again before anything is saved, and
+        # everything again after that, as close to the close as it gets.
+        window, kept = protected()
+        if not kept:
+            if block:
+                save_scrollback(session, block)
+            verdict = recheck()
+            window, kept = protected()
+        if kept:
+            verdict = Verdict(False, kept)
     if not verdict.close:
         print(f"keep {name} {verdict.reason}")
         return False
@@ -793,14 +849,21 @@ def settle(
 
 def reap(record: RunRecord, session: str, dry_run: bool) -> None:
     name = f"{record.block_id} {record.ticket_id or record.task_id}"
-    facts = observe(record, session, WorkState.NOT_DONE)
-    # Lookups only for a block that could close: they cost network calls.
-    if decide(replace(facts, work=WorkState.DONE)).close:
-        facts = replace(facts, work=work_state(record))
+    work = WorkState.NOT_DONE
+
+    def look() -> Verdict:
+        nonlocal work
+        facts = observe(record, session, work)
+        # Lookups cost network calls: only when the work or the time alone could
+        # keep the block, so a dry run says which of the two does.
+        if decide(replace(facts, work=WorkState.DONE, idle_seconds=math.inf)).close:
+            work = work_state(record)
+        return decide(replace(facts, work=work))
+
     if settle(
         name,
-        decide(facts),
-        lambda: decide(observe(record, session, facts.work)),
+        look,
+        lambda: decide(observe(record, session, work)),
         ("block", "close", "-s", session, record.block_id),
         session,
         dry_run,
@@ -818,19 +881,14 @@ def reap_unrecorded(
         return observe_unrecorded(session, block, sightings)
 
     close = ("block", "close", "-s", session, block)
-    settle(name, look(), look, close, session, dry_run, block)
+    settle(name, look, look, close, session, dry_run, block)
 
 
 def empty_windows(session: str) -> list[str]:
     """Windows that neither their layers nor the block list put anything in."""
-    windows = rex.rex_json(["window", "ls", "-s", session, "--json"])["windows"]
+    windows = list_windows(session)
     used = {block.window_id for block in list_blocks(session)}
-    return [
-        window["window_id"]
-        for window in windows
-        if window["window_id"] not in used
-        and not any(layer["blocks"] for layer in window["layers"])
-    ]
+    return [w.window_id for w in windows if w.blank and w.window_id not in used]
 
 
 @dataclass(slots=True)
@@ -879,7 +937,7 @@ def reap_window(window: str, session: str, dry_run: bool, seen: Sightings) -> No
     # No session removal here: a later run finds it with no window.
     settle(
         window,
-        look(),
+        look,
         look,
         ("window", "close", "-s", session, window),
         session,
@@ -890,14 +948,14 @@ def reap_window(window: str, session: str, dry_run: bool, seen: Sightings) -> No
 
 def windowless(session: str) -> bool:
     """No window and no block at all, so nothing can be running in it."""
-    return not window_ids(session) and not block_ids(session)
+    return not list_windows(session) and not block_ids(session)
 
 
 def reap_session(session: str, dry_run: bool, seen: Sightings) -> None:
     def look() -> Verdict:
         return seen.twice(session, windowless(session), Reason.EMPTY_SESSION)
 
-    settle(session, look(), look, ("session", "kill", session), session, dry_run)
+    settle(session, look, look, ("session", "kill", session), session, dry_run)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -910,7 +968,7 @@ def main(argv: list[str] | None = None) -> int:
     failures = (OSError, RuntimeError, ValueError, KeyError, TypeError)
     failures += (subprocess.SubprocessError, callback.sqlite3.Error)
     try:
-        sessions = [s["session_id"] for s in rex.rex_json(["ls", "--json"])["sessions"]]
+        sessions = list_sessions()
     except failures as error:
         print(f"reap-blocks: Rex is unavailable: {error}", file=sys.stderr)
         return 1
@@ -930,6 +988,8 @@ def main(argv: list[str] | None = None) -> int:
         elif complete and not args.dry_run:
             record_path(record.block_id).unlink(missing_ok=True)  # Closed by hand.
     seen = Sightings.load()
+    with contextlib.suppress(*failures):
+        sessions = list_sessions()  # Without the ones just removed.
     for session in sessions:
         try:
             if windowless(session):

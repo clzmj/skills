@@ -619,7 +619,8 @@ class CliTests(unittest.TestCase):
         self.block("alone")
         self.block("done", "s2")
         self.block("shell", "s2", record=False)
-        self.run_reaper()
+        # The removed session is not visited again.
+        self.assertNotIn("keep s1", self.run_reaper())
         self.assertEqual(
             self.calls(),
             [
@@ -873,11 +874,10 @@ class CliTests(unittest.TestCase):
         }
         (self.root / "windows.json").write_text(json.dumps(windows))
 
-    def terminal_run(self, name, session="s1", *, window="w", typed=7200, printed=7200):
-        """A finished run whose terminal was last typed in `typed` seconds ago."""
+    def terminal_run(self, name, session="s1", *, window="w"):
+        """A finished run whose terminal has been quiet for two hours."""
         pid = 500 + len(self.rows)
-        tty = self.tty(name, 0)
-        os.utime(tty, (time.time() - typed, time.time() - printed))
+        tty = self.tty(name, 7200)
         with (self.root / "ps.txt").open("a") as table:
             table.write(f"{pid} 1 {tty}\n")
         process = {**CLAUDE, "child": {"invoked_path": "/x/bin/claude", "pid": pid}}
@@ -887,12 +887,12 @@ class CliTests(unittest.TestCase):
     def closed_blocks(self):
         return [c.split()[-1] for c in self.calls() if c.startswith("block close")]
 
-    def test_only_the_focused_pane_of_a_session_typed_in_lately_is_kept(self):
+    def test_a_focused_block_is_kept_however_long_it_has_been_idle(self):
         self.pr("MERGED")
-        self.terminal_run("read", typed=720)
+        self.terminal_run("read")  # Untouched for two hours.
         self.terminal_run("beside")
         self.terminal_run("away", window="x")
-        self.terminal_run("unwatched", "s2", window="y", typed=720)
+        self.terminal_run("unwatched", "s2", window="y")  # No client there.
         self.attach("s1")
         self.shown(s1=("w", "read"), s2=("y", "unwatched"))
         for arguments in (("--dry-run",), ()):
@@ -901,32 +901,40 @@ class CliTests(unittest.TestCase):
         self.assertEqual(
             self.closed_blocks(), ["block:away", "block:beside", "block:unwatched"]
         )
+        self.assertFalse((self.root / ".local/state/rex/reaped/read.txt").exists())
 
-    def test_input_anywhere_in_the_session_keeps_its_focused_pane(self):
+    def test_what_rex_leaves_out_counts_as_focused(self):
         self.pr("MERGED")
         self.terminal_run("read")
-        self.terminal_run("other", window="x", typed=720, printed=60)
-        self.attach("s1")
         self.shown(s1=("w", "read"))
+        # A client that does not say where it is attached.
+        clients = {"clients": [{"client_id": "client:app"}]}
+        (self.root / "clients.json").write_text(json.dumps(clients))
         self.assertIn("keep block:read PER-9 focused", self.run_reaper())
-        self.assertEqual(self.closed_blocks(), [])
-
-    def test_a_focused_pane_reaps_after_15_minutes_without_input(self):
-        self.pr("MERGED")
-        self.terminal_run("read", typed=1200)
-        self.terminal_run("printing", window="x", typed=1200, printed=60)
-        self.world["s1"]["block:gone"] = {"process": EXITED, "screen": ""}
+        # A shown window that does not say which block has the focus.
         self.attach("s1")
-        self.shown(s1=("w", "read"))
-        self.run_reaper()
-        self.assertEqual(self.closed_blocks(), ["block:read"])
+        window = {"window_id": "window:w", "layers": []}
+        self.windows("s1", window)
+        self.assertIn("keep block:read PER-9 focused", self.run_reaper())
+        self.assertEqual(self.calls(), [])
 
-    def test_the_focused_pane_is_kept_when_input_cannot_be_told(self):
+    def test_a_dry_run_looks_up_the_work_of_a_run_still_too_recent(self):
         self.pr("MERGED")
-        self.block("done", pane={**self.claude(), "window": "window:w"})
-        self.attach("s1")
-        self.shown(s1=("w", "done"))
-        self.assertIn("keep block:done PER-9 focused", self.run_reaper())
+        self.block("fresh", minutes=1)
+        output = self.run_reaper("--dry-run")
+        self.assertIn("keep block:fresh PER-9 too_recent", output)
+
+    def test_nothing_of_a_protected_pane_is_saved(self):
+        self.pr("MERGED")
+        self.orphan("shell", window="window:home")
+        self.block("done", pane={**self.claude(), "window": "window:home"})
+        home = {"window_id": "window:home", "label": "home", "layers": []}
+        self.windows("s1", home)
+        output = self.run_reaper()
+        self.assertIn("keep block:shell orphan home_window", output)
+        self.assertIn("keep block:done PER-9 home_window", output)
+        self.assertFalse((self.root / ".local/state/rex/reaped").exists())
+        self.assertFalse((self.root / "reads").exists())  # Not even read.
         self.assertEqual(self.calls(), [])
 
     def test_the_home_window_is_kept(self):
@@ -959,8 +967,9 @@ class CliTests(unittest.TestCase):
         (self.root / "clients.json").write_text("[]")
         self.assertIn("keep block:done error", self.run_reaper())
         # Attached, but Rex does not say which window the session shows.
+        (self.root / "clients.json").unlink()
         self.attach("s1")
-        self.assertIn("keep block:done error", self.run_reaper())
+        self.assertIn("keep block:done PER-9 focused", self.run_reaper())
         self.assertEqual(self.calls(), [])
 
     def test_a_run_recorded_during_the_pass_keeps_its_block(self):

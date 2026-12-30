@@ -506,7 +506,7 @@ class LayoutCli(unittest.TestCase):
                 patch.object(reap_blocks, "save_scrollback"),
             ):
                 reap_blocks.settle(
-                    *("x", verdict, lambda: verdict, close, "s1", dry_run),
+                    *("x", lambda: verdict, lambda: verdict, close, "s1", dry_run),
                     block=runs[1]["block_id"],
                 )
             self.assertEqual(len(self.calls("api")) > resizes, not dry_run)

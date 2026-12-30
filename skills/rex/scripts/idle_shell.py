@@ -101,7 +101,6 @@ def untouched_process(process: dict[str, Any]) -> bool:
 class Terminal:
     jobs: bool  # Anything but the shell itself uses it.
     idle_seconds: float  # Since it was read or written.
-    input_idle_seconds: float  # Since its input was read.
 
 
 def terminal(pid: int, starter: int | None = None) -> Terminal | None:
@@ -127,9 +126,7 @@ def terminal(pid: int, starter: int | None = None) -> Terminal | None:
         for found, parent, other in rows
     )
     status = (Path("/dev") / tty).stat()  # Read and written: typed and printed.
-    now = time.time()
-    idle = now - max(status.st_atime, status.st_mtime)
-    return Terminal(jobs, idle, now - status.st_atime)
+    return Terminal(jobs, time.time() - max(status.st_atime, status.st_mtime))
 
 
 def this_host(host_id: str) -> bool:
