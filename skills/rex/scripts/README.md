@@ -406,8 +406,9 @@ block with a record closes only when all of these hold:
   gray suggestion, and a one-line footer naming no running or counted work.
   Anything else, permission prompts included, is kept.
 - A ticket run: the Linear ticket is Done or Canceled, or the PR/MR of the branch
-  checked out at launch is merged or closed at the worktree's current head, with
-  none open, and the run has been idle for 10 minutes. A review or unticketed
+  checked out at launch was merged or closed since the launch, at the worktree's
+  current head, with none open (a head moved on the server and not pulled keeps
+  the tab), and the run has been idle for 10 minutes. A review or unticketed
   run: idle for 30 minutes.
 
 A failed lookup keeps the block. PR/MR state comes from the host's `gh` or `glab`
@@ -431,8 +432,8 @@ A block with no run record closes only when it is an idle default shell, all of:
 - Nothing read or written on its terminal for 60 minutes.
 
 A `ctrl` window gets no special treatment: its shell goes by the same rules, so a
-running command or job keeps it. A window holding no block is closed at once. A
-session that already has no block or window is left alone.
+running command or job keeps it. A window holding no block is closed at once, and
+its session stays. A session that already has no block or window is left alone.
 
 #### What is kept of a closed tab
 

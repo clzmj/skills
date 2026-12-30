@@ -373,6 +373,12 @@ def linear_state(ticket: str) -> WorkState | None:
     return WorkState.DONE if kind in LINEAR_CLOSED else WorkState.NOT_DONE
 
 
+def finished_at(row: dict[str, Any], keys: tuple[str, ...]) -> float:
+    """When the PR/MR was merged or closed. Raises when it cannot be told."""
+    stamp = next((row[key] for key in keys if row.get(key)), "")
+    return datetime.fromisoformat(stamp).timestamp()
+
+
 def pr_state(record: RunRecord) -> WorkState | None:
     """The PR/MR of the launch branch at its current head; None when there is none to ask."""
     worktree = Path(record.worktree)
@@ -392,12 +398,12 @@ def pr_state(record: RunRecord) -> WorkState | None:
         host = origin_host(origin)
         if "github.com" in host:
             command = ["gh", "pr", "list", "--head", branch, "--state", "all"]
-            command += ["--json", "state,headRefOid"]
-            head_key = "headRefOid"
+            command += ["--json", "state,headRefOid,closedAt"]
+            head_key, time_keys = "headRefOid", ("closedAt",)
         elif "gitlab.com" in host:
             command = ["glab", "mr", "list", "--all", "--source-branch", branch]
             command += ["-F", "json"]
-            head_key = "sha"
+            head_key, time_keys = "sha", ("merged_at", "closed_at")
         else:
             return None
         result = subprocess.run(
@@ -410,7 +416,14 @@ def pr_state(record: RunRecord) -> WorkState | None:
             stdin=subprocess.DEVNULL,
         )
         rows = json.loads(result.stdout)
-        states = [(ChangeState(row["state"].lower()), row[head_key]) for row in rows]
+        states = [(ChangeState(row["state"].lower()), row) for row in rows]
+        if any(state not in FINISHED_CHANGES for state, _ in states):
+            return WorkState.NOT_DONE
+        # One finished before the launch is an earlier run's work.
+        done = any(
+            row[head_key] == head and finished_at(row, time_keys) >= record.launched_at
+            for _, row in states
+        )
     except (
         OSError,
         ValueError,
@@ -420,9 +433,6 @@ def pr_state(record: RunRecord) -> WorkState | None:
         subprocess.SubprocessError,
     ):
         return WorkState.UNKNOWN
-    if any(state not in FINISHED_CHANGES for state, _ in states):
-        return WorkState.NOT_DONE
-    done = any(oid == head for _, oid in states)
     return WorkState.DONE if done else WorkState.NOT_DONE
 
 
@@ -609,15 +619,15 @@ def reap_window(window: str, session: str, dry_run: bool) -> None:
     def look() -> Verdict:
         return Verdict(window in empty_windows(session), Reason.EMPTY_WINDOW)
 
-    if settle(
+    # No session removal: this close emptied no session of a block.
+    settle(
         window,
         Verdict(True, Reason.EMPTY_WINDOW),
         look,
         ("window", "close", "-s", session, window),
         session,
         dry_run,
-    ):
-        remove_emptied(session, window)
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

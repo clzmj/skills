@@ -430,10 +430,11 @@ class CliTests(unittest.TestCase):
                     )
                 )
 
-    def pr(self, state, head=None):
-        (self.root / "gh.json").write_text(
-            json.dumps([{"state": state, "headRefOid": head or self.head}])
-        )
+    def pr(self, state, head=None, age=3600):
+        """A PR closed `age` seconds ago; recorded runs launched 7200 ago."""
+        closed = (datetime.now(UTC) - timedelta(seconds=age)).isoformat()
+        row = {"state": state, "headRefOid": head or self.head, "closedAt": closed}
+        (self.root / "gh.json").write_text(json.dumps([row]))
 
     def run_reaper(self, *arguments):
         (self.root / "world.json").write_text(json.dumps(self.world))
@@ -601,9 +602,22 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.calls(), ["window close -s s1 window:empty"])
         self.assertIn("closed window:empty", self.log.read_text())
 
+    def test_closing_an_empty_window_removes_no_session(self):
+        self.world["hand"] = {}
+        window = {"window_id": "window:left", "layers": []}
+        (self.root / "windows.json").write_text(json.dumps({"hand": [window]}))
+        self.run_reaper()
+        self.assertEqual(self.calls(), ["window close -s hand window:left"])
+
     def test_a_session_already_empty_is_left_alone(self):
         self.world["gone"] = {}
         self.run_reaper()
+        self.assertEqual(self.calls(), [])
+
+    def test_a_pr_finished_before_the_run_launched_is_not_its_work(self):
+        self.pr("MERGED", age=86400)
+        self.block("done")
+        self.assertIn("work_open", self.run_reaper())
         self.assertEqual(self.calls(), [])
 
     def test_ssh_host_aliases(self):
@@ -618,9 +632,9 @@ class CliTests(unittest.TestCase):
             self.git("remote", "set-url", "origin", origin)
             for state, expected in (("merged", "work_done"), ("opened", "work_open")):
                 with self.subTest(origin=origin, state=state):
-                    (self.root / "glab.json").write_text(
-                        json.dumps([{"state": state, "sha": self.head}])
-                    )
+                    merged = datetime.now(UTC).isoformat()
+                    row = {"state": state, "sha": self.head, "merged_at": merged}
+                    (self.root / "glab.json").write_text(json.dumps([row]))
                     self.assertIn(expected, self.run_reaper("--dry-run"))
 
     def test_an_exited_pane_ignores_rows_its_children_left_behind(self):
