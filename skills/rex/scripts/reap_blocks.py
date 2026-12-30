@@ -5,8 +5,9 @@
 # ///
 """Close the Rex blocks of finished rex-run runs, and sessions that empties.
 
-Without a run record only an idle default zsh shell in the home folder, or a
-window with no block, is closed. Every doubt keeps. Meant for a timer; safe to
+Without a run record only an idle default zsh shell in the home folder, a long
+exited pane, a window with no block or a session with no window and no block is
+closed. Every doubt keeps. Meant for a timer; safe to
 run by hand. --dry-run changes nothing.
 """
 
@@ -19,13 +20,14 @@ import sys
 import time
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
 import grokbot_callback as callback
+import rex_balance
 import rex_client as rex
 import rex_run
 from run_records import RunKind, RunRecord, load_records, record_path, save_record
@@ -35,7 +37,11 @@ __all__ = ["RunKind", "RunRecord", "save_record"]
 IDLE_SECONDS = 30 * 60  # For runs that no ticket or PR can finish.
 DONE_IDLE_SECONDS = 10 * 60  # A ticket run's last reply may still be being read.
 ORPHAN_IDLE_SECONDS = 60 * 60  # No input or output on an unrecorded shell.
+EXITED_IDLE_SECONDS = 30 * 60  # Since the reaper first saw the pane exited.
 SHELL_FLAVOR = "com.superlogical.terminal.shell"
+TERMINAL_FLAVORS = "com.superlogical.terminal."
+# Where Rex starts reading: the screen as it is now, none of the scrollback.
+LIVE_SCREEN = {"tag": "active", "x": 0, "y": 0}
 SHELL_LABEL = "shell"  # Rex's default: a renamed block is somebody's.
 # A whole line that is only a prompt: anything typed after it, a continuation
 # prompt or an unknown theme does not match, and keeps the shell.
@@ -43,7 +49,13 @@ BARE_PROMPT = re.compile(r"[▲❯]|(?:(?:[\w.-]+@[\w.-]+ ~ |[\w.-]+)?%)")
 LINEAR_API = "https://api.linear.app/graphql"
 LINEAR_KEY_ENV = "LINEAR_API_KEY"
 LINEAR_CLOSED = ("completed", "canceled")  # Workflow state types.
+SIGHTINGS_FILE = "reaper-sightings.json"
 DEFAULT_BRANCHES = frozenset({"", "HEAD", "main", "master"})
+
+
+class ScreenFormat(StrEnum):
+    TEXT = "text"
+    VT = "vt"  # With colors: tells a suggestion from typed text.
 
 
 class PaneState(StrEnum):
@@ -86,6 +98,8 @@ class Reason(StrEnum):
     TOO_RECENT = "too_recent"
     ORPHAN = "orphan_shell"
     EMPTY_WINDOW = "empty_window"
+    EMPTY_SESSION = "empty_session"
+    EXITED = "exited_pane"
     NOT_DEFAULT_SHELL = "not_default_shell"
     FOREGROUND_JOB = "foreground_job"
     NOT_HOME = "not_home"
@@ -106,6 +120,16 @@ class Facts:
 class Verdict:
     close: bool
     reason: Reason
+
+
+@dataclass(frozen=True, slots=True)
+class Block:
+    """A row of `rex block ls`."""
+
+    block_id: str
+    window_id: str | None  # None when it is in no window.
+    flavor: str
+    label: str
 
 
 def decide(facts: Facts) -> Verdict:
@@ -254,10 +278,16 @@ def input_state(screen: str) -> PaneState:
     return PaneState.IDLE
 
 
+def exited(process: dict[str, Any]) -> bool:
+    # last_exit is null while the terminal's program runs.
+    return bool(process.get("last_exit")) and not (
+        process.get("foreground") or process.get("child")
+    )
+
+
 def pane_state(process: dict[str, Any], screen: str) -> PaneState:
     foreground = process.get("foreground") or {}
-    # last_exit is null while the terminal's program runs.
-    if process.get("last_exit") and not foreground and not process.get("child"):
+    if exited(process):
         return PaneState.EXITED
     names = (foreground.get(key) or "" for key in ("invoked_path", "argv0"))
     if "claude" not in (Path(name).name for name in names):
@@ -265,16 +295,23 @@ def pane_state(process: dict[str, Any], screen: str) -> PaneState:
     return input_state(screen)
 
 
-def capture(session: str, block: str, *options: str) -> str:
+def capture(session: str, block: str) -> str:
     """The screen and scrollback."""
     where = ["-s", session, "-b", block]
     return subprocess.run(
-        [*rex.rex_cli(), "block", "capture", *where, "--trim", *options],
+        [*rex.rex_cli(), "block", "capture", *where, "--trim"],
         capture_output=True,
         text=True,
         errors="replace",
         check=True,
     ).stdout
+
+
+def live_screen(session: str, block: str, form: ScreenFormat) -> str:
+    """All a prompt or footer needs: scrollback can be tens of megabytes."""
+    request = {"format": form, "trim": True, "area": {"from": LIVE_SCREEN}}
+    call = ["block", "call", "-s", session, "-b", block, "format", json.dumps(request)]
+    return rex.rex_json(call)["content"]
 
 
 def read_process(session: str, block: str) -> dict[str, Any]:
@@ -283,7 +320,7 @@ def read_process(session: str, block: str) -> dict[str, Any]:
 
 def read_pane(session: str, block: str) -> PaneState:
     process = read_process(session, block)
-    return pane_state(process, capture(session, block, "--format", "vt"))
+    return pane_state(process, live_screen(session, block, ScreenFormat.VT))
 
 
 def terminal(pid: int) -> tuple[bool, float] | None:
@@ -309,15 +346,53 @@ def terminal(pid: int) -> tuple[bool, float] | None:
     return jobs, time.time() - max(status.st_atime, status.st_mtime)
 
 
+def list_blocks(session: str, *options: str) -> list[Block]:
+    """Every block of a session, those in no window included."""
+    listed = rex.rex_json(["block", "ls", "-s", session, *options, "--json"])
+    return [
+        Block(
+            row["block_id"],
+            row.get("window_id"),
+            row.get("flavor", ""),
+            row.get("label", ""),
+        )
+        for row in listed["blocks"]
+    ]
+
+
+def find_block(blocks: list[Block], block: str) -> Block | None:
+    return next((found for found in blocks if found.block_id == block), None)
+
+
+def local_block(session: str, block: str) -> Block | None:
+    """The block if it is on this host: ps and /dev see no other."""
+    return find_block(list_blocks(session, "--local"), block)
+
+
+def terminal_idle(session: str, block: str) -> float | None:
+    """Seconds since the block's terminal was read or written, when it can be told."""
+    child = read_process(session, block).get("child") or {}
+    if not child.get("pid") or not local_block(session, block):
+        return None
+    found = terminal(child["pid"])
+    return found[1] if found else None
+
+
+def observe_unrecorded(session: str, block: str, sightings: "Sightings") -> Verdict:
+    listed = find_block(list_blocks(session), block)
+    terminal_block = listed and listed.flavor.startswith(TERMINAL_FLAVORS)
+    if terminal_block and exited(read_process(session, block)):
+        age = sightings.age(block)
+        if age is None or age < EXITED_IDLE_SECONDS:
+            return Verdict(False, Reason.TOO_RECENT)
+        return Verdict(True, Reason.EXITED)
+    return observe_shell(session, block)
+
+
 def observe_shell(session: str, block: str) -> Verdict:
-    local = rex.rex_json(["block", "ls", "-s", session, "--local", "--json"])
-    # ps only sees this host, and a custom label or flavor is not a default shell.
-    if not any(
-        found["block_id"] == block
-        and found.get("flavor") == SHELL_FLAVOR
-        and found.get("label") == SHELL_LABEL
-        for found in local["blocks"]
-    ):
+    found = local_block(session, block)
+    # A custom label or flavor is not a default shell.
+    if not (found and found.flavor == SHELL_FLAVOR and found.label == SHELL_LABEL):
         return Verdict(False, Reason.NOT_DEFAULT_SHELL)
     process = read_process(session, block)
     if (reason := shell_process(process)) != Reason.ORPHAN:
@@ -326,7 +401,7 @@ def observe_shell(session: str, block: str) -> Verdict:
     if not found:
         return Verdict(False, Reason.UNREADABLE)
     jobs, idle = found
-    return decide_shell(jobs, capture(session, block), idle)
+    return decide_shell(jobs, live_screen(session, block, ScreenFormat.TEXT), idle)
 
 
 # --- Lookups ------------------------------------------------------------------
@@ -480,6 +555,12 @@ def observe(record: RunRecord, session: str, work: WorkState) -> Facts:
         idle = (datetime.now(UTC) - last).total_seconds()
     except (KeyError, ValueError, TypeError):
         idle = None
+    # Typing and scrolling fire no hook: the terminal must be quiet too.
+    if (
+        idle is not None
+        and (quiet := terminal_idle(session, record.block_id)) is not None
+    ):
+        idle = min(idle, quiet)
     return Facts(
         record=record,
         finished=finished,
@@ -498,11 +579,7 @@ def log(line: str) -> None:
 
 
 def block_ids(session: str) -> list[str]:
-    """Every block of a session, those in no window included."""
-    return [
-        block["block_id"]
-        for block in rex.rex_json(["block", "ls", "-s", session, "--json"])["blocks"]
-    ]
+    return [block.block_id for block in list_blocks(session)]
 
 
 def command(*arguments: str) -> None:
@@ -536,6 +613,19 @@ def remove_emptied(session: str, name: str) -> None:
         log(f"could not remove {session} after {name}")
 
 
+def window_of(session: str, block: str) -> str | None:
+    found = find_block(list_blocks(session), block)
+    return found.window_id if found else None
+
+
+def rebalance(session: str, window: str) -> None:
+    """The panes left behind share the room evenly. The close already happened."""
+    try:
+        rex_balance.balance(session, window)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+        log(f"could not rebalance {window}: {type(error).__name__}")
+
+
 def settle(
     name: str,
     verdict: Verdict,
@@ -557,6 +647,7 @@ def settle(
     if dry_run:
         print(f"would close {name} {verdict.reason}")
         return False
+    window = window_of(session, block) if block else None
     # Logged first: a close can take effect and still report failure.
     log(f"closing {name} {verdict.reason}")
     try:
@@ -566,6 +657,8 @@ def settle(
         raise
     log(f"closed {name} {verdict.reason}")
     print(f"closed {name} {verdict.reason}")
+    if window:
+        rebalance(session, window)
     return True
 
 
@@ -588,12 +681,18 @@ def reap(record: RunRecord, session: str, dry_run: bool) -> None:
         remove_emptied(session, name)
 
 
-def reap_shell(block: str, session: str, dry_run: bool) -> None:
+def reap_unrecorded(
+    block: str, session: str, dry_run: bool, sightings: "Sightings"
+) -> None:
     name = f"{block} orphan"
+
+    def look() -> Verdict:
+        return observe_unrecorded(session, block, sightings)
+
     if settle(
         name,
-        observe_shell(session, block),
-        lambda: observe_shell(session, block),
+        look(),
+        look,
         ("block", "close", "-s", session, block),
         session,
         dry_run,
@@ -605,8 +704,7 @@ def reap_shell(block: str, session: str, dry_run: bool) -> None:
 def empty_windows(session: str) -> list[str]:
     """Windows that neither their layers nor the block list put anything in."""
     windows = rex.rex_json(["window", "ls", "-s", session, "--json"])["windows"]
-    blocks = rex.rex_json(["block", "ls", "-s", session, "--json"])["blocks"]
-    used = {block.get("window_id") for block in blocks}
+    used = {block.window_id for block in list_blocks(session)}
     return [
         window["window_id"]
         for window in windows
@@ -615,19 +713,70 @@ def empty_windows(session: str) -> list[str]:
     ]
 
 
-def reap_window(window: str, session: str, dry_run: bool) -> None:
-    def look() -> Verdict:
-        return Verdict(window in empty_windows(session), Reason.EMPTY_WINDOW)
+@dataclass(slots=True)
+class Sightings:
+    """When each window, session or exited pane was first found in that state.
 
-    # No session removal: this close emptied no session of a block.
+    Only a real run saves them, and only what it saw again stays: an absence in
+    between starts over.
+    """
+
+    before: dict[str, float]
+    now: dict[str, float] = field(default_factory=dict)
+
+    def age(self, key: str) -> float | None:
+        """Seconds since an earlier run first saw it; None when none did."""
+        self.now.setdefault(key, self.before.get(key, time.time()))
+        return time.time() - self.before[key] if key in self.before else None
+
+    def twice(self, key: str, present: bool, reason: Reason) -> Verdict:
+        """Closed only when found by two runs: things may just be moving."""
+        if not present:
+            return Verdict(False, reason)
+        if self.age(key) is None:
+            return Verdict(False, Reason.TOO_RECENT)
+        return Verdict(True, reason)
+
+    @classmethod
+    def load(cls) -> "Sightings":
+        """Nothing seen when that cannot be read."""
+        try:
+            stored = json.loads((rex.STATE / SIGHTINGS_FILE).read_text())
+            return cls({key: float(at) for key, at in stored.items()})
+        except (OSError, ValueError, TypeError, AttributeError):
+            return cls({})
+
+    def save(self) -> None:
+        rex.atomic_json(rex.state_dir() / SIGHTINGS_FILE, self.now)
+
+
+def reap_window(window: str, session: str, dry_run: bool, seen: Sightings) -> None:
+    def look() -> Verdict:
+        present = window in empty_windows(session)
+        return seen.twice(window, present, Reason.EMPTY_WINDOW)
+
+    # No session removal here: a later run finds it with no window.
     settle(
         window,
-        Verdict(True, Reason.EMPTY_WINDOW),
+        look(),
         look,
         ("window", "close", "-s", session, window),
         session,
         dry_run,
     )
+
+
+def windowless(session: str) -> bool:
+    """No window and no block at all, so nothing can be running in it."""
+    windows = rex.rex_json(["window", "ls", "-s", session, "--json"])["windows"]
+    return not windows and not block_ids(session)
+
+
+def reap_session(session: str, dry_run: bool, seen: Sightings) -> None:
+    def look() -> Verdict:
+        return seen.twice(session, windowless(session), Reason.EMPTY_SESSION)
+
+    settle(session, look(), look, ("session", "kill", session), session, dry_run)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -659,21 +808,27 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"keep {record.block_id} error {type(error).__name__}")
         elif complete and not args.dry_run:
             record_path(record.block_id).unlink(missing_ok=True)  # Closed by hand.
+    seen = Sightings.load()
     for session in sessions:
         try:
+            if windowless(session):
+                reap_session(session, args.dry_run, seen)
+                continue
             unrecorded = [b for b in block_ids(session) if not record_path(b).exists()]
             windows = empty_windows(session)
         except failures as error:
             print(f"keep {session} error {type(error).__name__}")
             continue
-        targets: list[tuple[Callable[[str, str, bool], None], str]]
-        targets = [(reap_shell, block) for block in unrecorded]
+        targets: list[tuple[Callable[..., None], str]]
+        targets = [(reap_unrecorded, block) for block in unrecorded]
         targets += [(reap_window, window) for window in windows]
         for act, target in targets:
             try:
-                act(target, session, args.dry_run)
+                act(target, session, args.dry_run, seen)
             except failures as error:
                 print(f"keep {target} error {type(error).__name__}")
+    if not args.dry_run:
+        seen.save()
     return 0
 
 
