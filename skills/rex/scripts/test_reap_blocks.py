@@ -768,38 +768,105 @@ class CliTests(unittest.TestCase):
             self.calls(), ["block close -s s1 block:coordinator", "session kill s1"]
         )
 
-    def attach(self, active, *sessions):
-        """An app attached to `sessions`; `active` is each session's shown window."""
+    def attach(self, *sessions):
+        """An app attached to `sessions`."""
         clients = [{"client_id": "client:app", "session_ids": list(sessions)}]
         (self.root / "clients.json").write_text(json.dumps({"clients": clients}))
-        (self.root / "active.json").write_text(json.dumps(active))
 
-    def test_the_focused_window_of_an_attached_session_is_kept(self):
+    def shown(self, **sessions):
+        """Each session's active window, as (name, focused block's name)."""
+        active = {s: f"window:{window}" for s, (window, _) in sessions.items()}
+        (self.root / "active.json").write_text(json.dumps(active))
+        windows = {
+            s: [
+                {
+                    "window_id": f"window:{window}",
+                    "focused_block_id": f"block:{block}",
+                    "layers": [],
+                }
+            ]
+            for s, (window, block) in sessions.items()
+        }
+        (self.root / "windows.json").write_text(json.dumps(windows))
+
+    def terminal_run(self, name, session="s1", *, window="w", typed=7200, printed=7200):
+        """A finished run whose terminal was last typed in `typed` seconds ago."""
+        pid = 500 + len(self.rows)
+        tty = self.tty(name, 0)
+        os.utime(tty, (time.time() - typed, time.time() - printed))
+        with (self.root / "ps.txt").open("a") as table:
+            table.write(f"{pid} 1 {tty}\n")
+        process = {**CLAUDE, "child": {"invoked_path": "/x/bin/claude", "pid": pid}}
+        pane = {"process": process, "screen": screen(GHOST)}
+        self.block(name, session, pane={**pane, "window": f"window:{window}"})
+
+    def closed_blocks(self):
+        return [c.split()[-1] for c in self.calls() if c.startswith("block close")]
+
+    def test_only_the_focused_pane_of_a_session_typed_in_lately_is_kept(self):
         self.pr("MERGED")
-        for name, window in (("read", "w"), ("beside", "w"), ("away", "x")):
-            self.block(name, pane={**self.claude(), "window": f"window:{window}"})
-        self.orphan("shell", window="window:w")
-        self.block("unwatched", "s2", pane={**self.claude(), "window": "window:y"})
-        self.attach({"s1": "window:w", "s2": "window:y"}, "s1")
+        self.terminal_run("read", typed=720)
+        self.terminal_run("beside")
+        self.terminal_run("away", window="x")
+        self.terminal_run("unwatched", "s2", window="y", typed=720)
+        self.attach("s1")
+        self.shown(s1=("w", "read"), s2=("y", "unwatched"))
         for arguments in (("--dry-run",), ()):
             output = self.run_reaper(*arguments)
-            for name in (
-                "block:read PER-9",
-                "block:beside PER-9",
-                "block:shell orphan",
-            ):
-                self.assertIn(f"keep {name} focused", output)
+            self.assertIn("keep block:read PER-9 focused", output)
         self.assertEqual(
-            [call for call in self.calls() if call.startswith("block close")],
-            ["block close -s s1 block:away", "block close -s s2 block:unwatched"],
+            self.closed_blocks(), ["block:away", "block:beside", "block:unwatched"]
         )
 
-    def test_a_focused_empty_window_is_kept(self):
-        self.world["hand"] = {}
-        self.windows("hand", {"window_id": "window:left", "layers": []})
-        self.attach({"hand": "window:left"}, "hand")
+    def test_input_anywhere_in_the_session_keeps_its_focused_pane(self):
+        self.pr("MERGED")
+        self.terminal_run("read")
+        self.terminal_run("other", window="x", typed=720, printed=60)
+        self.attach("s1")
+        self.shown(s1=("w", "read"))
+        self.assertIn("keep block:read PER-9 focused", self.run_reaper())
+        self.assertEqual(self.closed_blocks(), [])
+
+    def test_a_focused_pane_reaps_after_15_minutes_without_input(self):
+        self.pr("MERGED")
+        self.terminal_run("read", typed=1200)
+        self.terminal_run("printing", window="x", typed=1200, printed=60)
+        self.world["s1"]["block:gone"] = {"process": EXITED, "screen": ""}
+        self.attach("s1")
+        self.shown(s1=("w", "read"))
         self.run_reaper()
-        self.assertIn("keep window:left focused", self.run_reaper())
+        self.assertEqual(self.closed_blocks(), ["block:read"])
+
+    def test_the_focused_pane_is_kept_when_input_cannot_be_told(self):
+        self.pr("MERGED")
+        self.block("done", pane={**self.claude(), "window": "window:w"})
+        self.attach("s1")
+        self.shown(s1=("w", "done"))
+        self.assertIn("keep block:done PER-9 focused", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+
+    def test_the_home_window_is_kept(self):
+        self.pr("MERGED")
+        self.block("done", pane={**self.claude(), "window": "window:home"})
+        home = {"window_id": "window:home", "label": "home", "layers": []}
+        self.windows("s1", home)
+        self.assertIn("keep block:done PER-9 home_window", self.run_reaper())
+        del self.world["s1"]["block:done"]
+        self.rows.clear()
+        self.run_reaper()
+        self.assertIn("keep window:home home_window", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+
+    def test_the_callers_window_is_kept(self):
+        self.pr("MERGED")
+        self.block("done", pane={**self.claude(), "window": "window:mine"})
+        self.world["s1"]["block:me"] = {
+            "process": {},
+            "screen": "",
+            "window": "window:mine",
+        }
+        self.env["REX_BLOCK"] = "block:me"
+        self.assertIn("keep block:done PER-9 caller_window", self.run_reaper())
         self.assertEqual(self.calls(), [])
 
     def test_unreadable_focus_keeps(self):
@@ -808,7 +875,7 @@ class CliTests(unittest.TestCase):
         (self.root / "clients.json").write_text("[]")
         self.assertIn("keep block:done error", self.run_reaper())
         # Attached, but Rex does not say which window the session shows.
-        self.attach({}, "s1")
+        self.attach("s1")
         self.assertIn("keep block:done error", self.run_reaper())
         self.assertEqual(self.calls(), [])
 
