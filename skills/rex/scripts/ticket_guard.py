@@ -77,6 +77,8 @@ ENV_SPLIT_FLAGS = ("-S", "--split-string")
 ENV_CLEARS = re.compile(r"-|-[0v]*i[0v]*|--ignore-environment")
 SUDO_KEEPS = re.compile(r"-[A-Za-z]*E[A-Za-z]*|--preserve-env")
 PROJECT_FLAGS = ("-p", "--project-name")
+# An unparseable command is refused only if its text holds one; "compose" covers COMPOSE_.
+CONTAINER_TOKEN = re.compile("docker|podman|compose", re.IGNORECASE)
 # Compose options before the subcommand whose value is the next word.
 COMPOSE_VALUE_FLAGS = frozenset(
     "-f --file --profile --env-file --project-directory --ansi --parallel --progress".split()
@@ -569,7 +571,9 @@ def review_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
         try:
             leaves = leaves_compose_project(command, environment.get(COMPOSE_ENV, ""))
         except ValueError:
-            return "Blocked: a review run refuses a command it cannot parse."
+            if not CONTAINER_TOKEN.search(command.replace("\\\n", "")):
+                return None
+            return "Blocked: a review run refuses a container command it cannot parse."
         if leaves:
             return "Blocked: a review run keeps its own Compose project."
         return None

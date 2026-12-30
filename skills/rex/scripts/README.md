@@ -82,9 +82,11 @@ naming another with `-p`, `--project-name` or the variable; unsetting it; and
 `env -i`, or `sudo` without `-E`, before a compose call that does not name the
 run's own project. This holds behind `env`, `timeout`, `nice`, `command`, `sudo`,
 `xargs`, shell keywords, and inside `sh -c`, `bash -c`, `eval` and `env -S`. A
-command the guard cannot split into words is refused whatever it runs; an
-apostrophe in a comment or heredoc is enough. It is a guard against accidents,
-not a sandbox: a script file or a pipe into a shell is not read.
+command the guard cannot split into words (an apostrophe in a comment or heredoc
+is enough) is refused only if its text holds `docker`, `podman` or `compose`, in
+any case, which covers `COMPOSE_` variables; otherwise the guard passes it on to
+the usual permission and sandbox rules. It is a guard against accidents, not a
+sandbox: a script file or a pipe into a shell is not read.
 
 So that no dialog stops the run, `rex-run` records trust in `~/.claude.json`
 (`$CLAUDE_CONFIG_DIR/.claude.json` if that is set) before the tab opens. Claude
