@@ -1585,12 +1585,14 @@ class UnticketedTests(Sandbox):
         result = self.launch("--no-ticket", "--reason", "x", "--label", "../x")
         self.assertEqual(result.returncode, 3, result.stderr)
 
-    def decision(self, tool, tool_input=None, **environment):
+    def decision(self, tool, tool_input=None, permission_mode=None, **environment):
         data = {
             "hook_event_name": "PreToolUse",
             "tool_name": tool,
             "tool_input": tool_input or {},
         }
+        if permission_mode:
+            data["permission_mode"] = permission_mode
         result = subprocess.run(
             [sys.executable, str(SCRIPTS / "ticket_guard.py"), "hook"],
             input=json.dumps(data),
@@ -1642,6 +1644,21 @@ class UnticketedTests(Sandbox):
                 self.assertEqual(
                     self.decision("Bash", tool_input, **self.MARKER), "ask"
                 )
+
+    def test_bypass_mode_leaves_only_unrecognised_bash_undecided(self):
+        command = {"command": "rm x"}
+        bypass = {"permission_mode": "bypassPermissions", **self.MARKER}
+        self.assertIsNone(self.decision("Bash", command, **bypass))
+        for mode in (None, "default", "acceptEdits", "plan"):
+            with self.subTest(mode=mode):
+                self.assertEqual(
+                    self.decision("Bash", command, mode, **self.MARKER), "ask"
+                )
+        for tool in ("Monitor", "PowerShell"):
+            self.assertEqual(self.decision(tool, command, **bypass), "ask", tool)
+        for tool in ("Edit", "Write", "NotebookEdit", "EnterWorktree"):
+            self.assertEqual(self.decision(tool, **bypass), "deny", tool)
+        self.assertEqual(self.decision("mcp__github__get_issue", **bypass), "deny")
 
     def test_tools_that_leave_the_session_or_add_worktrees_are_denied(self):
         for tool, tool_input in (

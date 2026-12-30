@@ -15,10 +15,10 @@ file tools to the review output directory. Bash and MCP tools are not covered.
 
 Unticketed runs (GROKBOT_NO_TICKET, set by rex-run --no-ticket) need no record.
 PreToolUse denies the file tools, asks before a shell command unless read_only
-recognises a Bash command, and allows only
-Linear reads and issue creation among MCP tools. It also denies new worktrees and
-remote triggers. Setting the marker by hand grants no edit rights, but it does
-skip the ticket check.
+recognises a Bash command (in bypassPermissions mode no Bash command gets a
+decision), and allows only Linear reads and issue creation among MCP tools. It
+also denies new worktrees and remote triggers. Setting the marker by hand grants
+no edit rights, but it does skip the ticket check.
 
 The installed hook command runs this only for enforced sessions, after a shell
 pre-check on ENFORCING_ENV, so a broken runtime cannot block other sessions.
@@ -103,6 +103,12 @@ class ShellTool(StrEnum):
     BASH = "Bash"
     MONITOR = "Monitor"
     POWERSHELL = "PowerShell"
+
+
+class PermissionMode(StrEnum):
+    """Hook input permission_mode values this guard treats differently."""
+
+    BYPASS_PERMISSIONS = "bypassPermissions"
 
 
 # Built-in tools that change the repository or start work outside this session.
@@ -713,6 +719,12 @@ def unticketed_decision(data: Mapping) -> tuple[Decision, str] | None:
         return Decision.DENY, "Blocked: an unticketed run may not edit files."
     if tool in tuple(ShellTool):
         if _read_only_call(tool, data.get("tool_input")):
+            return None
+        # A hook's "ask" prompts even in bypass mode, which is meant to be prompt-free.
+        if (
+            tool == ShellTool.BASH
+            and data.get("permission_mode") == PermissionMode.BYPASS_PERMISSIONS
+        ):
             return None
         return (
             Decision.ASK,

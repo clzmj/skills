@@ -132,7 +132,10 @@ record, and `ticket_guard.py` restricts it:
 - `Monitor` and `PowerShell` ask for permission, and so does `Bash` unless
   `ticket_guard.read_only` recognises every command in it: a shell command can
   write files, so approve only commands that change nothing. Recognised commands
-  get no decision, so your permission mode applies. They are a fixed list of read
+  get no decision, so your permission mode applies. **In `bypassPermissions` mode
+  no `Bash` command gets a decision, because a hook's ask would still prompt: an
+  unrecognised command can then run without a prompt and may change files.**
+  Recognised commands are a fixed list of read
   utilities and of `git`, `gh` and `glab` subcommands, joined by `|`, `&&`, `||`
   or `;`. Redirections (except `2>/dev/null`), substitutions, `$`, globs,
   backslashes outside single quotes and newlines all ask. Two limits:
