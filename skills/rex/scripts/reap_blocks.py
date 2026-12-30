@@ -34,7 +34,14 @@ import rex_balance
 import rex_client as rex
 import rex_layout
 import rex_run
-from idle_shell import SHELL_FLAVOR, SHELL_LABEL, Terminal, terminal
+from idle_shell import (
+    LOGIN_ZSH,
+    SHELL_FLAVOR,
+    SHELL_LABEL,
+    ZSH_NAMES,
+    Terminal,
+    terminal,
+)
 from run_records import RunKind, RunRecord, load_records, record_path, save_record
 
 __all__ = ["RunKind", "RunRecord", "save_record"]
@@ -146,15 +153,16 @@ class Running:
 
     pid: int
     name: str
-    argv0: str
+    path: str
     invoked_path: str
+    argv0: str
     cwd: str
 
     @classmethod
     def parse(cls, found: dict[str, Any] | None) -> "Running | None":
         if not found:
             return None
-        text = ("name", "argv0", "invoked_path", "cwd")
+        text = ("name", "path", "invoked_path", "argv0", "cwd")
         return cls(found.get("pid", 0), *(found.get(key) or "" for key in text))
 
 
@@ -212,11 +220,12 @@ def decide(facts: Facts) -> Verdict:
 
 
 def shell_process(process: Process) -> Reason:
-    """ORPHAN when the default login zsh itself holds the terminal, at home."""
+    """ORPHAN when the zsh the terminal started itself holds it, at home."""
     child, foreground = process.child, process.foreground
     if process.ended or not child or not foreground:
         return Reason.UNREADABLE
-    if child.name != "zsh" or child.argv0 != "-zsh":
+    # Some report a zsh under the name of login: its executable tells.
+    if child.name not in ZSH_NAMES and (child.name, child.path) != LOGIN_ZSH:
         return Reason.NOT_DEFAULT_SHELL
     if foreground.pid != child.pid:
         return Reason.FOREGROUND_JOB

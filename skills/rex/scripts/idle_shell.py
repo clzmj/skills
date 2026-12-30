@@ -19,6 +19,8 @@ import rex_client as rex
 SHELLS = frozenset({"bash", "fish", "sh", "zsh"})
 SHELL_FLAVOR = "com.superlogical.terminal.shell"
 SHELL_LABEL = "shell"  # Rex's default: a renamed block is somebody's.
+ZSH_NAMES = frozenset({"zsh", "-zsh"})  # Process names of a zsh.
+LOGIN_ZSH = ("login", "/bin/zsh")  # A process name and the executable behind it.
 HOME_WINDOW = "home"  # Neither autoclose nor a launch closes anything in it.
 PROMPT_ENDS = ("$", "%", "#", ">", "❯", "▲", "➜", "»", "λ")
 # A prompt mark with text after it: a command was typed there.
@@ -69,11 +71,12 @@ def untouched_screen(screen: str) -> bool:
 def untouched_process(process: dict[str, Any]) -> bool:
     """A live shell, running nothing, still in the home folder."""
     foreground = process.get("foreground") or {}
+    name = foreground.get("name")
     return (
         not process.get("last_exit")
         and not process.get("ancestors")
         and foreground == process.get("child")
-        and foreground.get("name") in SHELLS
+        and (name in SHELLS | ZSH_NAMES or (name, foreground.get("path")) == LOGIN_ZSH)
         and foreground.get("cwd") is not None
         and foreground.get("cwd") == process.get("home")
     )

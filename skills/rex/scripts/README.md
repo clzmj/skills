@@ -535,7 +535,9 @@ A block with no run record and a running program closes only when it is an idle
 default shell, all of:
 
 - A terminal block on the server's own host, still labelled `shell`.
-- The login `zsh` itself in the foreground, in the home folder.
+- The process the terminal started is itself in the foreground, in the home
+  folder, and is a `zsh`: named `zsh` or `-zsh`, or named `login` while running
+  `/bin/zsh`. A shell under a separate `login` process is kept.
 - No other process is its child or uses its terminal, so no background, stopped
   or disowned job.
 - The last line is a bare prompt (`▲`, `❯`, or a `%` prompt), so nothing is typed.

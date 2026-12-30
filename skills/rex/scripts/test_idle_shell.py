@@ -75,8 +75,16 @@ class Untouched(unittest.TestCase):
 
     def test_process(self):
         vim = {**ZSH, "name": "vim"}
+
+        def idle(**fields):
+            shell = {**ZSH, **fields}
+            return {**IDLE, "child": shell, "foreground": shell}
+
         for process, expected in (
             (IDLE, True),
+            (idle(name="-zsh"), True),  # Rex 2522's shapes.
+            (idle(name="login", path="/bin/zsh"), True),
+            (idle(name="login", path="/usr/bin/login"), False),
             ({**IDLE, "foreground": vim, "ancestors": [ZSH]}, False),
             ({**IDLE, "last_exit": {"code": 0}}, False),
             ({**IDLE, "foreground": {**ZSH, "cwd": "/tmp"}}, False),

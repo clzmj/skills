@@ -202,8 +202,20 @@ class DecideTests(unittest.TestCase):
             )
 
 
-def shell(cwd="/home/u", argv0="-zsh", pid=100, foreground=None, name="zsh"):
-    child = {"pid": pid, "name": name, "argv0": argv0, "cwd": cwd}
+def running(name="zsh", path="/bin/zsh", *, pid=100, argv0="-zsh", cwd="/home/u"):
+    """A process as Rex 2522's `block call ... process` returns it."""
+    return {
+        "pid": pid,
+        "name": name,
+        "path": path,
+        "invoked_path": path,
+        "argv0": argv0,
+        "cwd": cwd,
+    }
+
+
+def shell(pid=100, foreground=None, **child_fields):
+    child = running(pid=pid, **child_fields)
     return {
         "last_exit": None,
         "child": child,
@@ -214,14 +226,32 @@ def shell(cwd="/home/u", argv0="-zsh", pid=100, foreground=None, name="zsh"):
 
 class ShellTests(unittest.TestCase):
     def test_only_an_idle_default_zsh_at_home_qualifies(self):
-        job = {"pid": 101, "name": "btm", "argv0": "btm", "cwd": "/home/u"}
+        job = running("btm", "/opt/homebrew/bin/btm", pid=101, argv0="btm")
+        claude = running("claude", "/Users/u/.local/bin/claude", argv0="claude")
+        login = running("login", "/usr/bin/login", argv0="login")
         for process, expected in (
             (shell(), reap.Reason.ORPHAN),
+            (shell(name="-zsh"), reap.Reason.ORPHAN),
+            (shell(name="login"), reap.Reason.ORPHAN),  # The child is /bin/zsh.
             (shell(foreground=job), reap.Reason.FOREGROUND_JOB),
             (shell(cwd="/home/u/project"), reap.Reason.NOT_HOME),
-            (shell(name="bash", argv0="bash"), reap.Reason.NOT_DEFAULT_SHELL),
-            (shell(argv0="zsh"), reap.Reason.NOT_DEFAULT_SHELL),
-            (CLAUDE, reap.Reason.NOT_DEFAULT_SHELL),
+            (
+                shell(name="bash", path="/bin/bash", argv0="-bash"),
+                reap.Reason.NOT_DEFAULT_SHELL,
+            ),
+            (
+                shell(name="login", path="/usr/bin/login"),
+                reap.Reason.NOT_DEFAULT_SHELL,
+            ),
+            # The shell under a separate login process is not the child: kept.
+            (
+                {**shell(), "child": {**login, "pid": 99}},
+                reap.Reason.NOT_DEFAULT_SHELL,
+            ),
+            (
+                {**shell(), "child": claude, "foreground": claude},
+                reap.Reason.NOT_DEFAULT_SHELL,
+            ),
             (EXITED, reap.Reason.UNREADABLE),
             ({}, reap.Reason.UNREADABLE),
         ):
