@@ -2,9 +2,7 @@
 
 A group's windows fill with columns first, then rows under them, left to right.
 Windows are balanced after every split, and group windows after closes: equal
-columns, equal panes in each. Rex's "Balance Splits" (pane.balance) runs inside a
-connected app, so the borders are set with session.resize_pane instead.
-Stdlib only.
+columns, equal panes in each (rex_balance). Stdlib only.
 """
 
 import contextlib
@@ -12,6 +10,7 @@ import fcntl
 import json
 import os
 import re
+import subprocess
 import sys
 import tomllib
 from collections.abc import Callable, Generator
@@ -20,6 +19,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+import rex_balance
 import rex_client as rex
 
 RexJson = Callable[[list[str]], Any]
@@ -32,19 +32,15 @@ WINDOW_PREFIX = "window:"
 ATTEMPTS = 3
 # Every launch: the focus stays put and a finished terminal stays readable.
 PANE_FLAGS = ("--focus=false", "--keep-open", "--json")
-SPLIT_PERCENT = 50  # Only until even_out moves the borders.
+SPLIT_PERCENT = 50  # Only until balance_window moves the borders.
+# Records of --beside windows outside any group. --group cannot start with "~".
+BESIDE_PREFIX = "~beside-"
+FULL_HEIGHT = 0.999
 
 
 class Direction(StrEnum):
     RIGHT = "right"
     BELOW = "below"
-
-
-class Axis(StrEnum):
-    """Rex's split directions: side by side, or one above the other."""
-
-    HORIZONTAL = "horizontal"
-    VERTICAL = "vertical"
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,26 +63,7 @@ DEFAULT_GRID = Grid(6, 3)
 class Split:
     anchor: str
     direction: Direction
-
-
-@dataclass(frozen=True, slots=True)
-class Border:
-    """A split that is off: the panes that name it, and where it belongs."""
-
-    axis: Axis
-    before: str
-    after: str
-    ratio: float  # The share of the left or top side.
-
-
-@dataclass(frozen=True, slots=True)
-class Span:
-    """A subtree: how many columns and rows it takes, and its end panes."""
-
-    columns: int
-    rows: int
-    first: str
-    last: str
+    carry: tuple[str, ...] = ()  # Then moved under the anchor, top to bottom.
 
 
 @dataclass(slots=True)
@@ -147,81 +124,38 @@ def grid_split(columns: list[list[str]], grid: Grid) -> Split | None:
     if len(columns) < grid.columns and all(len(column) == 1 for column in columns):
         return Split(columns[-1][0], Direction.RIGHT)
     short = min(columns, key=len)  # The leftmost of the shortest.
-    if len(short) >= grid.rows:
+    if len(short) < grid.rows:
+        return Split(short[-1], Direction.BELOW)
+    if len(columns) >= grid.columns:
         return None
-    return Split(short[-1], Direction.BELOW)
+    # Rex splits panes, not columns: split the last column's top pane right, then
+    # move the rest back under it, which leaves the new pane a column of its own.
+    top, *rest = columns[-1]
+    return Split(top, Direction.RIGHT, tuple(rest))
 
 
-def beside_split(anchor: str, width: float, grid: Grid) -> Split:
-    """Right, unless the halves would be narrower than a grid column."""
-    narrow = width * grid.columns < 1.9  # 2 columns, less rounding.
-    return Split(anchor, Direction.BELOW if narrow else Direction.RIGHT)
+def beside_split(anchor: str, width: float, height: float, grid: Grid) -> Split:
+    """Right of a full-height pane wide enough to halve, else below.
 
-
-def uneven_borders(tree: dict[str, Any]) -> list[Border]:
-    """The borders of a session.view layout tree that give unequal panes."""
-    found: list[Border] = []
-
-    def span(node: dict[str, Any]) -> Span:
-        split = node.get("split")
-        if not split:
-            return Span(1, 1, node["block_id"], node["block_id"])
-        axis = Axis(split["direction"])
-        before, after = span(split["before"]), span(split["after"])
-        side_by_side = axis is Axis.HORIZONTAL
-        first = before.columns if side_by_side else before.rows
-        second = after.columns if side_by_side else after.rows
-        ratio = first / (first + second)
-        if abs(ratio - split["ratio"]) > 0.001:
-            found.append(Border(axis, before.last, after.first, ratio))
-        return Span(
-            before.columns + after.columns
-            if side_by_side
-            else max(before.columns, after.columns),
-            max(before.rows, after.rows) if side_by_side else before.rows + after.rows,
-            before.first,
-            after.last,
-        )
-
-    span(tree)
-    return found
-
-
-def balance_window(
-    session: str, window_id: str, rex_json: RexJson | None = None
-) -> bool:
-    """Make the columns equal, and the panes of each column. Whether any moved.
-
-    Focus does not move, and a balanced window gets no call at all.
+    A split right inside a column with rows would leave uneven panes.
     """
-    call = rex_json or rex.rex_json
-    moved = False
-    for window in call(["session", "inspect", session, "--json"])["windows"]:
-        if window["window_id"] != window_id:
-            continue
-        for layer in window["layers"]:
-            if not layer.get("layout"):
-                continue
-            for border in uneven_borders(layer["layout"]):
-                move = {
-                    "direction": border.axis.value,
-                    "before_block_id": border.before,
-                    "after_block_id": border.after,
-                    "ratio": border.ratio,
-                }
-                call(
-                    ["api", "call", "-s", session, "session.resize_pane"]
-                    + [json.dumps(move)]
-                )
-                moved = True
-    return moved
+    narrow = width * grid.columns < 1.9  # 2 columns, less rounding.
+    below = narrow or height < FULL_HEIGHT
+    return Split(anchor, Direction.BELOW if below else Direction.RIGHT)
 
 
-def _try_balance(session: str, window_id: str, rex_json: RexJson | None = None) -> bool:
+def _try_balance(session: str, window_id: str) -> bool:
     """A pane or window that just went, or a Rex error, only warns."""
     try:
-        return balance_window(session, window_id, rex_json)
-    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+        return rex_balance.balance_window(session, window_id)
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ) as error:
         print(f"rex-run: not balanced: {type(error).__name__}", file=sys.stderr)
         return False
 
@@ -261,8 +195,11 @@ def load_group(name: str) -> Group:
 
 
 def group_of(block: str) -> str | None:
+    """The --group a block is or was part of."""
     for path in sorted(groups_dir().glob("*.json")):
-        if any(same_block(member, block) for member in load_group(path.stem).members):
+        if not path.stem.startswith(BESIDE_PREFIX) and any(
+            same_block(member, block) for member in load_group(path.stem).members
+        ):
             return path.stem
     return None
 
@@ -294,11 +231,11 @@ def group_windows(name: str | None = None) -> dict[str, str]:
 def balance_group_window(
     session: str, window_id: str, rex_json: RexJson | None = None
 ) -> bool:
-    """After a close: balance the window if it is a group's."""
+    """After a close: balance the window if it is tracked. Raises on failure."""
     if not (name := group_windows().get(window_id)):
         return False
     with group_lock(name):
-        return _try_balance(session, window_id, rex_json)
+        return rex_balance.balance_window(session, window_id, rex_json)
 
 
 def rebalance(target: str | None = None) -> list[str]:
@@ -380,9 +317,9 @@ def choose(
     """The window and split for the run; None for a new window."""
     if request.beside:
         for window_id, window in live.items():
-            for block, (width, _) in window.panes.items():
+            for block, (width, height) in window.panes.items():
                 if same_block(block, request.beside):
-                    return window_id, beside_split(block, width, request.grid)
+                    return window_id, beside_split(block, width, height, request.grid)
         print(f"rex-run: no live block {request.beside}", file=sys.stderr)
     if group:
         for window in sorted(group.windows, key=lambda each: each.number):
@@ -402,11 +339,36 @@ def record(group: Group, window_id: str, split: Split, block: str) -> None:
         for index, column in enumerate(window.columns):
             if split.anchor not in column:
                 continue
-            if split.direction is Direction.RIGHT and len(column) == 1:
+            if split.direction is Direction.RIGHT and (len(column) == 1 or split.carry):
                 window.columns.insert(index + 1, [block])
             else:
                 column.insert(column.index(split.anchor) + 1, block)
             return
+
+
+def adopt(group: Group, window_id: str, split: Split, block: str) -> None:
+    """record, first tracking the anchor's window if the group did not."""
+    if all(window.window_id != window_id for window in group.windows):
+        used = {window.number for window in group.windows}
+        number = next(n for n in range(1, len(used) + 2) if n not in used)
+        group.windows.append(Window(number, window_id, [[split.anchor]]))
+    record(group, window_id, split, block)
+
+
+def carry(session: str, split: Split) -> None:
+    """Best effort: the run has its pane whether or not the column is rebuilt."""
+    above = split.anchor
+    try:
+        for block in split.carry:
+            subprocess.run(
+                [*rex.rex_cli(), "move", "-s", session, block, "below", above],
+                capture_output=True,
+                check=True,
+                timeout=10,
+            )
+            above = block
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"rex-run: pane not moved: {type(error).__name__}", file=sys.stderr)
 
 
 def new_window(session: str, title: str, cwd: str, command: list[str]) -> Placed:
@@ -443,10 +405,14 @@ def _split(session: str, window_id: str, split: Split, request: Request) -> Plac
 
 def place(request: Request) -> Placed:
     split_made = False
-    name = request.group
+    # --beside means the target's group; rex-run has refused a different --group.
+    owner = group_of(request.beside) if request.beside else None
+    name = owner or request.group
+    loose = None  # The record for a --beside window outside any group.
     if name is None and request.beside:
-        name = group_of(request.beside)
-    with group_lock(name):
+        bare = request.beside.removeprefix(BLOCK_PREFIX)
+        loose = BESIDE_PREFIX + re.sub(r"[^A-Za-z0-9-]", "", bare)[:64]
+    with group_lock(name or loose):
         group = load_group(name) if name else None
         for attempt in range(1, ATTEMPTS + 1):
             live = survey()
@@ -467,8 +433,12 @@ def place(request: Request) -> Placed:
                     raise
                 continue
             split_made = True
+            carry(placed.session_id, split)
+            if loose:
+                group = load_group(loose)
+                prune(group, live)
             if group:
-                record(group, window_id, split, placed.block_id)
+                adopt(group, window_id, split, placed.block_id)
             break
         if split_made:
             _try_balance(placed.session_id, placed.window_id)

@@ -13,7 +13,7 @@ import rex_client as rex
 
 PROMPT = "\nme@host\n~\n▲"
 HOME = "/home/me"
-ZSH = {"name": "zsh", "argv0": "-zsh", "cwd": HOME}
+ZSH = {"name": "zsh", "argv0": "-zsh", "cwd": HOME, "pid": 7}
 IDLE = {"last_exit": None, "child": ZSH, "foreground": ZSH, "home": HOME}
 
 
@@ -22,11 +22,20 @@ class FakeRex:
         """name -> (session, process, screen)."""
         self.blocks = blocks
         self.closed = []
+        self.terminal = (False, 0.0)  # (has jobs, idle seconds); None: unknown.
 
     def rex_json(self, arguments):
         if arguments[0] == "ls":
             sessions = sorted({session for session, _, _ in self.blocks.values()})
             return {"sessions": [{"session_id": s} for s in sessions]}
+        if arguments[:2] == ["session", "inspect"]:
+            names = [
+                name
+                for name, (session, _, _) in self.blocks.items()
+                if session == arguments[2]
+            ]
+            layer = {"blocks": [{"block_id": name} for name in names]}
+            return {"windows": [{"window_id": "w", "label": "", "layers": [layer]}]}
         if arguments[:2] == ["block", "ls"]:
             return {
                 "blocks": [
@@ -80,6 +89,7 @@ class Cleanup(unittest.TestCase):
         patches = (
             patch.object(rex, "rex_json", fake.rex_json),
             patch.object(idle_shell, "close", fake.close),
+            patch.object(idle_shell, "terminal", lambda pid: fake.terminal),
         )
         for each in patches:
             each.start()
@@ -102,6 +112,14 @@ class Cleanup(unittest.TestCase):
             )
         )
         idle_shell.close_after_run("s1", "run")
+        self.assertEqual(fake.closed, [])
+
+    def test_a_shell_with_a_job_or_unknown_processes_stays(self):
+        fake = self.patched(
+            FakeRex(default=("s1", IDLE, PROMPT), run=("s1", {}, "claude"))
+        )
+        for fake.terminal in ((True, 0.0), None):
+            idle_shell.close_after_run("s1", "run")
         self.assertEqual(fake.closed, [])
 
     def test_nothing_closes_when_the_run_is_not_in_the_session(self):

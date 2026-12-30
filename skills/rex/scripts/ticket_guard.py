@@ -58,6 +58,13 @@ GUARD_STATE_DIRS = (
 )
 DEFAULT_MAX_AGE_HOURS = 24.0
 CLOCK_SKEW = timedelta(minutes=5)
+SHELL_TOOL = "Bash"
+# A review naming another Compose project could `down -v` the reviewed run's volumes.
+# A guard against accidents, not a sandbox. "-p 8080:80" publishes a port.
+COMPOSE_OVERRIDE = re.compile(
+    r"COMPOSE_PROJECT_NAME=|(?:\bunset|\s-u)\s+COMPOSE_PROJECT_NAME"
+    r"|\bcompose\b[^|;&\n]*\s(?:-p|--project-name)(?![\s=]*[\d.]+:)"
+)
 VERIFIER = "dinesh"
 LINEAR_HOST = "linear.app"
 LINEAR_WORKSPACE = "clzmj"
@@ -380,6 +387,10 @@ def review_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
     if not output and environment.get(REVIEW_ENV) != "1":
         return None
     tool = data["tool_name"]
+    if tool == SHELL_TOOL:
+        if COMPOSE_OVERRIDE.search(data["tool_input"].get("command", "")):
+            return "Blocked: a review run keeps its own Compose project."
+        return None
     if tool not in tuple(FileTool):
         return None
     if not output:

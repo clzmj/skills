@@ -14,6 +14,7 @@ Exit codes: 2 usage, otherwise ticket_guard.Refusal.
 
 import argparse
 import contextlib
+import itertools
 import json
 import os
 import re
@@ -204,16 +205,35 @@ def _record_trust(config: Path, paths: list[Path]) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
-def compose_project(label: str, brief: Path) -> str | None:
+def review_number(project: str) -> int:
+    """The first number no earlier review of the project has taken."""
+    folder = rex.state_dir() / "reviews"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    for number in itertools.count(1):
+        try:
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+            os.close(os.open(folder / f"{project}-{number}", flags, 0o600))
+        except FileExistsError:
+            continue
+        break
+    return number
+
+
+def compose_project(label: str, brief: Path, review: bool) -> str | None:
     """A Compose project of the run's own, unless the brief names one.
 
     Worktrees of a repo otherwise share the compose file's name, and one run's
-    `down -v` wipes another's volumes.
+    `down -v` wipes another's volumes. A review always gets its own, whatever the
+    brief says; no run's derived name holds a "-", so it is never a reviewed one.
     """
+    # Compose takes lowercase letters, digits and "_", starting with no "_".
+    project = re.sub(r"[^a-z0-9_]", "", label.lower()).lstrip("_")
+    if review:
+        project = project or "run"
+        return f"{project}-review-{review_number(project)}"
     if BRIEF_SETS_COMPOSE.search(brief.read_text(errors="replace")):
         return None
-    # Compose takes lowercase letters, digits and "_", starting with no "_".
-    return re.sub(r"[^a-z0-9_]", "", label.lower()).lstrip("_") or None
+    return project or None
 
 
 def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) -> str:
@@ -265,7 +285,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
         "GROKBOT_BRIEF": str(brief),
         "GROKBOT_LAUNCHED_AT": str(int(time.time())),  # UTC epoch seconds
     }
-    if ticket and (project := compose_project(args.label, brief)):
+    if ticket and (project := compose_project(args.label, brief, args.review)):
         environment[COMPOSE_ENV] = project
     if parent := os.environ.get("GROKBOT_PARENT_SESSION"):
         environment["GROKBOT_PARENT_SESSION"] = parent
@@ -383,7 +403,7 @@ def open_tab(args: argparse.Namespace, script_text: str) -> tuple[str, str]:
 def record_run(
     args: argparse.Namespace, ticket: ticket_guard.Ticket | None, block: str
 ) -> None:
-    """What reap_blocks needs. Best effort: without it the tab is just never reaped."""
+    """What reap_blocks needs. Best effort."""
     worktree = Path(args.worktree).expanduser().resolve()
     try:
         branch = git(worktree, "rev-parse", "--abbrev-ref", "HEAD").decode().strip()
@@ -502,6 +522,10 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(str(error))
     elif args.grid is not None:
         parser.error("--grid requires --group or --beside")
+    if args.group and args.beside:
+        owner = rex_layout.group_of(args.beside)
+        if owner not in (None, args.group):
+            parser.error(f"--beside block is in group {owner}, not {args.group}")
     try:
         ticket = None
         if args.no_ticket:

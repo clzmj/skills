@@ -21,6 +21,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import reap_blocks as reap
+import rex_balance as balance
 
 SCRIPT = Path(__file__).with_name("reap_blocks.py")
 RULE = "\x1b[0m\x1b[38;2;138;138;138m" + "─" * 40 + "\x1b[0m"
@@ -42,7 +43,7 @@ EXITED = {"last_exit": {"exit_code": 0}}  # Rex leaves the processes out.
 
 class PaneTests(unittest.TestCase):
     def state(self, text, process=CLAUDE):
-        return reap.pane_state(process, text)
+        return reap.pane_state(reap.Process.parse(process), text)
 
     def test_empty_and_suggested_prompts_are_idle(self):
         for prompt in ("", GHOST, "\x1b[2mTry x\x1b[22m"):
@@ -225,7 +226,8 @@ class ShellTests(unittest.TestCase):
             ({}, reap.Reason.UNREADABLE),
         ):
             with self.subTest(process=process):
-                self.assertEqual(reap.shell_process(process), expected)
+                parsed = reap.Process.parse(process)
+                self.assertEqual(reap.shell_process(parsed), expected)
 
     def test_jobs_input_and_idle_time(self):
         def check(reason, jobs=False, text="~\n▲ \n", idle=3600.0):
@@ -264,7 +266,7 @@ elif args[:2] == ["block", "ls"]:
             "block_id": b,
             "label": pane.get("label", "shell"),
             "flavor": "com.superlogical.terminal.shell",
-            "window_id": "window:" + b,
+            "window_id": pane.get("window", "window:" + b),
         }
         for b, pane in world[session()].items()
         if not ("--local" in args and pane.get("remote"))
@@ -274,10 +276,35 @@ elif args[:2] == ["window", "ls"]:
     path = root / "windows.json"
     windows = json.loads(path.read_text()) if path.exists() else {}
     print(json.dumps({"windows": windows.get(session(), [])}))
+    # "fills" counts down: windows get a block after that many looks.
+    fills = root / "fills"
+    left = int(fills.read_text()) - 1 if fills.exists() else -1
+    if left >= 0:
+        fills.write_text(str(left))
+    if left == 0:
+        for window in windows.get(session(), []):
+            window["layers"] = [{"blocks": ["block:x"]}]
+        path.write_text(json.dumps(windows))
+elif args[:2] == ["session", "inspect"]:
+    path = root / "windows.json"
+    windows = json.loads(path.read_text()) if path.exists() else {}
+    print(json.dumps({"windows": windows.get(args[2], [])}))
 elif args[:2] == ["block", "call"]:
-    print(json.dumps(world[session()][args[args.index("-b") + 1]]["process"]))
+    pane = world[session()][args[args.index("-b") + 1]]
+    if "format" in args:
+        # As Rex does: the live screen only when an area asks for it.
+        live = "area" in json.loads(args[-1])
+        with (root / "reads").open("a") as reads:
+            reads.write("live\\n" if live else "everything\\n")
+        history = "" if live else pane.get("history", "")
+        print(json.dumps({"content": history + pane["screen"]}))
+    else:
+        print(json.dumps(pane["process"]))
 elif args[:2] == ["block", "capture"]:
-    sys.stdout.write(world[session()][args[args.index("-b") + 1]]["screen"])
+    pane = world[session()][args[args.index("-b") + 1]]
+    with (root / "reads").open("a") as reads:
+        reads.write("everything\\n")
+    sys.stdout.write(pane.get("history", "") + pane["screen"])
 else:
     with (root / "calls").open("a") as calls:
         calls.write(" ".join(args) + "\\n")
@@ -296,7 +323,10 @@ else:
             w for w in windows[session()] if w["window_id"] != args[-1]
         ]
         path.write_text(json.dumps(windows))
+    elif args[:2] == ["api", "call"] and (root / "resize-fails").exists():
+        sys.exit("bad_request")
     save()
+    print("{}")
 """
 
 FAKE_PS = """
@@ -326,6 +356,32 @@ aliases = {"hub-work": "github.com", "lab-work": "gitlab.com"}
 host = sys.argv[-1]
 print(f"user git\\nhostname {aliases.get(host, host)}\\nport 22")
 """
+
+
+def split(ratio, before, after, direction="horizontal"):
+    node = {"direction": direction, "ratio": ratio, "before": before, "after": after}
+    return {"split": node}
+
+
+class BalanceTests(unittest.TestCase):
+    def ratios(self, layout):
+        borders = balance.uneven_borders(layout)
+        return sorted((b.before, b.after, b.ratio) for b in borders)
+
+    def test_columns_get_even_widths_and_rows_even_heights(self):
+        a, b, c, d = ({"block_id": name} for name in "abcd")
+        rows = split(0.7, c, d, "vertical")
+        layout = split(0.2, split(0.9, a, b), rows)
+        self.assertEqual(
+            self.ratios(layout),
+            # Two columns on the left, one (of two rows) on the right.
+            [("a", "b", 0.5), ("b", "c", 2 / 3), ("c", "d", 0.5)],
+        )
+
+    def test_even_panes_and_single_panes_need_nothing(self):
+        a, b = {"block_id": "a"}, {"block_id": "b"}
+        for layout in (a, split(0.5, a, b)):
+            self.assertEqual(self.ratios(layout), [])
 
 
 class CliTests(unittest.TestCase):
@@ -537,17 +593,39 @@ class CliTests(unittest.TestCase):
         self.assertIn("keep block:done error", self.run_reaper())
         self.assertEqual(self.calls(), [])
 
-    def orphan(self, name, session="s1", *, idle=7200, jobs="", **pane):
-        """An unrecorded shell block with its own fake terminal."""
-        pid = 100 + len(self.world.get(session, {})) + 10 * len(self.world)
+    def tty(self, name, idle):
+        """A fake terminal nothing was typed or printed on for `idle` seconds."""
         tty = self.root / f"tty-{name}"
         tty.touch()
         then = time.time() - idle
         os.utime(tty, (then, then))
+        return tty
+
+    def test_a_recorded_run_with_an_active_terminal_is_kept(self):
+        with (self.root / "ps.txt").open("w") as table:
+            for pid, (name, idle) in enumerate(
+                (("typing", 60), ("quiet", 7200), ("remote", 60)), 200
+            ):
+                process = {**CLAUDE, "child": {"invoked_path": "claude", "pid": pid}}
+                pane = {"process": process, "screen": screen()}
+                pane["remote"] = name == "remote"
+                self.block(name, kind=reap.RunKind.REVIEW, pane=pane)
+                table.write(f"{pid} 1 {self.tty(name, idle)}\n")
+        output = self.run_reaper("--dry-run")
+        self.assertIn("keep block:typing PER-9 too_recent", output)
+        self.assertIn("would close block:quiet PER-9 idle", output)
+        # ps only sees this host: there the last hook is all there is.
+        self.assertIn("would close block:remote PER-9 idle", output)
+
+    def orphan(self, name, session="s1", *, idle=7200, jobs="", window="", **pane):
+        """An unrecorded shell block with its own fake terminal."""
+        pid = 100 + len(self.world.get(session, {})) + 10 * len(self.world)
+        tty = self.tty(name, idle)
         self.world.setdefault(session, {})[f"block:{name}"] = {
             "process": shell(pid=pid),
             "screen": "~\n▲ \n",
             **pane,
+            **({"window": window} if window != "" else {}),
         }
         with (self.root / "ps.txt").open("a") as table:
             table.write(f"{pid} 1 {tty}\n{jobs.format(pid=pid, tty=tty)}")
@@ -592,27 +670,174 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("block:idle", self.run_reaper())
         self.assertEqual(self.calls(), [])
 
-    def test_empty_windows_are_closed(self):
+    def windows(self, session, *windows):
+        (self.root / "windows.json").write_text(json.dumps({session: list(windows)}))
+
+    def test_a_window_is_closed_once_empty_on_two_runs(self):
         self.orphan("busy", idle=60)
         empty = {"window_id": "window:empty", "layers": [{"blocks": []}]}
         used = {"window_id": "window:block:busy", "layers": [{"blocks": []}]}
-        (self.root / "windows.json").write_text(json.dumps({"s1": [empty, used]}))
-        self.assertIn("would close window:empty", self.run_reaper("--dry-run"))
+        self.windows("s1", empty, used)
+        self.assertIn("keep window:empty too_recent", self.run_reaper("--dry-run"))
+        # The dry run was not a first look.
+        self.assertIn("keep window:empty too_recent", self.run_reaper())
+        for _ in range(2):
+            self.assertIn("would close window:empty", self.run_reaper("--dry-run"))
+        self.assertEqual(self.calls(), [])
         self.run_reaper()
         self.assertEqual(self.calls(), ["window close -s s1 window:empty"])
         self.assertIn("closed window:empty", self.log.read_text())
 
-    def test_closing_an_empty_window_removes_no_session(self):
+    def test_a_window_filled_between_runs_starts_over(self):
         self.world["hand"] = {}
         window = {"window_id": "window:left", "layers": []}
-        (self.root / "windows.json").write_text(json.dumps({"hand": [window]}))
+        self.windows("hand", window)
+        self.run_reaper()
+        self.windows("hand", {**window, "layers": [{"blocks": ["block:x"]}]})
+        self.run_reaper()
+        self.windows("hand", window)
+        self.assertIn("keep window:left too_recent", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+
+    def test_a_window_filled_at_the_recheck_starts_over(self):
+        self.world["hand"] = {}
+        window = {"window_id": "window:left", "layers": []}
+        self.windows("hand", window)
+        self.run_reaper()
+        # Seen empty by the session check, the listing and the verdict: not the recheck.
+        (self.root / "fills").write_text("3")
+        self.assertIn("keep window:left empty_window", self.run_reaper())
+        (self.root / "fills").unlink()
+        self.windows("hand", window)
+        self.assertIn("keep window:left too_recent", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+
+    def test_a_session_with_another_window_outlives_its_last_block(self):
+        self.orphan("idle", window="window:a")
+        other = {"window_id": "window:just-opened", "layers": []}
+        self.windows("s1", {"window_id": "window:a", "layers": []}, other)
+        self.run_reaper()
+        self.assertEqual(self.calls(), ["block close -s s1 block:idle"])
+
+    def test_closing_an_empty_window_removes_no_session_in_that_run(self):
+        self.world["hand"] = {}
+        self.windows("hand", {"window_id": "window:left", "layers": []})
+        self.run_reaper()
         self.run_reaper()
         self.assertEqual(self.calls(), ["window close -s hand window:left"])
 
-    def test_a_session_already_empty_is_left_alone(self):
+    def test_a_session_with_no_window_and_no_block_is_removed(self):
         self.world["gone"] = {}
+        self.assertIn("keep gone too_recent", self.run_reaper("--dry-run"))
+        self.assertIn("keep gone too_recent", self.run_reaper())
+        self.assertIn("would close gone empty_session", self.run_reaper("--dry-run"))
+        self.assertEqual(self.calls(), [])
+        self.run_reaper()
+        self.assertEqual(self.calls(), ["session kill gone"])
+        self.assertIn("closed gone empty_session", self.log.read_text())
+
+    def test_a_session_with_a_block_outside_every_window_is_kept(self):
+        # A running job in a detached block: no window, but not empty.
+        self.orphan("detached", jobs="900 {pid} {tty}\n", window=None)
+        self.run_reaper()
         self.run_reaper()
         self.assertEqual(self.calls(), [])
+
+    def test_an_idle_ctrl_shell_and_its_session_are_closed(self):
+        self.orphan("coordinator", window="window:ctrl")
+        ctrl = {"window_id": "window:ctrl", "label": "ctrl", "layers": []}
+        self.windows("s1", ctrl)
+        self.run_reaper()
+        self.assertEqual(
+            self.calls(), ["block close -s s1 block:coordinator", "session kill s1"]
+        )
+
+    def test_a_shell_running_a_foreground_job_is_kept(self):
+        self.orphan("ctrl")
+        process = self.world["s1"]["block:ctrl"]["process"]
+        job = {**process["child"], "pid": 999, "name": "btm", "argv0": "btm"}
+        process["foreground"] = job
+        output = self.run_reaper()
+        self.assertIn("keep block:ctrl orphan foreground_job", output)
+        self.assertEqual(self.calls(), [])
+
+    def test_exited_panes_close_after_30_minutes_whatever_their_label(self):
+        pane = {"process": EXITED, "screen": "$ exit\n", "label": "chmod-tickets"}
+        self.world["s1"] = {"block:chmod": pane}
+        self.assertIn("keep block:chmod orphan too_recent", self.run_reaper())
+        self.age_sightings(29 * 60)
+        self.assertIn("keep block:chmod orphan too_recent", self.run_reaper())
+        self.age_sightings(2 * 60)
+        dry = self.run_reaper("--dry-run")
+        self.assertIn("would close block:chmod orphan exited_pane", dry)
+        self.assertEqual(self.calls(), [])
+        self.run_reaper()
+        self.assertEqual(
+            self.calls(), ["block close -s s1 block:chmod", "session kill s1"]
+        )
+        saved = self.root / ".local/state/rex/reaped/chmod.txt"
+        self.assertEqual(saved.read_text(), "$ exit\n")
+
+    def test_a_pane_that_ran_again_and_exited_again_waits_anew(self):
+        pane = {"process": EXITED, "screen": "first\n"}
+        self.world["s1"] = {"block:again": pane}
+        self.run_reaper()
+        self.age_sightings(31 * 60)
+        pane["screen"] = "second\n"
+        self.assertIn("keep block:again orphan too_recent", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+
+    def age_sightings(self, seconds):
+        path = self.state / "reaper-sightings.json"
+        seen = json.loads(path.read_text())
+        path.write_text(json.dumps({key: at - seconds for key, at in seen.items()}))
+
+    def test_a_long_scrollback_is_read_only_to_be_saved(self):
+        history = "old output\n" * 50_000
+        self.orphan("kept", screen="▲ deploy\n", history=history)
+        self.run_reaper()
+        self.assertEqual((self.root / "reads").read_text().split(), ["live"])
+        (self.root / "reads").unlink()
+        self.orphan("idle", "s2", history=history)
+        self.run_reaper()
+        # Judged and rechecked on the live screen; saved whole, once.
+        reads = (self.root / "reads").read_text().split()
+        self.assertEqual(sorted(reads), ["everything", "live", "live", "live"])
+        saved = (self.root / ".local/state/rex/reaped/idle.txt").read_text()
+        self.assertEqual(saved.count("old output"), 50_000)
+
+    def shared_window(self):
+        """Two idle shells that will close beside a busy one, in one window."""
+        for name, job in (("idle", ""), ("busy", "900 {pid} {tty}\n")):
+            self.orphan(name, jobs=job, window="window:w")
+        panes = [{"block_id": f"block:{name}"} for name in ("busy", "left", "right")]
+        layout = split(0.8, panes[0], split(0.9, panes[1], panes[2]))
+        self.windows("s1", {"window_id": "window:w", "layers": [{"layout": layout}]})
+
+    def resizes(self):
+        prefix = "api call -s s1 session.resize_pane "
+        return [
+            json.loads(call.removeprefix(prefix))
+            for call in self.calls()
+            if call.startswith(prefix)
+        ]
+
+    def test_the_window_is_rebalanced_after_a_close(self):
+        self.shared_window()
+        self.run_reaper("--dry-run")
+        self.assertEqual(self.calls(), [])
+        self.run_reaper()
+        self.assertEqual(self.calls()[0], "block close -s s1 block:idle")
+        self.assertEqual(
+            sorted((r["before_block_id"], r["ratio"]) for r in self.resizes()),
+            [("block:busy", 1 / 3), ("block:left", 0.5)],
+        )
+
+    def test_a_failed_rebalance_is_logged_and_the_close_stands(self):
+        self.shared_window()
+        (self.root / "resize-fails").touch()
+        self.assertIn("closed block:idle orphan", self.run_reaper())
+        self.assertIn("could not rebalance window:w", self.log.read_text())
 
     def test_a_pr_finished_before_the_run_launched_is_not_its_work(self):
         self.pr("MERGED", age=86400)

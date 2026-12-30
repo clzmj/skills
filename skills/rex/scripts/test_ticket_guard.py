@@ -587,6 +587,26 @@ class ReviewWriteTests(Sandbox):
 
     TOOLS = ("Write", "Edit", "NotebookEdit")
 
+    def test_a_review_may_not_name_another_compose_project(self):
+        for command, blocked in (
+            ("docker compose -p per57 down -v", True),
+            ("docker compose --project-name=per57 down -v", True),
+            ("COMPOSE_PROJECT_NAME=per57 docker compose down -v", True),
+            ("unset COMPOSE_PROJECT_NAME && docker compose down -v", True),
+            ("env -u COMPOSE_PROJECT_NAME docker compose down -v", True),
+            ("docker compose down -v", False),
+            ("docker compose run -p 8080:80 web", False),
+            ("echo $COMPOSE_PROJECT_NAME", False),
+        ):
+            data = {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": command},
+            }
+            with self.subTest(command=command):
+                result = self.call("Bash", "", raw=json.dumps(data), **self.session)
+                self.assertEqual("deny" in result.stdout, blocked, result.stderr)
+
     def test_writes_inside_the_directory_are_allowed(self):
         for tool in self.TOOLS:
             for target in (

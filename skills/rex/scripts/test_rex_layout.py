@@ -98,12 +98,23 @@ if args[0] == "ls":
     out = {"sessions": [{"session_id": "s1"}]}
 elif args[:2] == ["block", "ls"]:
     out = {"blocks": [
-        {"block_id": b, "label": "shell" if shell(b) else "run",
+        {"block_id": b, "window_id": w, "label": "shell" if shell(b) else "run",
          "flavor": "com.superlogical.terminal.shell"}
-        for tree in state["windows"].values() for b in leaves(tree)]}
+        for w, tree in state["windows"].items() for b in leaves(tree)]}
+elif args[:2] == ["window", "ls"]:
+    out = {"windows": [{"window_id": w, "layers": [{"blocks": leaves(tree)}]}
+                       for w, tree in state["windows"].items()]}
+elif args[0] == "move":
+    block, side, anchor = args[3:6]
+    close(block)
+    window = window_of(anchor)
+    node = {"direction": "horizontal" if side == "right" else "vertical",
+            "ratio": 0.5, "before": anchor, "after": block}
+    state["windows"][window] = replace(state["windows"][window], anchor, node)
+    out = {}
 elif args[:2] == ["block", "call"]:
     home = str(root)
-    zsh = {"name": "zsh", "cwd": home}
+    zsh = {"name": "zsh", "cwd": home, "pid": 123}
     screen = shell(args[5])
     out = ({"child": zsh, "foreground": zsh, "home": home} if args[6] == "process"
            else {"content": screen})
@@ -112,7 +123,8 @@ elif args[:2] == ["block", "close"]:
     out = {}
 elif args[:2] == ["session", "inspect"]:
     out = {"windows": [
-        {"window_id": window, "layers": [{
+        {"window_id": window, "label": state.get("labels", {}).get(window, ""),
+         "layers": [{
             "blocks": [{"block_id": block} for block in leaves(tree)],
             "layout": view(tree)}]}
         for window, tree in state["windows"].items()]}
@@ -150,13 +162,26 @@ print(json.dumps(out))
 """
 
 
+# The shell is pid 123 on "tty" null, with a job when the state says so.
+FAKE_PS = """
+import json, sys
+from pathlib import Path
+
+path = Path(sys.argv[0]).resolve().parents[1] / "rex.json"
+state = json.loads(path.read_text()) if path.exists() else {}
+print("123 1 null")
+if state.get("jobs"):
+    print("124 123 null")
+"""
+
+
 class LayoutCli(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name).resolve()
         (self.home / "bin").mkdir()
-        for name, body in (("rex", FAKE_REX), ("claude", "")):
+        for name, body in (("rex", FAKE_REX), ("claude", ""), ("ps", FAKE_PS)):
             path = self.home / "bin" / name
             path.write_text(f"#!{sys.executable}\n{body}")
             path.chmod(0o755)
@@ -244,9 +269,9 @@ class LayoutCli(unittest.TestCase):
                 check=True,
             )
 
-    def add_shell(self, screen):
+    def add_shell(self, screen, **extra):
         """A session's default window, as `rex new` leaves it."""
-        state = {"next": 90, "windows": {"window:0": "block:0"}}
+        state = {"next": 90, "windows": {"window:0": "block:0"}, **extra}
         state["shells"] = {"block:0": screen}
         (self.home / "rex.json").write_text(json.dumps(state))
 
@@ -266,6 +291,89 @@ class LayoutCli(unittest.TestCase):
         self.assertEqual(self.run_cli().returncode, 14)
         state = json.loads((self.home / "rex.json").read_text())
         self.assertIn("window:0", state["windows"])
+
+    def test_the_home_window_the_caller_and_a_shell_with_a_job_stay(self):
+        for why, extra, environment in (
+            ("home window", {"labels": {"window:0": "home"}}, {}),
+            ("caller's window", {}, {"REX_BLOCK": "block:0"}),
+            ("has a job", {"jobs": True}, {}),
+        ):
+            with self.subTest(why):
+                self.add_shell("me@host:~$ ", **extra)
+                self.launch(**environment)
+                self.assertIn("window:0", self.windows())
+
+    def test_a_closed_column_is_refilled_before_overflowing(self):
+        for closed in ((1,), (1, 2)):
+            with self.subTest(closed=closed):
+                (self.home / "rex.json").unlink(missing_ok=True)
+                (self.home / "rex.log").unlink(missing_ok=True)
+                group = f"g{len(closed)}"
+                flags = ("--group", group, "--grid", "3x3")
+                runs = [self.launch(*flags) for _ in range(9)]
+                window = runs[0]["window_id"]
+                # Columns are runs 0,3,6 then 1,4,7 then 2,5,8.
+                for column in closed:
+                    self.close(
+                        *(runs[column + 3 * row]["block_id"] for row in range(3))
+                    )
+                for _ in range(3 * len(closed)):
+                    self.assertEqual(self.launch(*flags)["window_id"], window)
+                    self.assert_even()
+                [panes] = self.windows().values()
+                self.assertEqual(len({round(x, 3) for x, *_ in panes.values()}), 3)
+                self.assertNotEqual(self.launch(*flags)["window_id"], window)
+                self.assertEqual(self.titles(), [group, f"{group} (2)"])
+
+    def test_beside_a_pane_in_a_column_with_rows_goes_below_it(self):
+        flags = ("--grid", "2x2")
+        first = self.launch("--group", "g", *flags)["block_id"]
+        for _ in range(2):
+            self.launch("--group", "g", *flags)
+        self.launch("--beside", first, *flags)
+        self.assertEqual(self.splits()[-1], (first, "below"))
+        self.assert_even()
+
+    def test_beside_with_another_group_is_an_error(self):
+        first = self.launch("--group", "g")["block_id"]
+        result = self.run_cli("--beside", first, "--group", "other")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.launch("--beside", first, "--group", "g")
+
+    def test_a_beside_window_outside_any_group_is_rebalanced_later(self):
+        self.add_shell("$ ls\n$ ")
+        first = self.launch("--beside", "block:0")["block_id"]
+        self.launch("--beside", first)
+        self.close(first)
+        self.rebalance()
+        self.assert_even()
+
+    def test_the_reaper_tick_evens_panes_closed_by_hand(self):
+        self.uneven_group()
+        self.in_process()
+        with (
+            patch.object(reap_blocks, "log"),
+            patch.dict("os.environ", self.environment),
+        ):
+            reap_blocks.main(["--dry-run"])
+            with self.assertRaises(AssertionError):
+                self.assert_even()
+            reap_blocks.main([])
+        self.assert_even()
+
+    def test_a_failed_lock_after_a_close_is_not_a_skip(self):
+        runs = self.columns()
+        self.in_process()
+        with patch.object(rex_layout, "group_lock", side_effect=OSError("lock")):
+            result = rex_autoclose.close_own_tab(
+                runs[1]["block_id"],
+                rex_client.rex_json,
+                rex_client.rex_cli,
+                subprocess.run,
+                lambda: None,
+            )
+        self.assertEqual(result.outcome, rex_autoclose.AutocloseOutcome.CLOSED)
+        self.assertEqual(result.reason, rex_autoclose.AutocloseReason.NOT_REBALANCED)
 
     def titles(self):
         return [c[c.index("-s") + 2] for c in self.calls("window", "new")]
@@ -389,8 +497,14 @@ class LayoutCli(unittest.TestCase):
         verdict = reap_blocks.Verdict(True, reap_blocks.Reason.ORPHAN)
         close = ("block", "close", "-s", "s1", runs[1]["block_id"])
         for dry_run in (True, False):
-            with patch.object(reap_blocks, "log"):
-                reap_blocks.settle("x", verdict, lambda: verdict, close, "s1", dry_run)
+            with (
+                patch.object(reap_blocks, "log"),
+                patch.object(reap_blocks, "save_scrollback"),
+            ):
+                reap_blocks.settle(
+                    *("x", verdict, lambda: verdict, close, "s1", dry_run),
+                    block=runs[1]["block_id"],
+                )
             self.assertEqual(len(self.calls("api")) > resizes, not dry_run)
         self.assert_even()
 

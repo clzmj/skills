@@ -1,18 +1,25 @@
-"""Close default shells nobody has used. Every doubt keeps the shell. Stdlib only.
+"""What rex-run, autoclose and the reaper share to clean up shells and sessions.
 
-For a session rex-run has just launched into; orphans anywhere else are reap_blocks'.
+close_after_run closes default shells nobody has used in a session rex-run has
+just launched into; orphans anywhere else are reap_blocks'. Every doubt keeps.
+Stdlib only.
 """
 
+import os
 import re
 import subprocess
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import rex_client as rex
 
 SHELLS = frozenset({"bash", "fish", "sh", "zsh"})
 SHELL_FLAVOR = "com.superlogical.terminal.shell"
-DEFAULT_LABEL = "shell"
+SHELL_LABEL = "shell"  # Rex's default: a renamed block is somebody's.
+HOME_WINDOW = "home"  # Neither autoclose nor a launch closes anything in it.
 PROMPT_ENDS = ("$", "%", "#", ">", "❯", "▲", "➜", "»", "λ")
 # A prompt mark with text after it: a command was typed there.
 TYPED = re.compile(f"[{re.escape(''.join(PROMPT_ENDS))}] +\\S")
@@ -39,7 +46,7 @@ def blocks(session: str) -> list[Block]:
     return [
         Block(
             str(row["block_id"]),
-            row.get("flavor") == SHELL_FLAVOR and row.get("label") == DEFAULT_LABEL,
+            row.get("flavor") == SHELL_FLAVOR and row.get("label") == SHELL_LABEL,
         )
         for row in rex.rex_json(["block", "ls", "-s", session, "--json"])["blocks"]
     ]
@@ -72,11 +79,64 @@ def untouched_process(process: dict[str, Any]) -> bool:
     )
 
 
+def terminal(pid: int) -> tuple[bool, float] | None:
+    """Whether anything else uses the shell's terminal, and its idle seconds."""
+    table = subprocess.run(
+        ["ps", "-A", "-o", "pid=,ppid=,tty="],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=True,
+    )
+    rows = [line.split() for line in table.stdout.splitlines()]
+    rows = [(int(row[0]), int(row[1]), row[2]) for row in rows if len(row) == 3]
+    tty = next((tty for found, _, tty in rows if found == pid), "?")
+    if tty.startswith("?"):
+        return None
+    # Children are its jobs, stopped ones too; the terminal catches disowned ones.
+    jobs = any(
+        parent == pid or (other == tty and found != pid)
+        for found, parent, other in rows
+    )
+    status = (Path("/dev") / tty).stat()  # Read and written: typed and printed.
+    return jobs, time.time() - max(status.st_atime, status.st_mtime)
+
+
+def jobless(session: str, block: str, pid: int | None) -> bool:
+    """No job or child under the shell. False when that cannot be told."""
+    # ps only sees this host.
+    local = rex.rex_json(["block", "ls", "-s", session, "--local", "--json"])
+    if not pid or block not in {row["block_id"] for row in local["blocks"]}:
+        return False
+    found = terminal(pid)
+    return found is not None and not found[0]
+
+
+def session_emptied(
+    session: str, closed_in: str | None, rex_json: Callable[[list[str]], Any]
+) -> bool:
+    """Whether our close left the session with nothing: no other window, no block.
+
+    Another window may have just been opened: the reaper gives those two runs.
+    """
+    sessions = rex_json(["ls", "--json"])["sessions"]
+    if session not in {entry["session_id"] for entry in sessions}:
+        return False
+    windows = rex_json(["window", "ls", "-s", session, "--json"])["windows"]
+    if any(window["window_id"] != closed_in for window in windows):
+        return False
+    # Every block, detached ones included: any of them keeps the session.
+    return not rex_json(["block", "ls", "-s", session, "--json"])["blocks"]
+
+
 def untouched(session: str, block: Block) -> bool:
     if not block.default_shell:
         return False
     call = ["block", "call", "-s", session, "-b", block.block_id]
-    if not untouched_process(rex.rex_json([*call, "process"])):
+    process = rex.rex_json([*call, "process"])
+    if not untouched_process(process):
+        return False
+    if not jobless(session, block.block_id, process["child"].get("pid")):
         return False
     screen = rex.rex_json([*call, "format", '{"format":"text","trim":true}'])
     return untouched_screen(screen["content"])
@@ -95,10 +155,22 @@ def close_after_run(session: str, run_block: str) -> None:
     """Drop a new session's default shell once the run is in it.
 
     Only when the session holds nothing but the run and untouched shells, so a
-    tab opened in a session in use stays.
+    tab opened in a session in use stays. Such a shell is new: no idle wait, and
+    it goes though it is its window's only pane. Never in the home window or the
+    caller's.
     """
     found = blocks(session)
     others = [block for block in found if block.block_id != run_block]
-    if len(others) < len(found) and all(untouched(session, b) for b in others):
-        for block in others:
+    if len(others) == len(found) or not all(untouched(session, b) for b in others):
+        return
+    caller = os.environ.get("REX_BLOCK", "").removeprefix("block:")
+    kept: set[str] = set()
+    for window in rex.rex_json(["session", "inspect", session, "--json"])["windows"]:
+        panes = [b["block_id"] for layer in window["layers"] for b in layer["blocks"]]
+        if window.get("label") == HOME_WINDOW or caller in {
+            pane.removeprefix("block:") for pane in panes
+        }:
+            kept.update(panes)
+    for block in others:
+        if block.block_id not in kept:
             close(session, block.block_id)

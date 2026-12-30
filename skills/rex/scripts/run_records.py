@@ -37,7 +37,7 @@ def save_record(record: RunRecord) -> None:
 
 
 def load_records() -> list[RunRecord]:
-    """Readable records only: a block without one is never closed."""
+    """Readable records only: a block without one is judged as unrecorded."""
     records = []
     for path in sorted((rex.STATE / "runs").glob("*.json")):
         try:
