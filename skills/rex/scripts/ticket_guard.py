@@ -720,7 +720,7 @@ def unticketed_decision(data: Mapping) -> tuple[Decision, str] | None:
     if tool in tuple(ShellTool):
         if _read_only_call(tool, data.get("tool_input")):
             return None
-        # A hook's "ask" prompts even in bypass mode, which is meant to be prompt-free.
+        # A hook's "ask" prompts even in bypass mode. PER-54 lifts it for Bash only.
         if (
             tool == ShellTool.BASH
             and data.get("permission_mode") == PermissionMode.BYPASS_PERMISSIONS

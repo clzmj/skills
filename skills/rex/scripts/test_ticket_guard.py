@@ -1645,14 +1645,15 @@ class UnticketedTests(Sandbox):
                     self.decision("Bash", tool_input, **self.MARKER), "ask"
                 )
 
-    def test_bypass_mode_leaves_only_unrecognised_bash_undecided(self):
+    def test_bypass_mode_stops_asking_about_bash_only(self):
         command = {"command": "rm x"}
         bypass = {"permission_mode": "bypassPermissions", **self.MARKER}
         self.assertIsNone(self.decision("Bash", command, **bypass))
         for mode in (None, "default", "acceptEdits", "plan"):
             with self.subTest(mode=mode):
                 self.assertEqual(
-                    self.decision("Bash", command, mode, **self.MARKER), "ask"
+                    self.decision("Bash", command, permission_mode=mode, **self.MARKER),
+                    "ask",
                 )
         for tool in ("Monitor", "PowerShell"):
             self.assertEqual(self.decision(tool, command, **bypass), "ask", tool)
