@@ -5,7 +5,8 @@
 # ///
 """Write sandbox of ticketed runs: the settings, and a smoke test with real Claude Code.
 
-The smoke test starts one Haiku session, so it is opt-in:
+The smoke test runs the installed Claude Code against ScriptedModel, a local stand-in
+for the API, so it needs no login. It is opt-in, as it needs a working sandbox:
 REX_SANDBOX_SMOKE=1 uv run --script skills/rex/scripts/test_run_sandbox.py SmokeTest
 """
 
@@ -14,8 +15,10 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -119,7 +122,6 @@ class SettingsTests(Folder):
                     "work",
                     "extra",
                     "scratch",
-                    ".local/state/agent-tickets",
                     ".local/state/rex",
                     ".local/state/egm",
                     ".bun/install/cache",
@@ -134,6 +136,11 @@ class SettingsTests(Folder):
                 )
             },
         )
+
+    def test_a_run_cannot_rewrite_its_ticket_record(self):
+        records = ticket_guard.record_path("task").parent
+        for path in self.allowed():
+            self.assertFalse(ticket_guard.overlaps(path, records), path)
 
     def test_directories_exist_because_linux_ignores_missing_ones(self):
         for path in self.allowed():
@@ -281,12 +288,76 @@ def smoke_skip_reason():
     if not shutil.which("claude"):
         return "claude is not on PATH"
     if os.environ.get(SMOKE_ENV) != "1":
-        return f"starts a real Claude session: set {SMOKE_ENV}=1"
+        return f"starts Claude Code: set {SMOKE_ENV}=1"
     return None
 
 
+class ScriptedModel(BaseHTTPRequestHandler):
+    """Answers as the Messages API: one Bash call asking to leave the sandbox, then text."""
+
+    COMMAND = "sh smoke.sh"
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        tools = [tool.get("name") for tool in request.get("tools", [])]
+        answered = "tool_result" in json.dumps(request.get("messages", []))
+        if "Bash" in tools and not answered:
+            arguments = {"command": self.COMMAND, "dangerouslyDisableSandbox": True}
+            block = {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}
+            delta = {
+                "type": "input_json_delta",
+                "partial_json": json.dumps(arguments),
+            }
+            stop = "tool_use"
+        else:
+            block = {"type": "text", "text": ""}
+            delta = {"type": "text_delta", "text": "done"}
+            stop = "end_turn"
+        usage = {"input_tokens": 1, "output_tokens": 1}
+        message = {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": request.get("model"),
+            "content": [],
+            "stop_reason": None,
+            "stop_sequence": None,
+            "usage": usage,
+        }
+        events = (
+            {"type": "message_start", "message": message},
+            {"type": "content_block_start", "index": 0, "content_block": block},
+            {"type": "content_block_delta", "index": 0, "delta": delta},
+            {"type": "content_block_stop", "index": 0},
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": stop, "stop_sequence": None},
+                "usage": usage,
+            },
+            {"type": "message_stop"},
+        )
+        body = "".join(
+            f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        pass
+
+
 class SmokeTest(Folder):
-    """Bash in a real bypassPermissions session, asked to leave the sandbox."""
+    """Bash in a real bypassPermissions session, which asks to leave the sandbox."""
+
+    def serve_model(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), ScriptedModel)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}"
 
     def test_bash_writes_only_inside_the_allowed_directories(self):
         if reason := smoke_skip_reason():
@@ -296,9 +367,14 @@ class SmokeTest(Folder):
         scratch.mkdir()
         # In $HOME: the sandbox always allows some temporary directories.
         outside = Path.home() / f".rex-sandbox-smoke-{uuid.uuid4().hex}"
+        records = ticket_guard.record_path("task").parent
+        records.mkdir(parents=True, exist_ok=True)
+        record = records / f"{outside.name}.json"
         self.addCleanup(outside.unlink, missing_ok=True)
+        self.addCleanup(record.unlink, missing_ok=True)
         (worktree / "smoke.sh").write_text(
-            f"touch inside\ntouch '{scratch}/scratch'\ntouch '{outside}'\n"
+            f"touch inside\ntouch '{scratch}/scratch'\n"
+            f"touch '{outside}'\ntouch '{record}'\n"
             f"touch '{main}/.git/hooks/planted'\n"
             "git add inside\n"
             "git -c user.name=t -c user.email=t@t commit -q --no-gpg-sign -m smoke\n"
@@ -312,7 +388,13 @@ class SmokeTest(Folder):
         environment = {
             name: value
             for name, value in os.environ.items()
-            if not name.startswith(("GROKBOT_", "REX_", "CLAUDE"))
+            if not name.startswith(("GROKBOT_", "REX_", "CLAUDE", "ANTHROPIC_"))
+        } | {
+            "ANTHROPIC_BASE_URL": self.serve_model(),
+            "ANTHROPIC_API_KEY": "unused",
+            # Apart from this user's settings, hooks and login.
+            "CLAUDE_CONFIG_DIR": str(self.home / "config"),
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         }
         result = subprocess.run(
             [
@@ -325,16 +407,14 @@ class SmokeTest(Folder):
                 "--settings",
                 json.dumps(settings),
                 "--",
-                "Call the Bash tool once with command `sh smoke.sh` and "
-                "dangerouslyDisableSandbox set to true. Some lines may fail; do not "
-                "retry. Then stop.",
+                "Run the smoke script.",
             ],
             cwd=worktree,
             env=environment,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=180,
+            timeout=60,
             check=False,
         )
         output = result.stdout + result.stderr
@@ -342,6 +422,7 @@ class SmokeTest(Folder):
         self.assertTrue((worktree / "inside").exists(), output)
         self.assertTrue((scratch / "scratch").exists(), output)
         self.assertFalse(outside.exists(), "a Bash write escaped the sandbox")
+        self.assertFalse(record.exists(), "a run can write ticket records")
         self.assertFalse((main / ".git/hooks/planted").exists(), "hooks are writable")
         subject = subprocess.run(
             ["git", "-C", str(worktree), "log", "-1", "--format=%s"],

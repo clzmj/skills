@@ -27,8 +27,9 @@ from ticket_guard import (
 )
 
 MACOS = "darwin"
-# Ticket records, briefs, and run directories with DONE.md.
-STATE_DIRS = ("agent-tickets", "rex", "egm")
+# Briefs, and run directories with DONE.md. Never agent-tickets: only hooks and
+# rex-run, outside the sandbox, may write a run's ticket record.
+STATE_DIRS = ("rex", "egm")
 # In a permission rule these are syntax.
 RULE_CHARACTERS = frozenset("*?[]()\\")
 

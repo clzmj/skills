@@ -2,6 +2,8 @@
 
 Independent uv-managed helpers for the installed Rex CLI. They cover Claude Code runs in Rex tabs (`rex-run`), the Grok Bot callback and closing a finished run's tab. [POLICY.md](POLICY.md) covers other machines and run tabs; [COORDINATION.md](COORDINATION.md) covers delegation, model roles and the session registry.
 
+**On a Linux host, first run `sudo apt-get install bubblewrap socat`**: without both, `rex-run` refuses every ticketed run (see [Write limits of a ticketed run](#write-limits-of-a-ticketed-run)).
+
 Install from this skill with `uv run --script scripts/install_hooks.py` (optionally `--agents claude-code`). It manages Rex hooks, their coordination instruction block and, for `claude-code`, the Rex Claude subagents. Codex is dropped: a Codex host gets only the question hooks and the coordination block. Every install also removes the `rex_visible.py` and `codex_sessions.py` hooks and the "Visible terminal work" block that older installs added, after backing up each changed file. Files an older install copied into the runtime directory are left in place. The runtime runs from `~/.local/share/agent-tooling/rex`. Mutable state lives in `~/.local/state/rex-visible` (override with `REX_VISIBLE_STATE_DIR`) so skill updates preserve session bindings, receipts, and the local coordination database. Neither state nor transcripts belong in Git.
 
 Question escalation is operator-controlled: `--question-escalation on` enables it for the selected hosts, and `--question-escalation off` disables it. The default is `off`; generated hooks explicitly set `GROKBOT_QE=0` even when the parent environment has it enabled. Reinstall with the desired setting to switch it, then review the hooks. This changes installed hook commands, not an already-running session's environment.
@@ -131,7 +133,8 @@ sandboxed. Two layers enforce it:
   JSON list.
 - **Bash and Monitor.** `run_sandbox.py` turns on Claude Code's sandbox through
   `--settings`. Besides the roots, commands may write to:
-  - `~/.local/state/agent-tickets`, `~/.local/state/rex` and `~/.local/state/egm`;
+  - `~/.local/state/rex` and `~/.local/state/egm`. Not `~/.local/state/agent-tickets`:
+    a run must not rewrite its own ticket record;
   - the caches of the tools on `PATH`: bun's `install/cache`, cargo's `registry`
     and `git`, uv's cache, `GOCACHE`, `$GOPATH/pkg` and `GOMODCACHE` (locations moved
     with environment variables are followed).
@@ -146,8 +149,11 @@ sandboxed. Two layers enforce it:
 
 **Linux needs `bubblewrap` and `socat`**
 (`sudo apt-get install bubblewrap socat`). Without them `rex-run` refuses ticketed
-runs with exit 15, and Claude Code itself would not start (`failIfUnavailable`).
-There is no unsandboxed fallback. macOS needs nothing.
+runs with exit 15 and names the missing ones, and Claude Code itself would not start
+(`failIfUnavailable`). There is no unsandboxed fallback. On Ubuntu 24.04 or later,
+AppArmor can also stop `bwrap`: see
+[Claude Code's fix](https://code.claude.com/docs/en/sandbox-troubleshooting#apparmor-restriction-stops-bubblewrap).
+macOS needs nothing.
 
 The run cannot turn the limits off: `dangerouslyDisableSandbox` is ignored,
 `--settings` takes precedence over project and local settings (including `env`), and
@@ -174,7 +180,7 @@ keeps a call sandboxed if it also has another command, a `cd`, a redirection, a
 substitution or a subshell. So run them alone, from the worktree, without `cd` or
 `git -C`.
 
-What a ticketed run can no longer do:
+**Known limits.** A ticketed run cannot:
 
 - Write `DONE.md` or `QUESTION.md` with the `Write` tool: use Bash, and keep the
   run directory and brief under one of the state directories above.
@@ -186,11 +192,12 @@ What a ticketed run can no longer do:
 - On Linux, reach a server on localhost from another Bash call, such as a database
   that `docker compose` started: each sandboxed command has its own localhost. On
   macOS every localhost port is open to it (`allowLocalBinding`).
-- Possibly, on macOS, download Go modules: `go` may fail TLS checks as `gh` does. Not
-  tested; if so, run `go mod download` outside the run first.
 - Commit with a GPG or SSH signature: the keys are hidden.
 - Commit in an `--add-dir` that is itself a linked worktree: only the main
   repository of `--worktree` is writable.
+
+On macOS, Go module downloads may be blocked too: `go` may fail TLS checks as `gh`
+does. This is not tested; if it happens, run `go mod download` outside the run first.
 
 Not covered: MCP servers, hooks, commands typed after `!`, and any `Edit(...)`
 allow rule, `additionalDirectories` or `sandbox` entry in your user settings, which
@@ -203,7 +210,8 @@ Upgrading a machine, in this order:
 1. On Linux, install `bubblewrap` and `socat`.
 2. Reinstall the hooks. Runs already open keep working without the new limits,
    because they have no `GROKBOT_WRITE_ROOTS` and the guard then does not apply it.
-3. Run the smoke test, which starts one Haiku session that tries to escape:
+3. Run the smoke test. It runs Claude Code in the sandbox against a scripted local
+   model, so it needs no login, and tries to write outside. CI runs it on Linux:
 
    ```sh
    REX_SANDBOX_SMOKE=1 uv run --script skills/rex/scripts/test_run_sandbox.py SmokeTest
