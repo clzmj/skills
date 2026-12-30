@@ -151,8 +151,9 @@ sandboxed. Two layers enforce it:
 (`sudo apt-get install bubblewrap socat`). Without them `rex-run` refuses ticketed
 runs with exit 15 and names the missing ones, and Claude Code itself would not start
 (`failIfUnavailable`). There is no unsandboxed fallback. On Ubuntu 24.04 or later,
-AppArmor can also stop `bwrap`: see
-[Claude Code's fix](https://code.claude.com/docs/en/sandbox-troubleshooting#apparmor-restriction-stops-bubblewrap).
+AppArmor can also stop `bwrap`, and every Bash call then fails: see
+[Claude Code's fix](https://code.claude.com/docs/en/sandbox-troubleshooting#apparmor-restriction-stops-bubblewrap)
+and the `sandbox` job in `.github/workflows/check.yml`.
 macOS needs nothing.
 
 The run cannot turn the limits off: `dangerouslyDisableSandbox` is ignored,

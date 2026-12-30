@@ -63,7 +63,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes bubblewrap socat
-          # Ubuntu's AppArmor stops bubblewrap from creating user namespaces.
+      - name: Let bubblewrap create user namespaces
+        run: |
+          # Ubuntu's own bwrap profile denies what the sandbox needs inside a namespace.
+          # Replace it with the one from Claude Code's sandbox troubleshooting page.
+          sudo tee /etc/apparmor.d/bwrap > /dev/null <<'EOF'
+          abi <abi/4.0>,
+          include <tunables/global>
+
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          EOF
+          sudo apparmor_parser --replace /etc/apparmor.d/bwrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Install Claude Code
         run: bun add --global --trust @anthropic-ai/claude-code@2.1.358
