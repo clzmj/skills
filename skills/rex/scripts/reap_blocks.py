@@ -46,6 +46,8 @@ SHELL_FLAVOR = TERMINAL_FLAVOR_PREFIX + "shell"
 # Where Rex starts reading: the screen as it is now, none of the scrollback.
 LIVE_SCREEN = {"tag": "active", "x": 0, "y": 0}
 SHELL_LABEL = "shell"  # Rex's default: a renamed block is somebody's.
+ZSH_NAMES = frozenset({"zsh", "-zsh"})  # Process names of a zsh.
+LOGIN_ZSH = ("login", "/bin/zsh")  # A process name and the executable behind it.
 # A whole line that is only a prompt: anything typed after it, a continuation
 # prompt or an unknown theme does not match, and keeps the shell.
 BARE_PROMPT = re.compile(r"[▲❯]|(?:(?:[\w.-]+@[\w.-]+ ~ |[\w.-]+)?%)")
@@ -145,15 +147,16 @@ class Running:
 
     pid: int
     name: str
-    argv0: str
+    path: str
     invoked_path: str
+    argv0: str
     cwd: str
 
     @classmethod
     def parse(cls, found: dict[str, Any] | None) -> "Running | None":
         if not found:
             return None
-        text = ("name", "argv0", "invoked_path", "cwd")
+        text = ("name", "path", "invoked_path", "argv0", "cwd")
         return cls(found.get("pid", 0), *(found.get(key) or "" for key in text))
 
 
@@ -211,11 +214,12 @@ def decide(facts: Facts) -> Verdict:
 
 
 def shell_process(process: Process) -> Reason:
-    """ORPHAN when the default login zsh itself holds the terminal, at home."""
+    """ORPHAN when the zsh the terminal started itself holds it, at home."""
     child, foreground = process.child, process.foreground
     if process.ended or not child or not foreground:
         return Reason.UNREADABLE
-    if child.name != "zsh" or child.argv0 != "-zsh":
+    # Some report a zsh under the name of login: its executable tells.
+    if child.name not in ZSH_NAMES and (child.name, child.path) != LOGIN_ZSH:
         return Reason.NOT_DEFAULT_SHELL
     if foreground.pid != child.pid:
         return Reason.FOREGROUND_JOB
