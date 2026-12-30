@@ -224,7 +224,37 @@ def shell(pid=100, foreground=None, **child_fields):
     }
 
 
+# Probed on Rex 2522: an idle default tab on the Mac, exactly as returned.
+MAC_IDLE_TAB = json.loads(
+    '{"last_exit":null,"child":{"pid":69692,"user_id":0,"user":"root","name":"login",'
+    '"path":"/usr/bin/login"},"foreground":{"pid":69697,"user_id":501,"user":"carlos",'
+    '"name":"zsh","path":"/bin/zsh","invoked_path":"/bin/zsh","argv0":"-zsh",'
+    '"cwd":"/Users/carlos"},"ancestors":[{"pid":69692,"name":"login",'
+    '"path":"/usr/bin/login"}],"home":"/Users/carlos"}'
+)
+
+
 class ShellTests(unittest.TestCase):
+    def test_a_mac_tab_runs_its_shell_under_login(self):
+        def reason(**changes):
+            foreground = {**MAC_IDLE_TAB["foreground"], **changes.pop("shell", {})}
+            process = {**MAC_IDLE_TAB, "foreground": foreground, **changes}
+            return reap.shell_process(reap.Process.parse(process))
+
+        login = MAC_IDLE_TAB["ancestors"][0]
+        nested = {"pid": 69697, "name": "zsh", "path": "/bin/zsh"}
+        self.assertEqual(reason(), reap.Reason.ORPHAN)
+        self.assertEqual(reason(shell={"cwd": "/tmp"}), reap.Reason.NOT_HOME)
+        for shell_fields in ({"name": "bash"}, {"argv0": "zsh"}):
+            self.assertEqual(reason(shell=shell_fields), reap.Reason.NOT_DEFAULT_SHELL)
+        # Not known to be login's own child.
+        for ancestors in ([], [{**login, "pid": 1}]):
+            self.assertEqual(reason(ancestors=ancestors), reap.Reason.NOT_DEFAULT_SHELL)
+        # A job, or a shell within the shell.
+        self.assertEqual(reason(ancestors=[nested, login]), reap.Reason.FOREGROUND_JOB)
+        elsewhere = {**MAC_IDLE_TAB["child"], "path": "/tmp/login"}
+        self.assertEqual(reason(child=elsewhere), reap.Reason.NOT_DEFAULT_SHELL)
+
     def test_only_an_idle_default_zsh_at_home_qualifies(self):
         job = running("btm", "/opt/homebrew/bin/btm", pid=101, argv0="btm")
         claude = running("claude", "/Users/u/.local/bin/claude", argv0="claude")
@@ -937,6 +967,34 @@ class CliTests(unittest.TestCase):
         self.orphan("new")
         (self.root / "registers").touch()
         self.assertIn("keep block:new orphan not_finished", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+
+    def mac_tab(self, name, session, jobs=""):
+        """An idle Mac tab: login and its zsh share the terminal."""
+        tty = self.tty(name, 7200)
+        self.world.setdefault(session, {})[f"block:{name}"] = {
+            "process": MAC_IDLE_TAB,
+            "screen": "carlos@mac ~ % \n",
+        }
+        with (self.root / "ps.txt").open("a") as table:
+            table.write(f"69692 1 {tty}\n69697 69692 {tty}\n{jobs.format(tty=tty)}")
+
+    def test_an_idle_mac_tab_is_closed(self):
+        self.mac_tab("idle", "s1")
+        self.run_reaper()
+        self.assertEqual(
+            self.calls(), ["block close -s s1 block:idle", "session kill s1"]
+        )
+
+    def test_a_mac_tab_with_a_job_is_kept(self):
+        # A child of the shell, then a disowned one that only shares the terminal.
+        for jobs in ("900 69697 {tty}\n", "901 1 {tty}\n"):
+            with self.subTest(jobs=jobs):
+                (self.root / "ps.txt").unlink(missing_ok=True)
+                self.mac_tab("busy", "s1", jobs)
+                self.assertIn(
+                    "keep block:busy orphan background_jobs", self.run_reaper()
+                )
         self.assertEqual(self.calls(), [])
 
     def test_a_shell_running_a_foreground_job_is_kept(self):

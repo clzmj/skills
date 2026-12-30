@@ -15,6 +15,9 @@ PROMPT = "\nme@host\n~\n▲"
 HOME = "/home/me"
 ZSH = {"name": "zsh", "argv0": "-zsh", "cwd": HOME, "pid": 7}
 IDLE = {"last_exit": None, "child": ZSH, "foreground": ZSH, "home": HOME}
+# A Mac tab: the terminal starts login, which runs the shell.
+LOGIN = {"name": "login", "path": "/usr/bin/login", "pid": 5}
+MAC_IDLE = {**IDLE, "child": LOGIN, "ancestors": [LOGIN]}
 
 
 class FakeRex:
@@ -85,6 +88,11 @@ class Untouched(unittest.TestCase):
             (idle(name="-zsh"), True),  # Rex 2522's shapes.
             (idle(name="login", path="/bin/zsh"), True),
             (idle(name="login", path="/usr/bin/login"), False),
+            (MAC_IDLE, True),
+            ({**MAC_IDLE, "ancestors": [ZSH, LOGIN]}, False),  # A nested shell.
+            ({**MAC_IDLE, "ancestors": []}, False),
+            ({**MAC_IDLE, "foreground": vim}, False),
+            ({**MAC_IDLE, "foreground": {**ZSH, "argv0": "zsh"}}, False),
             ({**IDLE, "foreground": vim, "ancestors": [ZSH]}, False),
             ({**IDLE, "last_exit": {"code": 0}}, False),
             ({**IDLE, "foreground": {**ZSH, "cwd": "/tmp"}}, False),
@@ -100,7 +108,7 @@ class Cleanup(unittest.TestCase):
         patches = (
             patch.object(rex, "rex_json", fake.rex_json),
             patch.object(idle_shell, "close", fake.close),
-            patch.object(idle_shell, "terminal", lambda pid: fake.terminal),
+            patch.object(idle_shell, "terminal", lambda *pids: fake.terminal),
         )
         for each in patches:
             each.start()
@@ -113,6 +121,21 @@ class Cleanup(unittest.TestCase):
         )
         idle_shell.close_after_run("s1", "run")
         self.assertEqual(fake.closed, ["default"])
+
+    def test_a_fresh_mac_tab_closes_and_login_is_not_counted_as_a_job(self):
+        fake = self.patched(
+            FakeRex(default=("s1", MAC_IDLE, PROMPT), run=("s1", {}, "claude"))
+        )
+        asked = []
+
+        def terminal(pid, starter):
+            asked.append((pid, starter))
+            return fake.terminal
+
+        with patch.object(idle_shell, "terminal", terminal):
+            idle_shell.close_after_run("s1", "run")
+        self.assertEqual(fake.closed, ["default"])
+        self.assertEqual(asked, [(7, 5)])
 
     def test_a_session_in_use_keeps_every_shell(self):
         fake = self.patched(

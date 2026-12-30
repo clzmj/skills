@@ -21,6 +21,8 @@ SHELL_FLAVOR = "com.superlogical.terminal.shell"
 SHELL_LABEL = "shell"  # Rex's default: a renamed block is somebody's.
 ZSH_NAMES = frozenset({"zsh", "-zsh"})  # Process names of a zsh.
 LOGIN_ZSH = ("login", "/bin/zsh")  # A process name and the executable behind it.
+MAC_LOGIN = ("login", "/usr/bin/login")  # What a Mac tab starts, to run the shell.
+MAC_SHELL = ("zsh", "-zsh")  # The name and argv0 of that login shell.
 HOME_WINDOW = "home"  # Neither autoclose nor a launch closes anything in it.
 PROMPT_ENDS = ("$", "%", "#", ">", "❯", "▲", "➜", "»", "λ")
 # A prompt mark with text after it: a command was typed there.
@@ -70,13 +72,26 @@ def untouched_screen(screen: str) -> bool:
 
 def untouched_process(process: dict[str, Any]) -> bool:
     """A live shell, running nothing, still in the home folder."""
+    child = process.get("child") or {}
     foreground = process.get("foreground") or {}
     name = foreground.get("name")
+    ancestors = [found.get("pid") for found in process.get("ancestors") or ()]
+    if (child.get("name"), child.get("path")) == MAC_LOGIN:  # The zsh is login's child.
+        shell = ancestors == [child.get("pid")] and (
+            (name, foreground.get("argv0")) == MAC_SHELL
+        )
+    else:
+        shell = (
+            not ancestors
+            and foreground == child
+            and (
+                name in SHELLS | ZSH_NAMES
+                or (name, foreground.get("path")) == LOGIN_ZSH
+            )
+        )
     return (
-        not process.get("last_exit")
-        and not process.get("ancestors")
-        and foreground == process.get("child")
-        and (name in SHELLS | ZSH_NAMES or (name, foreground.get("path")) == LOGIN_ZSH)
+        shell
+        and not process.get("last_exit")
         and foreground.get("cwd") is not None
         and foreground.get("cwd") == process.get("home")
     )
@@ -89,8 +104,11 @@ class Terminal:
     input_idle_seconds: float  # Since its input was read.
 
 
-def terminal(pid: int) -> Terminal | None:
-    """What the process table and the device tell of the process's terminal."""
+def terminal(pid: int, starter: int | None = None) -> Terminal | None:
+    """What the process table and the device tell of the process's terminal.
+
+    `starter` is what runs the shell there, login on a Mac: not one of its jobs.
+    """
     table = subprocess.run(
         ["ps", "-A", "-o", "pid=,ppid=,tty="],
         capture_output=True,
@@ -105,7 +123,7 @@ def terminal(pid: int) -> Terminal | None:
         return None
     # Children are its jobs, stopped ones too; the terminal catches disowned ones.
     jobs = any(
-        parent == pid or (other == tty and found != pid)
+        parent == pid or (other == tty and found not in (pid, starter))
         for found, parent, other in rows
     )
     status = (Path("/dev") / tty).stat()  # Read and written: typed and printed.
@@ -120,7 +138,7 @@ def this_host(host_id: str) -> bool:
     return bool(host_id) and rex.rex_json(status).get("host_id") == host_id
 
 
-def jobless(session: str, block: str, pid: int | None) -> bool:
+def jobless(session: str, block: str, pid: int | None, starter: int | None) -> bool:
     """No job or child under the shell. False when that cannot be told."""
     listed = rex.rex_json(["block", "ls", "-s", session, "--json"])["blocks"]
     host = next(
@@ -128,7 +146,7 @@ def jobless(session: str, block: str, pid: int | None) -> bool:
     )
     if not pid or not this_host(host):
         return False
-    found = terminal(pid)
+    found = terminal(pid, starter)
     return found is not None and not found.jobs
 
 
@@ -156,7 +174,8 @@ def untouched(session: str, block: Block) -> bool:
     process = rex.rex_json([*call, "process"])
     if not untouched_process(process):
         return False
-    if not jobless(session, block.block_id, process["child"].get("pid")):
+    shell, starter = process["foreground"].get("pid"), process["child"].get("pid")
+    if not jobless(session, block.block_id, shell, starter):
         return False
     screen = rex.rex_json([*call, "format", '{"format":"text","trim":true}'])
     return untouched_screen(screen["content"])
