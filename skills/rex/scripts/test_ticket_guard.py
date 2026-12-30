@@ -295,6 +295,10 @@ class LauncherTests(Sandbox):
             ("```env\nCOMPOSE_PROJECT_NAME=$OTHER\n```\n", "demotask"),
             ("```env\nA=1\nexport COMPOSE_PROJECT_NAME=shared\n```\n", "shared"),
             ('```env\nCOMPOSE_PROJECT_NAME="my_db-2"\n```\n', "my_db-2"),
+            ("````md\n```env\nCOMPOSE_PROJECT_NAME=quoted\n```\n````\n", "demotask"),
+            ("~~~\n```env\nCOMPOSE_PROJECT_NAME=quoted\n```\n~~~\n", "demotask"),
+            ("```env\nCOMPOSE_PROJECT_NAME=unclosed\n", "demotask"),
+            ("```sh\nls\n```\n```env\nCOMPOSE_PROJECT_NAME=later\n```\n", "later"),
         ):
             with self.subTest(brief=brief):
                 self.brief.write_text(brief)
@@ -621,6 +625,37 @@ class ReviewWriteTests(Sandbox):
             ("grep -n 'COMPOSE_PROJECT_NAME=' rex_run.py", False),
             ("git log --grep compose -p", False),
             ("echo $COMPOSE_PROJECT_NAME", False),
+            # Behind wrappers and shell keywords.
+            ("timeout 60 env COMPOSE_PROJECT_NAME=x docker compose down -v", True),
+            ("timeout 60 env -i docker compose down -v", True),
+            ("nice env -u COMPOSE_PROJECT_NAME docker compose down -v", True),
+            ("nice -n 5 env COMPOSE_PROJECT_NAME=x make down", True),
+            ("command env -uCOMPOSE_PROJECT_NAME docker compose down", True),
+            ("sudo -u root COMPOSE_PROJECT_NAME=x docker compose down", True),
+            ("sudo docker compose down -v", True),
+            ("xargs env COMPOSE_PROJECT_NAME=x docker compose down", True),
+            ("xargs docker compose --project-name", True),
+            ("timeout 60 docker compose --project-name per57 down", True),
+            ("sh -c 'COMPOSE_PROJECT_NAME=x docker compose down'", True),
+            ("sh -e -c 'docker compose -p x down'", True),
+            ("bash -o pipefail -c 'docker compose -p x down'", True),
+            ("COMPOSE_PROJECT_NAME=x sh -c 'docker compose down'", True),
+            ("env -i bash -c 'docker compose down'", True),
+            ('eval "docker compose -p per57 down -v"', True),
+            ("env -S 'docker compose -p per57 down'", True),
+            ("if true; then COMPOSE_PROJECT_NAME=x docker compose down; fi", True),
+            ("for a in 1; do COMPOSE_PROJECT_NAME=x docker compose down; done", True),
+            ("{ COMPOSE_PROJECT_NAME=x docker compose down; }", True),
+            ("! COMPOSE_PROJECT_NAME=x docker compose down", True),
+            ("export COMPOSE_PROJECT_NAME+=x; docker compose down", True),
+            # Unparseable is refused, whatever it mentions.
+            ("echo 'open", True),
+            ('bash -c "echo \'open"', True),
+            ("timeout 60 docker compose down -v", False),
+            ("sudo -E docker compose down", False),
+            ("sudo docker compose -p per57_review_1 down", False),
+            ("timeout 60 env A=1 docker compose exec -i db ls", False),
+            ("bash -c 'docker compose ps'", False),
         ):
             data = {
                 "hook_event_name": "PreToolUse",

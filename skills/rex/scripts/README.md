@@ -70,15 +70,21 @@ COMPOSE_PROJECT_NAME=per57
 ````
 
 Only that key is read, and only from such a block; anywhere else in the brief
-(prose, another fence, a bare line) it is ignored. `export ` before it and quotes
+(prose, another fence, a bare line, an `env` block quoted inside a longer or `~~~`
+fence, or one left unclosed) it is ignored. `export ` before it and quotes
 around the value are allowed. The value takes lowercase letters, digits, `_` and
 `-`, starting with a letter or digit; any other value is ignored.
 
 A review always gets its own, `<name>-review-<n>`, where `<name>` comes from the
 label whatever the brief says. Its Bash commands
-may run `docker compose`, `exec` included, only against that project: naming
-another, unsetting the variable or `env -i` before compose is blocked (a guard
-against accidents, not a sandbox).
+may run `docker compose`, `exec` included, only against that project. Blocked:
+naming another with `-p`, `--project-name` or the variable; unsetting it; and
+`env -i`, or `sudo` without `-E`, before a compose call that does not name the
+run's own project. This holds behind `env`, `timeout`, `nice`, `command`, `sudo`,
+`xargs`, shell keywords, and inside `sh -c`, `bash -c`, `eval` and `env -S`. A
+command the guard cannot split into words is refused whatever it runs; an
+apostrophe in a comment or heredoc is enough. It is a guard against accidents,
+not a sandbox: a script file or a pipe into a shell is not read.
 
 So that no dialog stops the run, `rex-run` records trust in `~/.claude.json`
 (`$CLAUDE_CONFIG_DIR/.claude.json` if that is set) before the tab opens. Claude
@@ -145,7 +151,9 @@ rex-run --ticket PER-7 --label <task id> --role review --review \
   block, or below it when the halves would be narrower than a grid column or the
   block sits in a column with rows. It is honored even in a full window. The run
   joins that block's group, and naming a different `--group` is an error. A
-  window outside any group is tracked and balanced like a group's.
+  window outside any group is tracked and balanced like a group's, but only while
+  a pane `rex-run` added is still in it (finished or not). After the last one
+  closes, the window is left as it is, so sizes set by hand stay.
 - A closed anchor falls back to the group's live panes, then to a new window. A
   `--beside` block that is gone and belongs to no group gets its own tab.
 - Splits and new windows keep the focus where it is. Group records and locks are

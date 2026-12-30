@@ -352,6 +352,59 @@ class LayoutCli(unittest.TestCase):
         self.rebalance()
         self.assert_even()
 
+    def resize_by_hand(self):
+        """The one window as 80/20, which no rex-run call asks for."""
+        [(window, panes)] = self.windows().items()
+        [anchor, *_] = panes
+        subprocess.run(
+            [self.home / "bin/rex", "split", "-s", "s1", "-b", anchor]
+            + ["--split", "right", "--ratio", "20"],
+            capture_output=True,
+            check=True,
+        )
+        return window
+
+    def test_a_beside_window_is_left_alone_once_its_run_has_closed(self):
+        for how in ("--rebalance", "reaper"):
+            with self.subTest(how=how):
+                (self.home / "rex.json").unlink(missing_ok=True)
+                anchor = self.launch()["block_id"]
+                run = self.launch("--beside", anchor)["block_id"]
+                self.close(run)
+                self.resize_by_hand()
+                sized = self.windows()
+                if how == "reaper":
+                    self.in_process()
+                    with (
+                        patch.object(reap_blocks, "log"),
+                        patch.dict("os.environ", self.environment),
+                    ):
+                        reap_blocks.main([])
+                else:
+                    self.assertEqual(self.rebalance(), [])
+                self.assertEqual(self.windows(), sized)
+                self.assertEqual(list((self.home / "state/groups").glob("*.json")), [])
+
+    def test_closing_the_beside_run_ends_the_tracking_of_its_window(self):
+        anchor = self.launch()["block_id"]
+        run = self.launch("--beside", anchor)["block_id"]
+        self.in_process()
+        result = rex_autoclose.close_own_tab(
+            run,
+            rex_client.rex_json,
+            rex_client.rex_cli,
+            subprocess.run,
+            lambda: None,
+        )
+        self.assertEqual(result.outcome, rex_autoclose.AutocloseOutcome.CLOSED)
+        self.assertEqual(list((self.home / "state/groups").glob("*.json")), [])
+
+    def test_a_pane_beside_a_non_member_makes_it_a_member(self):
+        self.launch("--group", "g")
+        tab = self.launch()["block_id"]
+        self.launch("--group", "g", "--beside", tab)
+        self.assertEqual(self.run_cli("--group", "h", "--beside", tab).returncode, 2)
+
     def test_the_reaper_tick_evens_panes_closed_by_hand(self):
         self.uneven_group()
         self.in_process()

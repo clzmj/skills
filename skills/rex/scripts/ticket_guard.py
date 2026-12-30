@@ -31,7 +31,7 @@ import re
 import shlex
 import stat
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import IntEnum, StrEnum
@@ -66,10 +66,16 @@ SHELL_PUNCTUATION = "();<>|&`\n"
 COMMAND_BREAKS = frozenset(";|&()`\n")  # Redirections stay inside their command.
 # Words that may stand before a command, with its assignments and flags.
 COMMAND_PREFIXES = frozenset(
-    "command declare env exec export local nohup readonly sudo time typeset".split()
+    "! { command declare do elif else exec export if local nohup readonly then time "
+    "typeset until while".split()
 )
+# Commands that run another after arguments of their own: look at every later word.
+WRAPPERS = frozenset("env nice sudo timeout xargs".split())
 SHELL_NAMES = frozenset({"bash", "sh", "zsh"})
-ENV_CLEARS = frozenset({"-", "-i", "--ignore-environment"})
+SHELL_COMMAND_FLAG = re.compile(r"-[a-z]*c")
+ENV_SPLIT_FLAGS = ("-S", "--split-string")
+ENV_CLEARS = re.compile(r"-|-[0v]*i[0v]*|--ignore-environment")
+SUDO_KEEPS = re.compile(r"-[A-Za-z]*E[A-Za-z]*|--preserve-env")
 PROJECT_FLAGS = ("-p", "--project-name")
 # Compose options before the subcommand whose value is the next word.
 COMPOSE_VALUE_FLAGS = frozenset(
@@ -81,12 +87,6 @@ CONTAINER_VALUE_FLAGS = frozenset(
 )
 CONTAINER_COMMANDS = ("exec", "run")
 PUBLISH_FLAGS = ("-p", "--publish")  # Of `run`; to `exec`, -p is the project.
-# For a command that cannot be split into words: any override, however placed.
-# "-p 8080:80" publishes a port.
-COMPOSE_OVERRIDE = re.compile(
-    r"COMPOSE_PROJECT_NAME=|(?:\bunset|\s-u)\s+COMPOSE_PROJECT_NAME"
-    r"|\bcompose\b[^|;&\n]*\s(?:-p|--project-name)(?![\s=]*[\d.]+:)"
-)
 VERIFIER = "dinesh"
 LINEAR_HOST = "linear.app"
 LINEAR_WORKSPACE = "clzmj"
@@ -449,44 +449,112 @@ def _compose_projects(words: list[str]) -> list[str]:
     return named
 
 
-def leaves_compose_project(command: str, own: str) -> bool:
-    """Whether a command names a Compose project other than the run's own."""
-    allowed = {own, f"${COMPOSE_ENV}", f"${{{COMPOSE_ENV}}}"}
-    try:
-        commands = shell_commands(command)
-    except ValueError:
-        return bool(COMPOSE_OVERRIDE.search(command))
-    cleared = False
-    for words in commands:
-        names = [Path(word).name for word in words]
-        for word in words:
-            name, assigned, value = word.partition("=")
-            if name == COMPOSE_ENV and assigned and value not in allowed:
-                return True
-            if not (assigned or word.startswith("-") or word in COMMAND_PREFIXES):
-                break  # The command itself: later words are only its arguments.
-        if names[0] in ("unset", "env") and any(
-            word in (COMPOSE_ENV, f"-u{COMPOSE_ENV}", f"--unset={COMPOSE_ENV}")
-            for word in words
-        ):
+def _quoted_commands(words: list[str], names: list[str]) -> Iterator[str]:
+    """The scripts one command hands to a shell: `sh -c`, `eval`, `env -S`, "$(…)"."""
+    for index, (word, name) in enumerate(zip(words, names)):
+        rest = words[index + 1 :]
+        if name in SHELL_NAMES:
+            flags = (i for i, w in enumerate(rest) if SHELL_COMMAND_FLAG.fullmatch(w))
+            if (flag := next(flags, None)) is not None:
+                yield from [w for w in rest[flag + 1 :] if not w.startswith("-")][:1]
+        elif name == "eval":
+            yield " ".join(rest)
+        elif word in ENV_SPLIT_FLAGS and "env" in names[:index]:
+            yield from rest[:1]
+        elif "$(" in word or "`" in word:
+            yield word
+
+
+def _drops_environment(words: list[str], names: list[str]) -> bool:
+    """Whether `env -i`, or sudo without -E, starts its command without our variables."""
+    stop = next(
+        (
+            index
+            for index, name in enumerate(names)
+            if name in SHELL_NAMES or name in ("docker", "docker-compose")
+        ),
+        len(words),
+    )
+    before = names[:stop]
+    if "env" in before:
+        if any(map(ENV_CLEARS.fullmatch, words[before.index("env") + 1 : stop])):
             return True
-        cleared = names[0] == "env" and not ENV_CLEARS.isdisjoint(words)
-        for index, name in enumerate(names):
-            if name == "docker-compose" or (
-                name == "compose" and "docker" in names[:index]
-            ):
-                projects = _compose_projects(words[index + 1 :])
-                if cleared or any(project not in allowed for project in projects):
-                    return True
-            # A command inside a command: `sh -c '…'` or "$(…)".
-            nested = None
-            if name in SHELL_NAMES and index + 2 < len(words):
-                if re.fullmatch(r"-[a-z]*c", words[index + 1]):
-                    nested = words[index + 2]
-            elif "$(" in words[index] or "`" in words[index]:
-                nested = words[index]
-            if nested and nested != command and leaves_compose_project(nested, own):
+    if "sudo" in before:
+        return not any(
+            map(SUDO_KEEPS.fullmatch, words[before.index("sudo") + 1 : stop])
+        )
+    return False
+
+
+def _segments(command: str, dropped: bool = False) -> Iterator[tuple[list[str], bool]]:
+    """Each command's words, quoted scripts included, and whether it lost the env.
+
+    Raises ValueError for a command that cannot be split into words.
+    """
+    for words in shell_commands(command):
+        names = [Path(word).name for word in words]
+        yield words, dropped
+        inner = dropped or _drops_environment(words, names)
+        for script in _quoted_commands(words, names):
+            if script != command:
+                yield from _segments(script, inner)
+
+
+def _compose_start(words: list[str]) -> int | None:
+    names = [Path(word).name for word in words]
+    for index, name in enumerate(names):
+        if name == "docker-compose" or (
+            name == "compose" and "docker" in names[:index]
+        ):
+            return index
+    return None
+
+
+def _overrides(words: list[str], allowed: set[str], composed: bool) -> bool:
+    """Whether a command sets or unsets the project variable.
+
+    With Compose anywhere in the line, the words count wherever they stand;
+    otherwise only up to the command itself, whose arguments are only text.
+    """
+    wrapped = False
+    for word in words:
+        name, assigned, value = word.partition("=")
+        base = Path(word).name
+        if assigned and name.removesuffix("+") == COMPOSE_ENV:
+            if name != COMPOSE_ENV or value not in allowed:
                 return True
+        wrapped = wrapped or base in WRAPPERS
+        if not (composed or wrapped or assigned or word.startswith("-")):
+            if base not in COMMAND_PREFIXES:
+                break
+    names = {Path(word).name for word in words}
+    return bool(names & {"env", "unset"}) and any(
+        word == COMPOSE_ENV or (word.startswith("-") and word.endswith(COMPOSE_ENV))
+        for word in words
+    )
+
+
+def leaves_compose_project(command: str, own: str) -> bool:
+    """Whether a command names a Compose project other than the run's own.
+
+    Raises ValueError for a command that cannot be split into words.
+    """
+    allowed = {own, f"${COMPOSE_ENV}", f"${{{COMPOSE_ENV}}}"}
+    named_own = {f"{COMPOSE_ENV}={value}" for value in allowed}
+    segments = list(_segments(command))
+    composed = any(_compose_start(words) is not None for words, _ in segments)
+    for words, dropped in segments:
+        if _overrides(words, allowed, composed):
+            return True
+        if (start := _compose_start(words)) is None:
+            continue
+        projects = _compose_projects(words[start + 1 :])
+        if any(project not in allowed for project in projects):
+            return True
+        names = [Path(word).name for word in words]
+        if (dropped or _drops_environment(words, names)) and not projects:
+            if named_own.isdisjoint(words):
+                return True  # Compose would fall back to the directory's name.
     return False
 
 
@@ -498,7 +566,11 @@ def review_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
     tool = data["tool_name"]
     if tool == SHELL_TOOL:
         command = data["tool_input"].get("command", "")
-        if leaves_compose_project(command, environment.get(COMPOSE_ENV, "")):
+        try:
+            leaves = leaves_compose_project(command, environment.get(COMPOSE_ENV, ""))
+        except ValueError:
+            return "Blocked: a review run refuses a command it cannot parse."
+        if leaves:
             return "Blocked: a review run keeps its own Compose project."
         return None
     if tool not in tuple(FileTool):

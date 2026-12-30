@@ -233,7 +233,28 @@ def balance_group_window(
     if not (name := group_windows().get(window_id)):
         return False
     with group_lock(name):
-        return rex_balance.balance_window(session, window_id, rex_json)
+        moved = rex_balance.balance_window(session, window_id, rex_json)
+    retire_beside(rex_json)  # The closed pane may have been its last run.
+    return moved
+
+
+def retire_beside(rex_json: RexJson | None = None) -> None:
+    """Forget a --beside window outside any group once its runs' panes are gone.
+
+    Otherwise every launch and reaper tick would undo sizes set by hand.
+    """
+    for path in sorted((rex.STATE / "groups").glob(f"{BESIDE_PREFIX}*.json")):
+        # Looked at under the lock: a launch may be adding a pane right now.
+        with group_lock(path.stem):
+            group = load_group(path.stem)
+            live = survey(rex_json)
+            if not any(
+                member in live[window.window_id].panes
+                for window in group.windows
+                if window.window_id in live
+                for member in group.members
+            ):
+                path.unlink(missing_ok=True)
 
 
 def rebalance(target: str | None = None) -> list[str]:
@@ -241,6 +262,7 @@ def rebalance(target: str | None = None) -> list[str]:
 
     Groups or windows that are gone are skipped. Raises only if Rex cannot be asked.
     """
+    retire_beside()
     if target and target.startswith(WINDOW_PREFIX):
         wanted: dict[str, str | None] = {target: group_windows().get(target)}
     else:
@@ -279,18 +301,19 @@ def _panes(window: dict[str, Any]) -> dict[str, tuple[float, float]]:
     }
 
 
-def _session_ids() -> list[str]:
-    return [row["session_id"] for row in rex.rex_json(["ls", "--json"])["sessions"]]
+def _session_ids(call: RexJson) -> list[str]:
+    return [row["session_id"] for row in call(["ls", "--json"])["sessions"]]
 
 
-def survey() -> dict[str, LiveWindow]:
+def survey(rex_json: RexJson | None = None) -> dict[str, LiveWindow]:
     """Every window of every session: a tab can move to another session."""
+    call = rex_json or rex.rex_json
     found = {}
-    for session in _session_ids():
+    for session in _session_ids(call):
         try:
-            view = rex.rex_json(["session", "inspect", session, "--json"])
+            view = call(["session", "inspect", session, "--json"])
         except RuntimeError:
-            if session in _session_ids():
+            if session in _session_ids(call):
                 raise
             continue  # It ended just now.
         for window in view.get("windows") or []:
@@ -350,6 +373,10 @@ def adopt(group: Group, window_id: str, split: Split, block: str) -> None:
         used = {window.number for window in group.windows}
         number = next(n for n in range(1, len(used) + 2) if n not in used)
         group.windows.append(Window(number, window_id, [[split.anchor]]))
+    # A --group anchor joins the group. A loose record's members are only the runs
+    # rex-run added, since it is kept while one of them is open.
+    if not group.name.startswith(BESIDE_PREFIX) and split.anchor not in group.members:
+        group.members.append(split.anchor)
     record(group, window_id, split, block)
 
 

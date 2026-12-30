@@ -43,12 +43,12 @@ PROJECTS_KEY = "projects"
 TRUST_KEY = "hasTrustDialogAccepted"
 CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
 LOCK_WAIT_SECONDS = 3.0
-COMPOSE_ENV = "COMPOSE_PROJECT_NAME"
 REBALANCE_FLAG = "--rebalance"
-# The brief's env block is a ```env fence; a name in prose or an example is not read.
-BRIEF_ENV_BLOCK = re.compile(r"^```env[ \t]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
+# A markdown code fence; the brief's env block is a top-level ```env one.
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+ENV_FENCE = "```env"
 BRIEF_COMPOSE_LINE = re.compile(
-    rf"^(?:export )?{COMPOSE_ENV}=([\"']?)([a-z0-9][a-z0-9_-]*)\1[ \t]*$",
+    rf"^(?:export )?{ticket_guard.COMPOSE_ENV}=([\"']?)([a-z0-9][a-z0-9_-]*)\1[ \t]*$",
     re.MULTILINE,
 )
 
@@ -224,6 +224,25 @@ def review_number(project: str) -> int:
     return number
 
 
+def env_blocks(brief: str) -> list[str]:
+    """Each closed ```env block; one quoted inside another fence is not read."""
+    blocks: list[str] = []
+    lines: list[str] = []
+    fence, wanted = "", False
+    for line in brief.splitlines():
+        found = FENCE.fullmatch(line)
+        if not fence:
+            if found:
+                fence, wanted, lines = found[1], line.rstrip() == ENV_FENCE, []
+        elif found and found[1].startswith(fence) and not found[2].strip():
+            if wanted:
+                blocks.append("\n".join(lines))
+            fence = ""
+        else:
+            lines.append(line)
+    return blocks
+
+
 def compose_project(label: str, brief: Path, review: bool) -> str | None:
     """The run's Compose project: the brief's env block's, else one of its own.
 
@@ -236,7 +255,7 @@ def compose_project(label: str, brief: Path, review: bool) -> str | None:
     if review:
         project = project or "run"
         return f"{project}-review-{review_number(project)}"
-    for block in BRIEF_ENV_BLOCK.findall(brief.read_text(errors="replace")):
+    for block in env_blocks(brief.read_text(errors="replace")):
         if named := BRIEF_COMPOSE_LINE.search(block):
             return named[2]
     return project or None
@@ -292,7 +311,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
         "GROKBOT_LAUNCHED_AT": str(int(time.time())),  # UTC epoch seconds
     }
     if ticket and (project := compose_project(args.label, brief, args.review)):
-        environment[COMPOSE_ENV] = project
+        environment[ticket_guard.COMPOSE_ENV] = project
     if parent := os.environ.get("GROKBOT_PARENT_SESSION"):
         environment["GROKBOT_PARENT_SESSION"] = parent
     # pre_trust writes the config found here, so the tab must read the same one.
