@@ -7,6 +7,7 @@ import copy
 import importlib.util
 import json
 import os
+import plistlib
 import shlex
 import subprocess
 import sys
@@ -38,6 +39,52 @@ class HookGroup(TypedDict, total=False):
 
 class HookConfig(TypedDict):
     hooks: dict[str, list[HookGroup]]
+
+
+class ReaperScheduleTests(unittest.TestCase):
+    def install(self, platform, agents=("claude-code", "codex")):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        home = Path(folder.name) / "a home"
+        with patch.object(sys, "platform", platform):
+            first = installer.install(home, list(agents))
+            second = installer.install(home, list(agents))
+        return home, first["changed"], second["changed"]
+
+    def test_systemd_units_every_ten_minutes(self):
+        home, first, second = self.install("linux")
+        units = home / ".config/systemd/user"
+        service = (units / "rex-reaper.service").read_text()
+        script = home / ".local/share/agent-tooling/rex/reap_blocks.py"
+        self.assertTrue(script.is_file())
+        self.assertIn(f'"run" "--script" "{script}"', service)
+        self.assertIn('Environment="PATH=', service)
+        self.assertIn("OnUnitActiveSec=10min", (units / "rex-reaper.timer").read_text())
+        self.assertIn(str(units / "rex-reaper.timer"), first)
+        self.assertEqual(second, [])
+
+    def test_launch_agent_every_ten_minutes(self):
+        home, first, second = self.install("darwin")
+        path = home / "Library/LaunchAgents/com.clzmj.rex-reaper.plist"
+        agent = plistlib.loads(path.read_bytes())
+        self.assertEqual(agent["StartInterval"], 600)
+        self.assertEqual(
+            agent["ProgramArguments"][-1],
+            str(home / ".local/share/agent-tooling/rex/reap_blocks.py"),
+        )
+        self.assertIn("PATH", agent["EnvironmentVariables"])
+        self.assertIn(str(path), first)
+        self.assertEqual(second, [])
+
+    def test_codex_alone_schedules_nothing(self):
+        home, _, _ = self.install("linux", ("codex",))
+        self.assertFalse((home / ".config/systemd").exists())
+
+    def test_only_the_accounts_own_home_is_activated(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.object(installer.subprocess, "run") as run:
+                self.assertEqual(installer.schedule_reaper(Path(folder)), "")
+            run.assert_not_called()
 
 
 class InstallerTests(unittest.TestCase):

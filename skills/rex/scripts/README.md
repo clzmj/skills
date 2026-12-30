@@ -1,6 +1,6 @@
 # Rex runtime
 
-Independent uv-managed helpers for the installed Rex CLI. They cover Claude Code runs in Rex tabs (`rex-run`), the Grok Bot callback and closing a finished run's tab. [POLICY.md](POLICY.md) covers other machines and run tabs; [COORDINATION.md](COORDINATION.md) covers delegation, model roles and the session registry.
+Independent uv-managed helpers for the installed Rex CLI. They cover Claude Code runs in Rex tabs (`rex-run`), the Grok Bot callback and closing finished runs' tabs. [POLICY.md](POLICY.md) covers other machines and run tabs; [COORDINATION.md](COORDINATION.md) covers delegation, model roles and the session registry.
 
 Install from this skill with `uv run --script scripts/install_hooks.py` (optionally `--agents claude-code`). It manages Rex hooks, their coordination instruction block and, for `claude-code`, the Rex Claude subagents. Codex is dropped: a Codex host gets only the question hooks and the coordination block. Every install also removes the `rex_visible.py` and `codex_sessions.py` hooks and the "Visible terminal work" block that older installs added, after backing up each changed file. Files an older install copied into the runtime directory are left in place. The runtime runs from `~/.local/share/agent-tooling/rex`. Mutable state lives in `~/.local/state/rex-visible` (override with `REX_VISIBLE_STATE_DIR`) so skill updates preserve session bindings, receipts, and the local coordination database. Neither state nor transcripts belong in Git.
 
@@ -128,7 +128,7 @@ still reported; ticketed launches clear an inherited marker. The run needs no
 record, and `ticket_guard.py` restricts it:
 
 - `Edit`, `Write` and `NotebookEdit` are denied, so it cannot write
-  `DONE.md` and its tab is closed by hand.
+  `DONE.md`; its tab stays until the [reaper](#scheduled-reaper) or you close it.
 - `Monitor` and `PowerShell` ask for permission, and so does `Bash` unless
   `ticket_guard.read_only` recognises every command in it: a shell command can
   write files, so approve only commands that change nothing. Recognised commands
@@ -377,7 +377,42 @@ block), `background`, `not_clean_stop`, `already_attempted`, `no_done`,
 `no_stop_summary`, `resumed`, `stopped_by_hook`, `version_mismatch` (hook and
 closer from different installs), `start_failed`, `rex_unavailable`, `close_failed`, or `already_gone` (closed: no
 session holds the block). Runs without the opt-in and child Stops write none.
-A kept tab is not retried by `retry`; close it by hand.
+A kept tab is not retried by `retry`; the reaper below may still close it.
+
+### Scheduled reaper
+
+`reap_blocks.py` closes the tabs the closer above leaves behind, then removes a
+Rex session once it holds no block. It runs every 10 minutes: a systemd user
+timer (`rex-reaper.timer`), or on macOS the launchd agent `com.clzmj.rex-reaper`.
+`install_hooks.py` writes and loads it when `--agents` includes `claude-code`.
+
+```sh
+uv run --script ~/.local/share/agent-tooling/rex/reap_blocks.py --dry-run  # what and why
+```
+
+It only touches blocks with a run record, which `rex-run` writes to
+`~/.local/state/rex-visible/runs/`. Tabs opened by hand, and by a `rex-run` older
+than the reaper, have none and stay. A block closes only when all of these hold:
+
+- Every session the callback recorded on it is completed or ended, and no
+  `QUESTION.md` was written since launch.
+- The pane has exited, or shows Claude Code's input box, empty or with only its
+  gray suggestion, and a one-line footer naming no running shell, agent, task or
+  monitor. Anything else, permission prompts included, is kept.
+- A ticket run: the Linear ticket is Done or Canceled, or the PR/MR of the branch
+  checked out at launch is merged or closed at the worktree's current head, with
+  none open. A review or unticketed run: idle for 30 minutes.
+
+A failed lookup keeps the block. PR/MR state comes from the host's `gh` or `glab`
+login, so a removed worktree or a run launched on the default branch has none.
+Linear is asked only when `LINEAR_API_KEY` is in the reaper's environment; no
+installer sets it, and without it a closed ticket alone closes nothing.
+
+Each close is logged to `~/.local/state/rex/reaper.log`. To stop the reaper:
+`systemctl --user disable --now rex-reaper.timer`, or on macOS
+`launchctl bootout gui/$(id -u)/com.clzmj.rex-reaper` and delete the plist from
+`~/Library/LaunchAgents`. Reinstalling turns it on again. On Linux the timer only
+runs while the user is logged in unless lingering is on (`loginctl enable-linger`).
 
 Only the root posts `run_finished`
 (`completed` or `failed`). A root
