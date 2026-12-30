@@ -101,6 +101,8 @@ elif args[:2] == ["block", "ls"]:
         {"block_id": b, "window_id": w, "label": "shell" if shell(b) else "run",
          "flavor": "com.superlogical.terminal.shell"}
         for w, tree in state["windows"].items() for b in leaves(tree)]}
+elif args[:2] == ["client", "ls"]:
+    out = {"clients": []}
 elif args[:2] == ["window", "ls"]:
     out = {"windows": [{"window_id": w, "layers": [{"blocks": leaves(tree)}]}
                        for w, tree in state["windows"].items()]}

@@ -288,7 +288,15 @@ elif args[:2] == ["window", "ls"]:
 elif args[:2] == ["session", "inspect"]:
     path = root / "windows.json"
     windows = json.loads(path.read_text()) if path.exists() else {}
-    print(json.dumps({"windows": windows.get(args[2], [])}))
+    path = root / "active.json"
+    active = json.loads(path.read_text()) if path.exists() else {}
+    view = {"windows": windows.get(args[2], [])}
+    if args[2] in active:
+        view["active_window_id"] = active[args[2]]
+    print(json.dumps(view))
+elif args[:2] == ["client", "ls"]:
+    path = root / "clients.json"
+    print(path.read_text() if path.exists() else '{"clients": []}')
 elif args[:2] == ["block", "call"]:
     pane = world[session()][args[args.index("-b") + 1]]
     if "format" in args:
@@ -301,7 +309,12 @@ elif args[:2] == ["block", "call"]:
     else:
         print(json.dumps(pane["process"]))
 elif args[:2] == ["block", "capture"]:
-    pane = world[session()][args[args.index("-b") + 1]]
+    block = args[args.index("-b") + 1]
+    pane = world[session()][block]
+    if (root / "registers").exists():  # A run record written mid-pass.
+        runs = root / "state/runs"
+        runs.mkdir(parents=True, exist_ok=True)
+        (runs / f"{block.removeprefix('block:')}.json").write_text("{}")
     with (root / "reads").open("a") as reads:
         reads.write("everything\\n")
     sys.stdout.write(pane.get("history", "") + pane["screen"])
@@ -485,6 +498,9 @@ class CliTests(unittest.TestCase):
                         launched_at=time.time() - 7200,
                     )
                 )
+
+    def claude(self):
+        return {"process": CLAUDE, "screen": screen(GHOST)}
 
     def pr(self, state, head=None, age=3600):
         """A PR closed `age` seconds ago; recorded runs launched 7200 ago."""
@@ -751,6 +767,123 @@ class CliTests(unittest.TestCase):
         self.assertEqual(
             self.calls(), ["block close -s s1 block:coordinator", "session kill s1"]
         )
+
+    def attach(self, *sessions):
+        """An app attached to `sessions`."""
+        clients = [{"client_id": "client:app", "session_ids": list(sessions)}]
+        (self.root / "clients.json").write_text(json.dumps({"clients": clients}))
+
+    def shown(self, **sessions):
+        """Each session's active window, as (name, focused block's name)."""
+        active = {s: f"window:{window}" for s, (window, _) in sessions.items()}
+        (self.root / "active.json").write_text(json.dumps(active))
+        windows = {
+            s: [
+                {
+                    "window_id": f"window:{window}",
+                    "focused_block_id": f"block:{block}",
+                    "layers": [],
+                }
+            ]
+            for s, (window, block) in sessions.items()
+        }
+        (self.root / "windows.json").write_text(json.dumps(windows))
+
+    def terminal_run(self, name, session="s1", *, window="w", typed=7200, printed=7200):
+        """A finished run whose terminal was last typed in `typed` seconds ago."""
+        pid = 500 + len(self.rows)
+        tty = self.tty(name, 0)
+        os.utime(tty, (time.time() - typed, time.time() - printed))
+        with (self.root / "ps.txt").open("a") as table:
+            table.write(f"{pid} 1 {tty}\n")
+        process = {**CLAUDE, "child": {"invoked_path": "/x/bin/claude", "pid": pid}}
+        pane = {"process": process, "screen": screen(GHOST)}
+        self.block(name, session, pane={**pane, "window": f"window:{window}"})
+
+    def closed_blocks(self):
+        return [c.split()[-1] for c in self.calls() if c.startswith("block close")]
+
+    def test_only_the_focused_pane_of_a_session_typed_in_lately_is_kept(self):
+        self.pr("MERGED")
+        self.terminal_run("read", typed=720)
+        self.terminal_run("beside")
+        self.terminal_run("away", window="x")
+        self.terminal_run("unwatched", "s2", window="y", typed=720)
+        self.attach("s1")
+        self.shown(s1=("w", "read"), s2=("y", "unwatched"))
+        for arguments in (("--dry-run",), ()):
+            output = self.run_reaper(*arguments)
+            self.assertIn("keep block:read PER-9 focused", output)
+        self.assertEqual(
+            self.closed_blocks(), ["block:away", "block:beside", "block:unwatched"]
+        )
+
+    def test_input_anywhere_in_the_session_keeps_its_focused_pane(self):
+        self.pr("MERGED")
+        self.terminal_run("read")
+        self.terminal_run("other", window="x", typed=720, printed=60)
+        self.attach("s1")
+        self.shown(s1=("w", "read"))
+        self.assertIn("keep block:read PER-9 focused", self.run_reaper())
+        self.assertEqual(self.closed_blocks(), [])
+
+    def test_a_focused_pane_reaps_after_15_minutes_without_input(self):
+        self.pr("MERGED")
+        self.terminal_run("read", typed=1200)
+        self.terminal_run("printing", window="x", typed=1200, printed=60)
+        self.world["s1"]["block:gone"] = {"process": EXITED, "screen": ""}
+        self.attach("s1")
+        self.shown(s1=("w", "read"))
+        self.run_reaper()
+        self.assertEqual(self.closed_blocks(), ["block:read"])
+
+    def test_the_focused_pane_is_kept_when_input_cannot_be_told(self):
+        self.pr("MERGED")
+        self.block("done", pane={**self.claude(), "window": "window:w"})
+        self.attach("s1")
+        self.shown(s1=("w", "done"))
+        self.assertIn("keep block:done PER-9 focused", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+
+    def test_the_home_window_is_kept(self):
+        self.pr("MERGED")
+        self.block("done", pane={**self.claude(), "window": "window:home"})
+        home = {"window_id": "window:home", "label": "home", "layers": []}
+        self.windows("s1", home)
+        self.assertIn("keep block:done PER-9 home_window", self.run_reaper())
+        del self.world["s1"]["block:done"]
+        self.rows.clear()
+        self.run_reaper()
+        self.assertIn("keep window:home home_window", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+
+    def test_the_callers_window_is_kept(self):
+        self.pr("MERGED")
+        self.block("done", pane={**self.claude(), "window": "window:mine"})
+        self.world["s1"]["block:me"] = {
+            "process": {},
+            "screen": "",
+            "window": "window:mine",
+        }
+        self.env["REX_BLOCK"] = "block:me"
+        self.assertIn("keep block:done PER-9 caller_window", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+
+    def test_unreadable_focus_keeps(self):
+        self.pr("MERGED")
+        self.block("done")
+        (self.root / "clients.json").write_text("[]")
+        self.assertIn("keep block:done error", self.run_reaper())
+        # Attached, but Rex does not say which window the session shows.
+        self.attach("s1")
+        self.assertIn("keep block:done error", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+
+    def test_a_run_recorded_during_the_pass_keeps_its_block(self):
+        self.orphan("new")
+        (self.root / "registers").touch()
+        self.assertIn("keep block:new orphan not_finished", self.run_reaper())
+        self.assertEqual(self.calls(), [])
 
     def test_a_shell_running_a_foreground_job_is_kept(self):
         self.orphan("ctrl")

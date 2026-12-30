@@ -29,11 +29,12 @@ from typing import Any
 
 import grokbot_callback as callback
 import idle_shell
+import rex_autoclose
 import rex_balance
 import rex_client as rex
 import rex_layout
 import rex_run
-from idle_shell import SHELL_FLAVOR, SHELL_LABEL, terminal
+from idle_shell import SHELL_FLAVOR, SHELL_LABEL, Terminal, terminal
 from run_records import RunKind, RunRecord, load_records, record_path, save_record
 
 __all__ = ["RunKind", "RunRecord", "save_record"]
@@ -42,6 +43,7 @@ IDLE_SECONDS = 30 * 60  # For runs that no ticket or PR can finish.
 DONE_IDLE_SECONDS = 10 * 60  # A ticket run's last reply may still be being read.
 ORPHAN_IDLE_SECONDS = 60 * 60  # No input or output on an unrecorded shell.
 EXITED_IDLE_SECONDS = 30 * 60  # Since the reaper first saw the pane exited.
+FOCUS_INPUT_SECONDS = 15 * 60  # Typed in this lately, a focused pane is being read.
 TERMINAL_FLAVOR_PREFIX = "com.superlogical.terminal."
 # Where Rex starts reading: the screen as it is now, none of the scrollback.
 LIVE_SCREEN = {"tag": "active", "x": 0, "y": 0}
@@ -91,6 +93,9 @@ class Reason(StrEnum):
     WORK_DONE = "work_done"  # Ticket closed, or PR/MR merged or closed.
     IDLE = "idle"  # Review or unticketed run, long idle.
     NOT_FINISHED = "not_finished"
+    FOCUSED = "focused"
+    HOME_WINDOW = "home_window"
+    CALLER_WINDOW = "caller_window"
     QUESTION = "question"
     BUSY = "busy"
     UNSENT = "unsent_text"
@@ -382,16 +387,23 @@ def local_block(session: str, block: str) -> Block | None:
     return find_block(list_blocks(session, "--local"), block)
 
 
-def terminal_idle(session: str, block: str) -> float | None:
-    """Seconds since the block's terminal was read or written, when it can be told."""
-    child = read_process(session, block).child
+def terminal_of(session: str, block: str, process: Process) -> Terminal | None:
+    """The block's terminal, when it is on this host and can be seen."""
+    child = process.child
     if not child or not child.pid or not local_block(session, block):
         return None
-    found = terminal(child.pid)
-    return found[1] if found else None
+    return terminal(child.pid)
+
+
+def terminal_idle(session: str, block: str) -> float | None:
+    """Seconds since the block's terminal was read or written, when it can be told."""
+    found = terminal_of(session, block, read_process(session, block))
+    return found.idle_seconds if found else None
 
 
 def observe_unrecorded(session: str, block: str, sightings: "Sightings") -> Verdict:
+    if record_path(block).exists():  # A run registered since the blocks were listed.
+        return Verdict(False, Reason.NOT_FINISHED)
     listed = find_block(list_blocks(session), block)
     terminal_block = listed and listed.flavor.startswith(TERMINAL_FLAVOR_PREFIX)
     if terminal_block and read_process(session, block).exited:
@@ -416,8 +428,8 @@ def observe_shell(session: str, block: str) -> Verdict:
     found = terminal(process.child.pid)
     if not found:
         return Verdict(False, Reason.UNREADABLE)
-    jobs, idle = found
-    return decide_shell(jobs, live_screen(session, block, ScreenFormat.TEXT), idle)
+    text = live_screen(session, block, ScreenFormat.TEXT)
+    return decide_shell(found.jobs, text, found.idle_seconds)
 
 
 # --- Lookups ------------------------------------------------------------------
@@ -641,6 +653,51 @@ def window_ids(session: str) -> list[str]:
     return [window["window_id"] for window in windows]
 
 
+def recent_input(session: str) -> bool:
+    """Whether somebody typed in the session lately; what cannot be told counts."""
+    for block in list_blocks(session):
+        if not block.flavor.startswith(TERMINAL_FLAVOR_PREFIX):
+            continue
+        process = read_process(session, block.block_id)
+        if process.exited:
+            continue  # Nothing reads its input.
+        found = terminal_of(session, block.block_id, process)
+        if not found or found.input_idle_seconds < FOCUS_INPUT_SECONDS:
+            return True
+    return False
+
+
+def being_read(session: str, view: dict[str, Any], window: str, block: str) -> bool:
+    """The focused pane of an attached session's active window, typed in lately.
+
+    Rex tells which sessions a client is attached to, not what it displays.
+    """
+    clients = rex.rex_json(["client", "ls", "--json"])["clients"]
+    if not any(session in client.get("session_ids", []) for client in clients):
+        return False
+    if window != view["active_window_id"]:
+        return False
+    shown = next(w for w in view["windows"] if w["window_id"] == window)
+    return block == shown["focused_block_id"] and recent_input(session)
+
+
+def protection(session: str, window: str | None, block: str | None) -> Reason | None:
+    """Why this window, or a pane in it, stays whatever its verdict."""
+    if window is None:
+        return None
+    view = rex.rex_json(["session", "inspect", session, "--json"])
+    if any(
+        w["window_id"] == window and w.get("label") == rex_autoclose.HOME_WINDOW
+        for w in view["windows"]
+    ):
+        return Reason.HOME_WINDOW
+    if (own := os.environ.get("REX_BLOCK")) and window_of(session, own) == window:
+        return Reason.CALLER_WINDOW
+    if block and being_read(session, view, window, block):
+        return Reason.FOCUSED
+    return None
+
+
 def rebalance(session: str, window: str) -> None:
     """The panes left behind share the room evenly. The close already happened."""
     try:
@@ -665,15 +722,17 @@ def settle(
     session: str,
     dry_run: bool,
     block: str | None = None,
+    empty_window: str | None = None,
 ) -> bool:
     """Act on a verdict; whether the close happened."""
-    window = None
     if verdict.close and not dry_run:
         if block:
-            window = window_of(session, block)
             save_scrollback(session, block)
         # Looked at again, as close to the close as it gets: lookups take a while.
         verdict = recheck()
+    window = window_of(session, block) if verdict.close and block else None
+    if verdict.close and (kept := protection(session, window or empty_window, block)):
+        verdict = Verdict(False, kept)
     if not verdict.close:
         print(f"keep {name} {verdict.reason}")
         return False
@@ -791,6 +850,7 @@ def reap_window(window: str, session: str, dry_run: bool, seen: Sightings) -> No
         ("window", "close", "-s", session, window),
         session,
         dry_run,
+        empty_window=window,
     )
 
 

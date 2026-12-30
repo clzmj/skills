@@ -79,8 +79,15 @@ def untouched_process(process: dict[str, Any]) -> bool:
     )
 
 
-def terminal(pid: int) -> tuple[bool, float] | None:
-    """Whether anything else uses the shell's terminal, and its idle seconds."""
+@dataclass(frozen=True, slots=True)
+class Terminal:
+    jobs: bool  # Anything but the shell itself uses it.
+    idle_seconds: float  # Since it was read or written.
+    input_idle_seconds: float  # Since its input was read.
+
+
+def terminal(pid: int) -> Terminal | None:
+    """What the process table and the device tell of the process's terminal."""
     table = subprocess.run(
         ["ps", "-A", "-o", "pid=,ppid=,tty="],
         capture_output=True,
@@ -99,7 +106,9 @@ def terminal(pid: int) -> tuple[bool, float] | None:
         for found, parent, other in rows
     )
     status = (Path("/dev") / tty).stat()  # Read and written: typed and printed.
-    return jobs, time.time() - max(status.st_atime, status.st_mtime)
+    now = time.time()
+    idle = now - max(status.st_atime, status.st_mtime)
+    return Terminal(jobs, idle, now - status.st_atime)
 
 
 def jobless(session: str, block: str, pid: int | None) -> bool:
@@ -109,7 +118,7 @@ def jobless(session: str, block: str, pid: int | None) -> bool:
     if not pid or block not in {row["block_id"] for row in local["blocks"]}:
         return False
     found = terminal(pid)
-    return found is not None and not found[0]
+    return found is not None and not found.jobs
 
 
 def session_emptied(

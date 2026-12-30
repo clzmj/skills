@@ -22,7 +22,7 @@ class FakeRex:
         """name -> (session, process, screen)."""
         self.blocks = blocks
         self.closed = []
-        self.terminal = (False, 0.0)  # (has jobs, idle seconds); None: unknown.
+        self.terminal = idle_shell.Terminal(False, 0.0, 0.0)  # None: unknown.
 
     def rex_json(self, arguments):
         if arguments[0] == "ls":
@@ -118,7 +118,7 @@ class Cleanup(unittest.TestCase):
         fake = self.patched(
             FakeRex(default=("s1", IDLE, PROMPT), run=("s1", {}, "claude"))
         )
-        for fake.terminal in ((True, 0.0), None):
+        for fake.terminal in (idle_shell.Terminal(True, 0.0, 0.0), None):
             idle_shell.close_after_run("s1", "run")
         self.assertEqual(fake.closed, [])
 

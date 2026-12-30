@@ -506,6 +506,24 @@ run launched on the default branch has none.
 `LINEAR_API_KEY`, by design, so a ticket that is Done with no merged or closed
 PR/MR closes nothing. The reaper asks Linear only if that variable is set.
 
+#### What stays whatever its verdict
+
+These override every rule above and below, are checked right before the close,
+and keep the block if they cannot be read:
+
+- `home_window`: a window labelled `home`, and every pane in it.
+- `caller_window`: the window of the pane the reaper was run from (`REX_BLOCK`).
+  The timer runs from none.
+- `focused`: the focused pane of the active window, in a session that a client is
+  attached to and that was typed in during the last 15 minutes. Its neighbours
+  and every other tab close as usual.
+
+Rex does not say what each client is displaying, only which sessions it is
+attached to, hence the 15 minutes. Typing is read from the terminals of the
+session on the server's host. If one with a running program cannot be read, the
+session counts as typed in. Reading without typing for longer than that does not
+keep a pane; its scrollback is still saved.
+
 #### Orphan shells
 
 A block with no run record and a running program closes only when it is an idle
