@@ -48,6 +48,8 @@ LIVE_SCREEN = {"tag": "active", "x": 0, "y": 0}
 SHELL_LABEL = "shell"  # Rex's default: a renamed block is somebody's.
 ZSH_NAMES = frozenset({"zsh", "-zsh"})  # Process names of a zsh.
 LOGIN_ZSH = ("login", "/bin/zsh")  # A process name and the executable behind it.
+MAC_LOGIN = ("login", "/usr/bin/login")  # What a Mac tab starts, to run the shell.
+MAC_SHELL = ("zsh", "-zsh")  # The name and argv0 of that login shell.
 # A whole line that is only a prompt: anything typed after it, a continuation
 # prompt or an unknown theme does not match, and keeps the shell.
 BARE_PROMPT = re.compile(r"[▲❯]|(?:(?:[\w.-]+@[\w.-]+ ~ |[\w.-]+)?%)")
@@ -168,6 +170,7 @@ class Process:
     child: Running | None
     foreground: Running | None
     home: str
+    ancestors: tuple[int, ...]  # From foreground's parent up to child; else empty.
 
     @classmethod
     def parse(cls, reply: dict[str, Any]) -> "Process":
@@ -176,6 +179,7 @@ class Process:
             Running.parse(reply.get("child")),
             Running.parse(reply.get("foreground")),
             reply.get("home") or "",
+            tuple(found.get("pid", 0) for found in reply.get("ancestors") or ()),
         )
 
     @property
@@ -214,14 +218,20 @@ def decide(facts: Facts) -> Verdict:
 
 
 def shell_process(process: Process) -> Reason:
-    """ORPHAN when the zsh the terminal started itself holds it, at home."""
+    """ORPHAN when the terminal's default zsh itself holds it, at home."""
     child, foreground = process.child, process.foreground
     if process.ended or not child or not foreground:
         return Reason.UNREADABLE
+    if (child.name, child.path) == MAC_LOGIN:  # The zsh is login's child.
+        if len(process.ancestors) > 1:
+            return Reason.FOREGROUND_JOB
+        shell = (foreground.name, foreground.argv0)
+        if process.ancestors != (child.pid,) or shell != MAC_SHELL:
+            return Reason.NOT_DEFAULT_SHELL
     # Some report a zsh under the name of login: its executable tells.
-    if child.name not in ZSH_NAMES and (child.name, child.path) != LOGIN_ZSH:
+    elif child.name not in ZSH_NAMES and (child.name, child.path) != LOGIN_ZSH:
         return Reason.NOT_DEFAULT_SHELL
-    if foreground.pid != child.pid:
+    elif foreground.pid != child.pid:
         return Reason.FOREGROUND_JOB
     if not process.home or foreground.cwd != process.home:
         return Reason.NOT_HOME
@@ -375,8 +385,11 @@ class Terminal:
     input_idle_seconds: float  # Since its input was read.
 
 
-def terminal(pid: int) -> Terminal | None:
-    """What the process table and the device tell of the process's terminal."""
+def terminal(pid: int, starter: int | None = None) -> Terminal | None:
+    """What the process table and the device tell of the process's terminal.
+
+    `starter` is what runs the shell there, login on a Mac: not one of its jobs.
+    """
     table = subprocess.run(
         ["ps", "-A", "-o", "pid=,ppid=,tty="],
         capture_output=True,
@@ -391,7 +404,7 @@ def terminal(pid: int) -> Terminal | None:
         return None
     # Children are its jobs, stopped ones too; the terminal catches disowned ones.
     jobs = any(
-        parent == pid or (other == tty and found != pid)
+        parent == pid or (other == tty and found not in (pid, starter))
         for found, parent, other in rows
     )
     status = (Path("/dev") / tty).stat()  # Read and written: typed and printed.
@@ -465,8 +478,9 @@ def observe_shell(session: str, block: str) -> Verdict:
     process = read_process(session, block)
     if (reason := shell_process(process)) != Reason.ORPHAN:
         return Verdict(False, reason)
-    assert process.child  # An ORPHAN shell_process has one.
-    found = terminal(process.child.pid)
+    assert process.child and process.foreground  # An ORPHAN shell_process has both.
+    # The shell is in the foreground; the terminal's child may be what runs it.
+    found = terminal(process.foreground.pid, process.child.pid)
     if not found:
         return Verdict(False, Reason.UNREADABLE)
     text = live_screen(session, block, ScreenFormat.TEXT)
