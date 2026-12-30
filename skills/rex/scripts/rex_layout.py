@@ -27,7 +27,6 @@ GRID_ENV = "REX_GRID"
 CONFIG = Path(".config/agent-tooling/rex-layout.toml")
 CONFIG_GRID_KEY = "grid"
 GROUP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-BLOCK_PREFIX = "block:"
 WINDOW_PREFIX = "window:"
 ATTEMPTS = 3
 # Every launch: the focus stays put and a finished terminal stays readable.
@@ -120,18 +119,17 @@ def resolve_grid(flag: str | None) -> Grid:
 
 def grid_split(columns: list[list[str]], grid: Grid) -> Split | None:
     """The next pane of a window: a new column, else a row. None when full."""
-    # Splitting right is a full-height column only while no column has rows.
-    if len(columns) < grid.columns and all(len(column) == 1 for column in columns):
-        return Split(columns[-1][0], Direction.RIGHT)
+    if len(columns) < grid.columns:
+        # A pane alone in its column is full height: splitting it right is a column.
+        for column in reversed(columns):
+            if len(column) == 1:
+                return Split(column[0], Direction.RIGHT)
+        # Rex splits panes, not columns: split the last column's top pane right,
+        # then move the rest back under it, so the new pane is a column of its own.
+        top, *rest = columns[-1]
+        return Split(top, Direction.RIGHT, tuple(rest))
     short = min(columns, key=len)  # The leftmost of the shortest.
-    if len(short) < grid.rows:
-        return Split(short[-1], Direction.BELOW)
-    if len(columns) >= grid.columns:
-        return None
-    # Rex splits panes, not columns: split the last column's top pane right, then
-    # move the rest back under it, which leaves the new pane a column of its own.
-    top, *rest = columns[-1]
-    return Split(top, Direction.RIGHT, tuple(rest))
+    return Split(short[-1], Direction.BELOW) if len(short) < grid.rows else None
 
 
 def beside_split(anchor: str, width: float, height: float, grid: Grid) -> Split:
@@ -161,7 +159,7 @@ def _try_balance(session: str, window_id: str) -> bool:
 
 
 def same_block(block: str, asked: str) -> bool:
-    return block.removeprefix(BLOCK_PREFIX) == asked.removeprefix(BLOCK_PREFIX)
+    return block.removeprefix(rex.BLOCK_PREFIX) == asked.removeprefix(rex.BLOCK_PREFIX)
 
 
 def groups_dir() -> Path:
@@ -361,7 +359,7 @@ def carry(session: str, split: Split) -> None:
     try:
         for block in split.carry:
             subprocess.run(
-                [*rex.rex_cli(), "move", "-s", session, block, "below", above],
+                [*rex.rex_cli(), "move", "-s", session, block, Direction.BELOW, above],
                 capture_output=True,
                 check=True,
                 timeout=10,
@@ -410,7 +408,7 @@ def place(request: Request) -> Placed:
     name = owner or request.group
     loose = None  # The record for a --beside window outside any group.
     if name is None and request.beside:
-        bare = request.beside.removeprefix(BLOCK_PREFIX)
+        bare = request.beside.removeprefix(rex.BLOCK_PREFIX)
         loose = BESIDE_PREFIX + re.sub(r"[^A-Za-z0-9-]", "", bare)[:64]
     with group_lock(name or loose):
         group = load_group(name) if name else None

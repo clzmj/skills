@@ -287,16 +287,20 @@ class LauncherTests(Sandbox):
     def test_each_ticketed_run_gets_its_own_compose_project(self):
         write_record(self.home)
         script = self.home / "state" / f"rex-run-{TASK}.sh"
-        for brief, exported in (
-            ("do it", True),
-            ("The COMPOSE_PROJECT_NAME variable matters.", True),
-            ("export COMPOSE_PROJECT_NAME=shared\n", False),
+        for brief, project in (
+            ("do it", "demotask"),
+            ("Never run `COMPOSE_PROJECT_NAME=prose docker compose down`.", "demotask"),
+            ("export COMPOSE_PROJECT_NAME=prose\n", "demotask"),
+            ("```sh\nCOMPOSE_PROJECT_NAME=example\n```\n", "demotask"),
+            ("```env\nCOMPOSE_PROJECT_NAME=$OTHER\n```\n", "demotask"),
+            ("```env\nA=1\nexport COMPOSE_PROJECT_NAME=shared\n```\n", "shared"),
+            ('```env\nCOMPOSE_PROJECT_NAME="my_db-2"\n```\n', "my_db-2"),
         ):
             with self.subTest(brief=brief):
                 self.brief.write_text(brief)
                 self.assertEqual(self.launch().returncode, 0)
-                line = "export COMPOSE_PROJECT_NAME=demotask\n"
-                self.assertEqual(line in script.read_text(), exported)
+                line = f"export COMPOSE_PROJECT_NAME={project}\n"
+                self.assertIn(line, script.read_text())
 
     def test_review_and_no_pr_and_model_override(self):
         write_record(self.home)
@@ -594,8 +598,28 @@ class ReviewWriteTests(Sandbox):
             ("COMPOSE_PROJECT_NAME=per57 docker compose down -v", True),
             ("unset COMPOSE_PROJECT_NAME && docker compose down -v", True),
             ("env -u COMPOSE_PROJECT_NAME docker compose down -v", True),
+            ("docker compose -pper57 down -v", True),
+            ("docker compose -p per57 exec db psql", True),
+            ("docker compose exec -p per57 db psql", True),
+            ("docker-compose -f a.yml -p per57 exec db ls", True),
+            ("cd x\ndocker --context c compose -p per57 down", True),
+            ("true && (docker compose -p per57 down)", True),
+            ("bash -lc 'docker compose -p per57 down -v'", True),
+            ('echo "$(docker compose -p per57 down -v)"', True),
+            ("export COMPOSE_PROJECT_NAME=per57; docker compose down -v", True),
+            ("env -i PATH=$PATH docker compose down -v", True),
+            ("env --unset=COMPOSE_PROJECT_NAME docker compose down -v", True),
+            ("docker compose -p per57 down # it's unparseable", True),
             ("docker compose down -v", False),
+            ("docker compose -p per57_review_1 exec db ls", False),
+            ('docker compose -p "$COMPOSE_PROJECT_NAME" exec db ls', False),
+            ("COMPOSE_PROJECT_NAME=per57_review_1 docker compose exec db ls", False),
+            ("docker compose exec db psql -p 5432", False),
+            ("docker compose exec -u root db psql -p 5432", False),
+            ('docker compose run -p "8080:80" web', False),
             ("docker compose run -p 8080:80 web", False),
+            ("grep -n 'COMPOSE_PROJECT_NAME=' rex_run.py", False),
+            ("git log --grep compose -p", False),
             ("echo $COMPOSE_PROJECT_NAME", False),
         ):
             data = {
@@ -604,7 +628,10 @@ class ReviewWriteTests(Sandbox):
                 "tool_input": {"command": command},
             }
             with self.subTest(command=command):
-                result = self.call("Bash", "", raw=json.dumps(data), **self.session)
+                own = {"COMPOSE_PROJECT_NAME": "per57_review_1"}
+                result = self.call(
+                    "Bash", "", raw=json.dumps(data), **self.session, **own
+                )
                 self.assertEqual("deny" in result.stdout, blocked, result.stderr)
 
     def test_writes_inside_the_directory_are_allowed(self):

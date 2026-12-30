@@ -60,7 +60,29 @@ DEFAULT_MAX_AGE_HOURS = 24.0
 CLOCK_SKEW = timedelta(minutes=5)
 SHELL_TOOL = "Bash"
 # A review naming another Compose project could `down -v` the reviewed run's volumes.
-# A guard against accidents, not a sandbox. "-p 8080:80" publishes a port.
+# A guard against accidents, not a sandbox.
+COMPOSE_ENV = "COMPOSE_PROJECT_NAME"
+SHELL_PUNCTUATION = "();<>|&`\n"
+COMMAND_BREAKS = frozenset(";|&()`\n")  # Redirections stay inside their command.
+# Words that may stand before a command, with its assignments and flags.
+COMMAND_PREFIXES = frozenset(
+    "command declare env exec export local nohup readonly sudo time typeset".split()
+)
+SHELL_NAMES = frozenset({"bash", "sh", "zsh"})
+ENV_CLEARS = frozenset({"-", "-i", "--ignore-environment"})
+PROJECT_FLAGS = ("-p", "--project-name")
+# Compose options before the subcommand whose value is the next word.
+COMPOSE_VALUE_FLAGS = frozenset(
+    "-f --file --profile --env-file --project-directory --ansi --parallel --progress".split()
+)
+# `exec` and `run` options whose value is the next word; the service follows them.
+CONTAINER_VALUE_FLAGS = frozenset(
+    "-e --env -u --user -w --workdir --index --name --entrypoint -l --label -v --volume".split()
+)
+CONTAINER_COMMANDS = ("exec", "run")
+PUBLISH_FLAGS = ("-p", "--publish")  # Of `run`; to `exec`, -p is the project.
+# For a command that cannot be split into words: any override, however placed.
+# "-p 8080:80" publishes a port.
 COMPOSE_OVERRIDE = re.compile(
     r"COMPOSE_PROJECT_NAME=|(?:\bunset|\s-u)\s+COMPOSE_PROJECT_NAME"
     r"|\bcompose\b[^|;&\n]*\s(?:-p|--project-name)(?![\s=]*[\d.]+:)"
@@ -381,6 +403,93 @@ def unsafe_review_output(directory: Path) -> bool:
     )
 
 
+def shell_commands(command: str) -> list[list[str]]:
+    """The words of each command in a line or script. Raises if quotes don't close."""
+    lexer = shlex.shlex(
+        command.replace("\\\n", " "), posix=True, punctuation_chars=SHELL_PUNCTUATION
+    )
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    commands: list[list[str]] = [[]]
+    for word in lexer:
+        if set(word) <= COMMAND_BREAKS:
+            commands.append([])
+        else:
+            commands[-1].append(word)
+    return [words for words in commands if words]
+
+
+def _compose_projects(words: list[str]) -> list[str]:
+    """The projects named by the flags of a `docker compose` call's words."""
+    named = []
+    subcommand = None
+    rest = iter(words)
+    for word in rest:
+        flag, joined, value = word.partition("=")
+        if subcommand == "run" and flag in PUBLISH_FLAGS:
+            if not joined:
+                next(rest, None)
+        elif flag in PROJECT_FLAGS:
+            named.append(value if joined else next(rest, ""))
+        elif word.startswith("-p") and subcommand != "run":
+            named.append(word[2:])
+        elif word.startswith("-"):
+            takes = (
+                CONTAINER_VALUE_FLAGS
+                if subcommand in CONTAINER_COMMANDS
+                else COMPOSE_VALUE_FLAGS
+            )
+            if word in takes:
+                next(rest, None)
+        elif subcommand is None:
+            subcommand = word
+        elif subcommand in CONTAINER_COMMANDS:
+            break  # The service: what follows is the container's own command.
+    return named
+
+
+def leaves_compose_project(command: str, own: str) -> bool:
+    """Whether a command names a Compose project other than the run's own."""
+    allowed = {own, f"${COMPOSE_ENV}", f"${{{COMPOSE_ENV}}}"}
+    try:
+        commands = shell_commands(command)
+    except ValueError:
+        return bool(COMPOSE_OVERRIDE.search(command))
+    cleared = False
+    for words in commands:
+        names = [Path(word).name for word in words]
+        for word in words:
+            name, assigned, value = word.partition("=")
+            if name == COMPOSE_ENV and assigned and value not in allowed:
+                return True
+            if not (assigned or word.startswith("-") or word in COMMAND_PREFIXES):
+                break  # The command itself: later words are only its arguments.
+        if names[0] in ("unset", "env") and any(
+            word in (COMPOSE_ENV, f"-u{COMPOSE_ENV}", f"--unset={COMPOSE_ENV}")
+            for word in words
+        ):
+            return True
+        cleared = names[0] == "env" and not ENV_CLEARS.isdisjoint(words)
+        for index, name in enumerate(names):
+            if name == "docker-compose" or (
+                name == "compose" and "docker" in names[:index]
+            ):
+                projects = _compose_projects(words[index + 1 :])
+                if cleared or any(project not in allowed for project in projects):
+                    return True
+            # A command inside a command: `sh -c '…'` or "$(…)".
+            nested = None
+            if name in SHELL_NAMES and index + 2 < len(words):
+                if re.fullmatch(r"-[a-z]*c", words[index + 1]):
+                    nested = words[index + 2]
+            elif "$(" in words[index] or "`" in words[index]:
+                nested = words[index]
+            if nested and nested != command and leaves_compose_project(nested, own):
+                return True
+    return False
+
+
 def review_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
     """Why a review run may not make this tool call, or None. Raises on malformed input."""
     output = environment.get(REVIEW_OUTPUT_ENV, "")
@@ -388,7 +497,8 @@ def review_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
         return None
     tool = data["tool_name"]
     if tool == SHELL_TOOL:
-        if COMPOSE_OVERRIDE.search(data["tool_input"].get("command", "")):
+        command = data["tool_input"].get("command", "")
+        if leaves_compose_project(command, environment.get(COMPOSE_ENV, "")):
             return "Blocked: a review run keeps its own Compose project."
         return None
     if tool not in tuple(FileTool):

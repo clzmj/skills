@@ -430,7 +430,7 @@ class LaunchScriptTests(Home):
 
     def test_every_review_gets_a_compose_project_of_its_own(self):
         brief = self.directory("named") / "brief.md"
-        brief.write_text("COMPOSE_PROJECT_NAME=per57")
+        brief.write_text("```env\nCOMPOSE_PROJECT_NAME=per57\n```\n")
         with patch.object(rex_run.rex, "STATE", self.home / "state"):
             plain = self.home / "plain.md"
             plain.write_text("x")

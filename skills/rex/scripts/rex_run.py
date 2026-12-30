@@ -45,7 +45,12 @@ CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
 LOCK_WAIT_SECONDS = 3.0
 COMPOSE_ENV = "COMPOSE_PROJECT_NAME"
 REBALANCE_FLAG = "--rebalance"
-BRIEF_SETS_COMPOSE = re.compile(rf"\b{COMPOSE_ENV}=[\"']?[\w$]")
+# The brief's env block is a ```env fence; a name in prose or an example is not read.
+BRIEF_ENV_BLOCK = re.compile(r"^```env[ \t]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
+BRIEF_COMPOSE_LINE = re.compile(
+    rf"^(?:export )?{COMPOSE_ENV}=([\"']?)([a-z0-9][a-z0-9_-]*)\1[ \t]*$",
+    re.MULTILINE,
+)
 
 
 def model_for(role: str, override: str | None) -> claude_models.ClaudeModel:
@@ -220,7 +225,7 @@ def review_number(project: str) -> int:
 
 
 def compose_project(label: str, brief: Path, review: bool) -> str | None:
-    """A Compose project of the run's own, unless the brief names one.
+    """The run's Compose project: the brief's env block's, else one of its own.
 
     Worktrees of a repo otherwise share the compose file's name, and one run's
     `down -v` wipes another's volumes. A review always gets its own, whatever the
@@ -231,8 +236,9 @@ def compose_project(label: str, brief: Path, review: bool) -> str | None:
     if review:
         project = project or "run"
         return f"{project}-review-{review_number(project)}"
-    if BRIEF_SETS_COMPOSE.search(brief.read_text(errors="replace")):
-        return None
+    for block in BRIEF_ENV_BLOCK.findall(brief.read_text(errors="replace")):
+        if named := BRIEF_COMPOSE_LINE.search(block):
+            return named[2]
     return project or None
 
 
@@ -515,6 +521,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--reason requires --no-ticket")
     if args.group is not None and not rex_layout.GROUP_NAME.fullmatch(args.group):
         parser.error("--group takes letters, digits, '.', '_' and '-', up to 64")
+    if args.beside == "":  # An unset shell variable.
+        parser.error("--beside needs a block id")
     if args.group or args.beside:
         try:
             args.grid = rex_layout.resolve_grid(args.grid)

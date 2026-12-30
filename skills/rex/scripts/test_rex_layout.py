@@ -406,6 +406,15 @@ class LayoutCli(unittest.TestCase):
             self.assertEqual(call[call.index("-c") + 1], str(self.home))
             self.assertEqual(call[-3:-1], ["--", "/bin/sh"])
 
+    def test_columns_5_and_6_free_means_no_stacking(self):
+        runs = [self.launch("--group", "g")["block_id"] for _ in range(4)]
+        self.launch("--beside", runs[0])  # Narrow by now: goes below.
+        for columns in (5, 6):
+            self.launch("--group", "g")
+            self.assert_even()
+            [panes] = self.windows().values()
+            self.assertEqual(len({round(x, 3) for x, *_ in panes.values()}), columns)
+
     def test_refills_stay_even_after_panes_close(self):
         ids = [self.launch("--group", "g")["block_id"] for _ in range(9)]
         self.close(ids[1], ids[7], ids[3])
@@ -545,6 +554,7 @@ class LayoutCli(unittest.TestCase):
             (["--group", "g"], {"REX_GRID": "6"}),
             (["--group", "../g"], {}),
             (["--grid", "2x2"], {}),
+            (["--beside", ""], {}),  # An unset shell variable.
         ):
             with self.subTest(extra=extra, environment=environment):
                 self.assertEqual(self.run_cli(*extra, **environment).returncode, 2)
@@ -614,9 +624,15 @@ class LayoutCli(unittest.TestCase):
 
 
 class GridSplit(unittest.TestCase):
-    def test_a_column_that_lost_its_top_row_still_gets_rows_first(self):
-        split = rex_layout.grid_split([["a", "b"], ["c"]], Grid(3, 2))
-        self.assertEqual(split, rex_layout.Split("c", Direction.BELOW))
+    def test_a_free_column_is_filled_before_any_stacking(self):
+        # A one-pane column splits right; without one, a column is carried over.
+        for columns, expected in (
+            ([["a", "b"], ["c"]], rex_layout.Split("c", Direction.RIGHT)),
+            ([["a"], ["b", "c"]], rex_layout.Split("a", Direction.RIGHT)),
+            ([["a", "b"]], rex_layout.Split("a", Direction.RIGHT, ("b",))),
+        ):
+            with self.subTest(columns=columns):
+                self.assertEqual(rex_layout.grid_split(columns, Grid(3, 2)), expected)
 
     def test_full_grid_has_no_split(self):
         self.assertIsNone(rex_layout.grid_split([["a"]], Grid(1, 1)))

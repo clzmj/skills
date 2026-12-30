@@ -199,12 +199,12 @@ def close_after_run(session: str, run_block: str) -> None:
     others = [block for block in found if block.block_id != run_block]
     if len(others) == len(found) or not all(untouched(session, b) for b in others):
         return
-    caller = os.environ.get("REX_BLOCK", "").removeprefix("block:")
+    caller = os.environ.get("REX_BLOCK", "").removeprefix(rex.BLOCK_PREFIX)
     kept: set[str] = set()
     for window in rex.rex_json(["session", "inspect", session, "--json"])["windows"]:
         panes = [b["block_id"] for layer in window["layers"] for b in layer["blocks"]]
         if window.get("label") == HOME_WINDOW or caller in {
-            pane.removeprefix("block:") for pane in panes
+            pane.removeprefix(rex.BLOCK_PREFIX) for pane in panes
         }:
             kept.update(panes)
     for block in others:

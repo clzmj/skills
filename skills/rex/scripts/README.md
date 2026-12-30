@@ -60,10 +60,12 @@ It prints `{window_id, block_id, ticket}`.
 
 Every ticketed run gets `COMPOSE_PROJECT_NAME`: the label in lowercase without
 dashes, so `docker compose down -v` in one worktree cannot wipe another's
-volumes. A brief with a `COMPOSE_PROJECT_NAME=...` line keeps rex-run from
-setting it. A review always gets its own, `<name>-review-<n>`, and its Bash
-commands may not name another project (a guard against accidents, not a
-sandbox).
+volumes. To choose the name, give the brief a fenced `env` block with a
+`COMPOSE_PROJECT_NAME=name` line (`export` optional); a mention anywhere else is
+ignored. A review always gets its own, `<name>-review-<n>`. Its Bash commands
+may run `docker compose`, `exec` included, only against that project: naming
+another, unsetting the variable or `env -i` before compose is blocked (a guard
+against accidents, not a sandbox).
 
 So that no dialog stops the run, `rex-run` records trust in `~/.claude.json`
 (`$CLAUDE_CONFIG_DIR/.claude.json` if that is set) before the tab opens. Claude
@@ -115,11 +117,12 @@ rex-run --ticket PER-7 --label <task id> --role review --review \
 ```
 
 - `--group NAME` (letters, digits, `.`, `_`, `-`): the first run opens a window
-  titled `NAME`. Later runs split it: columns first, then rows under them, left
-  to right. When every column is full but there are fewer than the grid allows,
-  as after a column closed, the last column's top pane is split right and the
-  rest are moved back under it (`rex move`). Only a full grid is followed by
-  `NAME (2)`, and so on.
+  titled `NAME`. Later runs split it: columns first, one pane each, and only
+  when the grid has all its columns are rows added under them, left to right. A
+  missing column is made by splitting a pane that is alone in its column; if
+  there is none, the last column's top pane is split right and the rest are
+  moved back under it (`rex move`). Only a full grid is followed by `NAME (2)`,
+  and so on.
 - `--grid CxR` sets the most columns and rows. Precedence: `--grid`, `REX_GRID`,
   `grid = "CxR"` in `~/.config/agent-tooling/rex-layout.toml`, then `6x3`. Pass
   the same grid to every run of a group.
