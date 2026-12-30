@@ -136,6 +136,7 @@ class Block:
     window_id: str | None  # None when it is in no window.
     flavor: str
     label: str
+    host_id: str  # The machine and account it runs as; empty when Rex does not say.
 
 
 @dataclass(frozen=True, slots=True)
@@ -395,15 +396,16 @@ def terminal(pid: int) -> Terminal | None:
     return Terminal(jobs, idle, now - status.st_atime)
 
 
-def list_blocks(session: str, *options: str) -> list[Block]:
+def list_blocks(session: str) -> list[Block]:
     """Every block of a session, those in no window included."""
-    listed = rex.rex_json(["block", "ls", "-s", session, *options, "--json"])
+    listed = rex.rex_json(["block", "ls", "-s", session, "--json"])
     return [
         Block(
             row["block_id"],
             row.get("window_id"),
             row.get("flavor", ""),
             row.get("label", ""),
+            row.get("host_id", ""),
         )
         for row in listed["blocks"]
     ]
@@ -415,7 +417,11 @@ def find_block(blocks: list[Block], block: str) -> Block | None:
 
 def local_block(session: str, block: str) -> Block | None:
     """The block if it is on this host: ps and /dev see no other."""
-    return find_block(list_blocks(session, "--local"), block)
+    found = find_block(list_blocks(session), block)
+    if not found or not found.host_id:
+        return None
+    here = rex.rex_json(["api", "call", "server.status"]).get("host_id")
+    return found if found.host_id == here else None
 
 
 def terminal_of(session: str, block: str, process: Process) -> Terminal | None:
@@ -630,6 +636,12 @@ def observe(record: RunRecord, session: str, work: WorkState) -> Facts:
     )
 
 
+def describe(error: Exception) -> str:
+    """The error on one short line; a failed command is told by what it printed."""
+    detail = getattr(error, "stderr", None) or str(error)
+    return f"{type(error).__name__}: {' '.join(str(detail).split())[:200]}"
+
+
 def log(line: str) -> None:
     path = Path.home() / ".local/state/rex/reaper.log"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -673,9 +685,15 @@ def remove_emptied(session: str, name: str, closed_in: str | None) -> None:
         if not others and not block_ids(session):
             command("session", "kill", session)
             log(f"removed empty {session} after {name}")
-    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        subprocess.SubprocessError,
+    ) as error:
         # shortcut: not retried, so it stays empty; track sessions if that happens.
-        log(f"could not remove {session} after {name}")
+        log(f"could not remove {session} after {name}: {describe(error)}")
 
 
 def window_of(session: str, block: str) -> str | None:
@@ -745,8 +763,7 @@ def rebalance(session: str, window: str) -> None:
         TypeError,
         AttributeError,
     ) as error:
-        detail = " ".join(str(error).split())
-        log(f"could not rebalance {window}: {type(error).__name__} {detail}")
+        log(f"could not rebalance {window}: {describe(error)}")
 
 
 def settle(
@@ -779,7 +796,7 @@ def settle(
     try:
         command(*close)
     except (OSError, subprocess.SubprocessError) as error:
-        log(f"could not close {name}: {type(error).__name__}")
+        log(f"could not close {name}: {describe(error)}")
         if window:
             rebalance(session, window)  # It may have closed all the same.
         raise
@@ -927,7 +944,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 reap(record, session, args.dry_run)
             except failures as error:
-                print(f"keep {record.block_id} error {type(error).__name__}")
+                print(f"keep {record.block_id} error {describe(error)}")
         elif complete and not args.dry_run:
             record_path(record.block_id).unlink(missing_ok=True)  # Closed by hand.
     seen = Sightings.load()
@@ -939,7 +956,7 @@ def main(argv: list[str] | None = None) -> int:
             unrecorded = [b for b in block_ids(session) if not record_path(b).exists()]
             windows = empty_windows(session)
         except failures as error:
-            print(f"keep {session} error {type(error).__name__}")
+            print(f"keep {session} error {describe(error)}")
             continue
         targets: list[tuple[Callable[..., None], str]]
         targets = [(reap_unrecorded, block) for block in unrecorded]
@@ -948,7 +965,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 act(target, session, args.dry_run, seen)
             except failures as error:
-                print(f"keep {target} error {type(error).__name__}")
+                print(f"keep {target} error {describe(error)}")
     if not args.dry_run:
         seen.save()
     return 0

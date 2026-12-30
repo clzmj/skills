@@ -8,6 +8,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -32,10 +33,30 @@ def atomic_json(path: Path, data: object) -> None:
     temporary.replace(path)
 
 
-def rex_cli() -> list[str]:
-    executable = shutil.which("rex")
-    if not executable:
+# Where Rex.app keeps its server's binary, under the home folder, per version.
+BUNDLED_REX = (
+    "Library/Application Support/com.superlogical.rex/RexServer/Versions/*/"
+    "Rex Server.app/Contents/MacOS/rex"
+)
+
+
+def rex_binary() -> str:
+    """REX_BIN, else `rex` on PATH, else the newest one inside the Mac app."""
+    if found := os.environ.get("REX_BIN") or shutil.which("rex"):
+        return found
+    # Versions/<number>/Rex Server.app/Contents/MacOS/rex: compared as numbers.
+    bundled = max(
+        (path for path in Path.home().glob(BUNDLED_REX) if os.access(path, os.X_OK)),
+        key=lambda path: [int(n) for n in re.findall(r"\d+", path.parents[3].name)],
+        default=None,
+    )
+    if not bundled:
         raise RuntimeError("Rex CLI is unavailable")
+    return str(bundled)
+
+
+def rex_cli() -> list[str]:
+    executable = rex_binary()
     # Discover the platform's canonical local endpoint without inheriting a remote.
     server = os.environ.get("REX_SERVER", "")
     if not server.startswith("unix://"):
