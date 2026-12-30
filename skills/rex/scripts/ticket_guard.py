@@ -11,7 +11,8 @@ no network and no token. It is a guardrail, not a sandbox: a process running as
 the same user can write the record.
 
 In review runs (GROKBOT_REVIEW, GROKBOT_REVIEW_OUTPUT) PreToolUse also limits the
-file tools to the review output directory. Bash and MCP tools are not covered.
+file tools to the review output directory, and refuses Bash commands that name a
+Compose project other than the run's own. MCP tools are not covered.
 
 Unticketed runs (GROKBOT_NO_TICKET, set by rex-run --no-ticket) need no record.
 PreToolUse denies the file tools, asks before a shell command unless read_only
@@ -67,16 +68,24 @@ COMMAND_BREAKS = frozenset(";|&()`\n")  # Redirections stay inside their command
 # Words that may stand before a command, with its assignments and flags.
 COMMAND_PREFIXES = frozenset(
     "! { command declare do elif else exec export if local nohup readonly then time "
-    "typeset until while".split()
+    "typeset unset until while".split()
 )
 # Commands that run another after arguments of their own: look at every later word.
 WRAPPERS = frozenset("env nice sudo timeout xargs".split())
 SHELL_NAMES = frozenset({"bash", "sh", "zsh"})
-SHELL_COMMAND_FLAG = re.compile(r"-[a-z]*c")
-ENV_SPLIT_FLAGS = ("-S", "--split-string")
+SHELL_COMMAND_FLAG = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")  # -c, -lc, -ceu
+ENV_SPLIT_FLAG = re.compile(
+    r"-[a-zA-Z]*S|--split-string"
+)  # The script is the next word.
+ENV_SPLIT_VALUE = re.compile(r"-[a-zA-Z]*?S(.+)|--split-string=(.+)", re.DOTALL)
+BACKTICK_BODY = re.compile(r"`([^`]*)`")  # Runs in a shell even inside double quotes.
 ENV_CLEARS = re.compile(r"-|-[0v]*i[0v]*|--ignore-environment")
-SUDO_KEEPS = re.compile(r"-[A-Za-z]*E[A-Za-z]*|--preserve-env")
+SUDO_KEEPS_ENV = re.compile(
+    r"-[A-Za-z]*E[A-Za-z]*|--preserve-env"
+)  # -E, or all of them
 PROJECT_FLAGS = ("-p", "--project-name")
+CONTAINER_ENGINES = frozenset(("docker", "podman"))
+COMPOSE_COMMANDS = frozenset(("docker-compose", "podman-compose"))
 # An unparseable command is refused only if its text holds one; "compose" covers COMPOSE_.
 CONTAINER_TOKEN = re.compile("docker|podman|compose", re.IGNORECASE)
 # Compose options before the subcommand whose value is the next word.
@@ -461,10 +470,22 @@ def _quoted_commands(words: list[str], names: list[str]) -> Iterator[str]:
                 yield from [w for w in rest[flag + 1 :] if not w.startswith("-")][:1]
         elif name == "eval":
             yield " ".join(rest)
-        elif word in ENV_SPLIT_FLAGS and "env" in names[:index]:
+        elif "env" in names[:index] and ENV_SPLIT_FLAG.fullmatch(word):
             yield from rest[:1]
-        elif "$(" in word or "`" in word:
+        elif "env" in names[:index] and (split := ENV_SPLIT_VALUE.fullmatch(word)):
+            yield split[1] or split[2]
+        elif "$(" in word:
             yield word
+        elif "`" in word:
+            yield from BACKTICK_BODY.findall(word)
+
+
+def _sudo_keeps(word: str) -> bool:
+    """Whether a sudo option keeps the caller's COMPOSE_PROJECT_NAME."""
+    if SUDO_KEEPS_ENV.fullmatch(word):
+        return True
+    name, _, names = word.partition("=")
+    return name == "--preserve-env" and COMPOSE_ENV in names.split(",")
 
 
 def _drops_environment(words: list[str], names: list[str]) -> bool:
@@ -473,7 +494,9 @@ def _drops_environment(words: list[str], names: list[str]) -> bool:
         (
             index
             for index, name in enumerate(names)
-            if name in SHELL_NAMES or name in ("docker", "docker-compose")
+            if name in SHELL_NAMES
+            or name in CONTAINER_ENGINES
+            or name in COMPOSE_COMMANDS
         ),
         len(words),
     )
@@ -482,9 +505,7 @@ def _drops_environment(words: list[str], names: list[str]) -> bool:
         if any(map(ENV_CLEARS.fullmatch, words[before.index("env") + 1 : stop])):
             return True
     if "sudo" in before:
-        return not any(
-            map(SUDO_KEEPS.fullmatch, words[before.index("sudo") + 1 : stop])
-        )
+        return not any(map(_sudo_keeps, words[before.index("sudo") + 1 : stop]))
     return False
 
 
@@ -505,8 +526,8 @@ def _segments(command: str, dropped: bool = False) -> Iterator[tuple[list[str], 
 def _compose_start(words: list[str]) -> int | None:
     names = [Path(word).name for word in words]
     for index, name in enumerate(names):
-        if name == "docker-compose" or (
-            name == "compose" and "docker" in names[:index]
+        if name in COMPOSE_COMMANDS or (
+            name == "compose" and CONTAINER_ENGINES & set(names[:index])
         ):
             return index
     return None
@@ -515,11 +536,13 @@ def _compose_start(words: list[str]) -> int | None:
 def _overrides(words: list[str], allowed: set[str], composed: bool) -> bool:
     """Whether a command sets or unsets the project variable.
 
-    With Compose anywhere in the line, the words count wherever they stand;
-    otherwise only up to the command itself, whose arguments are only text.
+    In a Compose command the words count wherever they stand; otherwise only up to
+    the command itself, whose arguments are only text (`rg COMPOSE_PROJECT_NAME env`).
     """
     wrapped = False
+    walked = []
     for word in words:
+        walked.append(word)
         name, assigned, value = word.partition("=")
         base = Path(word).name
         if assigned and name.removesuffix("+") == COMPOSE_ENV:
@@ -529,10 +552,10 @@ def _overrides(words: list[str], allowed: set[str], composed: bool) -> bool:
         if not (composed or wrapped or assigned or word.startswith("-")):
             if base not in COMMAND_PREFIXES:
                 break
-    names = {Path(word).name for word in words}
+    names = {Path(word).name for word in walked}
     return bool(names & {"env", "unset"}) and any(
         word == COMPOSE_ENV or (word.startswith("-") and word.endswith(COMPOSE_ENV))
-        for word in words
+        for word in walked
     )
 
 
@@ -543,12 +566,11 @@ def leaves_compose_project(command: str, own: str) -> bool:
     """
     allowed = {own, f"${COMPOSE_ENV}", f"${{{COMPOSE_ENV}}}"}
     named_own = {f"{COMPOSE_ENV}={value}" for value in allowed}
-    segments = list(_segments(command))
-    composed = any(_compose_start(words) is not None for words, _ in segments)
-    for words, dropped in segments:
-        if _overrides(words, allowed, composed):
+    for words, dropped in _segments(command):
+        start = _compose_start(words)
+        if _overrides(words, allowed, start is not None):
             return True
-        if (start := _compose_start(words)) is None:
+        if start is None:
             continue
         projects = _compose_projects(words[start + 1 :])
         if any(project not in allowed for project in projects):
