@@ -384,6 +384,7 @@ class LaunchScriptTests(Home):
             worktree=str(worktree),
             brief=str(brief),
             add_dir=[],
+            accept_protected=[],
             review_output=None,
             review=False,
             sandbox=False,

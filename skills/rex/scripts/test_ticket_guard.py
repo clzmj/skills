@@ -398,7 +398,9 @@ class LauncherTests(Sandbox):
     def git(self, *arguments):
         identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
         command = ["git", "-C", str(self.worktree), *identity, *arguments]
-        result = subprocess.run(command, check=True, capture_output=True, text=True)
+        result = subprocess.run(
+            command, env=self.environment, check=True, capture_output=True, text=True
+        )
         return result.stdout.strip()
 
     def commit_protected(self, content, name=".claude/settings.json"):
@@ -458,14 +460,9 @@ class LauncherTests(Sandbox):
         head = self.commit_protected("servers", ".mcp.json")
         self.assert_needs_acceptance(self.launch(), head, [".mcp.json"])
 
-    def test_a_review_of_a_committed_protected_change_is_not_refused(self):
+    def test_reviews_and_unticketed_runs_are_refused_too(self):
         self.branch_with_origin_main()
-        self.commit_protected("{}")
-        result = self.launch("--review")
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_accept_protected_is_for_ticketed_runs_that_write(self):
-        write_record(self.home)
+        head = self.commit_protected("servers", ".mcp.json")
         unticketed = [
             "--no-ticket",
             "--reason=r",
@@ -475,11 +472,20 @@ class LauncherTests(Sandbox):
             f"--brief={self.brief}",
             "--callback=jim",
         ]
-        for result in (
-            self.launch("--review", "--accept-protected=x"),
-            self.rex_run(*unticketed, "--accept-protected=x"),
-        ):
-            self.assert_refused(result, 2, "--accept-protected requires")
+        for result in (self.launch("--review"), self.rex_run(*unticketed)):
+            self.assert_needs_acceptance(result, head, [".mcp.json"])
+        result = self.launch("--review", f"--accept-protected={head}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_an_added_directory_needs_its_own_head_accepted(self):
+        self.branch_with_origin_main()
+        head = self.commit_protected("{}")
+        added, self.worktree = self.worktree, self.home / "other"
+        self.worktree.mkdir()
+        path = f"{added}/.claude/settings.json"
+        self.assert_needs_acceptance(self.launch(f"--add-dir={added}"), head, [path])
+        result = self.launch(f"--add-dir={added}", f"--accept-protected={head}")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_an_added_directory_is_a_write_root(self):
         write_record(self.home)

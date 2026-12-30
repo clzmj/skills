@@ -644,7 +644,12 @@ def _base_commit(git: GitDirs) -> str:
     return base.decode().strip()
 
 
-def protected_ahead(git: GitDirs) -> tuple[str, list[str]]:
+def _differing(first: Tree, second: Tree) -> set[str]:
+    names = first.keys() | second.keys()
+    return {name for name in names if first.get(name) != second.get(name)}
+
+
+def protected_differences(git: GitDirs) -> tuple[str, list[str]]:
     """HEAD, and the protected paths where it differs from origin/main.
 
     Before a launch: the run would load what an earlier one committed. Without an
@@ -653,11 +658,7 @@ def protected_ahead(git: GitDirs) -> tuple[str, list[str]]:
     head, origin = _commit(git, "HEAD"), _commit(git, ORIGIN_MAIN)
     ours = _tree(git, head) if head else Tree()
     theirs = _tree(git, origin) if origin else Tree()
-    return head, sorted(
-        name
-        for name in ours.keys() | theirs.keys()
-        if ours.get(name) != theirs.get(name)
-    )
+    return head, sorted(_differing(ours, theirs))
 
 
 def _blob(git: GitDirs, entry: str) -> Recorded:
@@ -1006,14 +1007,7 @@ def _committed(checkout: Checkout) -> list[str]:
             head = _tree(git, "HEAD")
     except (OSError, ValueError, subprocess.SubprocessError):
         return [CHECK_FAILED]
-    return sorted(
-        {
-            name
-            for before in (checkout.tree, checkout.head)
-            for name in before.keys() | head.keys()
-            if before.get(name) != head.get(name)
-        }
-    )
+    return sorted(_differing(checkout.tree, head) | _differing(checkout.head, head))
 
 
 def committed_protected_paths(path: Path) -> list[str]:
