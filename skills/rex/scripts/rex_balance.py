@@ -1,4 +1,8 @@
-"""Even out a Rex window's panes, as cmd+shift+R does. Stdlib only."""
+"""Even out a Rex window's panes, as cmd+shift+R does. Stdlib only.
+
+Rex's own "Balance Splits" (pane.balance) runs inside a connected app, so the
+borders are set with session.resize_pane instead.
+"""
 
 import json
 from collections.abc import Callable
@@ -9,69 +13,89 @@ from typing import Any
 import rex_client as rex
 
 RESIZE_METHOD = "session.resize_pane"
-TOLERANCE = 0.005  # A smaller change is not worth redrawing every client for.
+TOLERANCE = 0.001  # A smaller difference is not worth a redraw.
 
 
-class Direction(StrEnum):
-    HORIZONTAL = "horizontal"  # Before is left of after.
-    VERTICAL = "vertical"  # Before is above after.
+class Axis(StrEnum):
+    """Rex's split directions: side by side, or one above the other."""
+
+    HORIZONTAL = "horizontal"
+    VERTICAL = "vertical"
 
 
 @dataclass(frozen=True, slots=True)
-class Resize:
-    direction: Direction
-    before: str  # A block on each side picks the border.
+class Border:
+    """A split that is off: the panes that name it, and where it belongs."""
+
+    axis: Axis
+    before: str
     after: str
-    ratio: float
+    ratio: float  # The share of the left or top side.
 
 
-def _span(node: dict[str, Any], direction: Direction) -> int:
-    """How many panes a subtree lines up along `direction`."""
-    if not (split := node.get("split")):
-        return 1
-    sides = [_span(split[side], direction) for side in ("before", "after")]
-    return sum(sides) if split["direction"] == direction else max(sides)
+@dataclass(frozen=True, slots=True)
+class Span:
+    """A subtree: how many columns and rows it takes, and its end panes."""
+
+    columns: int
+    rows: int
+    first: str
+    last: str
 
 
-def _first_block(node: dict[str, Any]) -> str:
-    while split := node.get("split"):
-        node = split["before"]
-    return node["block_id"]
+def uneven_borders(tree: dict[str, Any]) -> list[Border]:
+    """The borders of a session.view layout tree that give unequal panes."""
+    found: list[Border] = []
+
+    def span(node: dict[str, Any]) -> Span:
+        split = node.get("split")
+        if not split:
+            return Span(1, 1, node["block_id"], node["block_id"])
+        axis = Axis(split["direction"])
+        before, after = span(split["before"]), span(split["after"])
+        side_by_side = axis is Axis.HORIZONTAL
+        first = before.columns if side_by_side else before.rows
+        second = after.columns if side_by_side else after.rows
+        ratio = first / (first + second)
+        if abs(ratio - split["ratio"]) > TOLERANCE:
+            found.append(Border(axis, before.last, after.first, ratio))
+        columns = (before.columns, after.columns)
+        rows = (before.rows, after.rows)
+        return Span(
+            sum(columns) if side_by_side else max(columns),
+            max(rows) if side_by_side else sum(rows),
+            before.first,
+            after.last,
+        )
+
+    span(tree)
+    return found
 
 
-def equalize(layout: dict[str, Any] | None) -> list[Resize]:
-    """The border moves that give a layout tree even columns and rows."""
-    if not layout or not (split := layout.get("split")):
-        return []
-    direction = Direction(split["direction"])
-    before, after = split["before"], split["after"]
-    first = _span(before, direction)
-    ratio = first / (first + _span(after, direction))
-    moves = []
-    if abs(split["ratio"] - ratio) > TOLERANCE:
-        moves = [Resize(direction, _first_block(before), _first_block(after), ratio)]
-    return moves + equalize(before) + equalize(after)
-
-
-def balance(
+def balance_window(
     session: str,
-    window: str,
-    rex_json: Callable[[list[str]], Any] = rex.rex_json,
-) -> None:
-    """Even out the window's tiled panes; nothing to do once the window is gone.
+    window_id: str,
+    rex_json: Callable[[list[str]], Any] | None = None,
+) -> bool:
+    """Even out the window's panes; whether any border moved.
 
-    Raises what rex_json raises.
+    Nothing to do once the window is gone. Raises what rex_json raises.
     """
-    for found in rex_json(["session", "inspect", session, "--json"])["windows"]:
-        if found["window_id"] != window or not found["layers"]:
+    call = rex_json or rex.rex_json
+    moved = False
+    for window in call(["session", "inspect", session, "--json"])["windows"]:
+        if window["window_id"] != window_id:
             continue
-        # The first layer is the tiled one; floating panes keep their size.
-        for move in equalize(found["layers"][0].get("layout")):
-            arguments = {
-                "direction": move.direction,
-                "before_block_id": move.before,
-                "after_block_id": move.after,
-                "ratio": move.ratio,
-            }
-            call = ["api", "call", "-s", session, RESIZE_METHOD, json.dumps(arguments)]
-            rex_json(call)
+        for layer in window["layers"]:
+            if not layer.get("layout"):
+                continue
+            for border in uneven_borders(layer["layout"]):
+                move = {
+                    "direction": border.axis,
+                    "before_block_id": border.before,
+                    "after_block_id": border.after,
+                    "ratio": border.ratio,
+                }
+                call(["api", "call", "-s", session, RESIZE_METHOD, json.dumps(move)])
+                moved = True
+    return moved

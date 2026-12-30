@@ -43,7 +43,7 @@ EXITED = {"last_exit": {"exit_code": 0}}  # Rex leaves the processes out.
 
 class PaneTests(unittest.TestCase):
     def state(self, text, process=CLAUDE):
-        return reap.pane_state(process, text)
+        return reap.pane_state(reap.Process.parse(process), text)
 
     def test_empty_and_suggested_prompts_are_idle(self):
         for prompt in ("", GHOST, "\x1b[2mTry x\x1b[22m"):
@@ -226,7 +226,8 @@ class ShellTests(unittest.TestCase):
             ({}, reap.Reason.UNREADABLE),
         ):
             with self.subTest(process=process):
-                self.assertEqual(reap.shell_process(process), expected)
+                parsed = reap.Process.parse(process)
+                self.assertEqual(reap.shell_process(parsed), expected)
 
     def test_jobs_input_and_idle_time(self):
         def check(reason, jobs=False, text="~\n▲ \n", idle=3600.0):
@@ -275,6 +276,15 @@ elif args[:2] == ["window", "ls"]:
     path = root / "windows.json"
     windows = json.loads(path.read_text()) if path.exists() else {}
     print(json.dumps({"windows": windows.get(session(), [])}))
+    # "fills" counts down: windows get a block after that many looks.
+    fills = root / "fills"
+    left = int(fills.read_text()) - 1 if fills.exists() else -1
+    if left >= 0:
+        fills.write_text(str(left))
+    if left == 0:
+        for window in windows.get(session(), []):
+            window["layers"] = [{"blocks": ["block:x"]}]
+        path.write_text(json.dumps(windows))
 elif args[:2] == ["session", "inspect"]:
     path = root / "windows.json"
     windows = json.loads(path.read_text()) if path.exists() else {}
@@ -355,7 +365,8 @@ def split(ratio, before, after, direction="horizontal"):
 
 class BalanceTests(unittest.TestCase):
     def ratios(self, layout):
-        return [(r.before, r.after, r.ratio) for r in balance.equalize(layout)]
+        borders = balance.uneven_borders(layout)
+        return sorted((b.before, b.after, b.ratio) for b in borders)
 
     def test_columns_get_even_widths_and_rows_even_heights(self):
         a, b, c, d = ({"block_id": name} for name in "abcd")
@@ -364,12 +375,12 @@ class BalanceTests(unittest.TestCase):
         self.assertEqual(
             self.ratios(layout),
             # Two columns on the left, one (of two rows) on the right.
-            [("a", "c", 2 / 3), ("a", "b", 0.5), ("c", "d", 0.5)],
+            [("a", "b", 0.5), ("b", "c", 2 / 3), ("c", "d", 0.5)],
         )
 
     def test_even_panes_and_single_panes_need_nothing(self):
         a, b = {"block_id": "a"}, {"block_id": "b"}
-        for layout in (None, a, split(0.5, a, b)):
+        for layout in (a, split(0.5, a, b)):
             self.assertEqual(self.ratios(layout), [])
 
 
@@ -688,6 +699,26 @@ class CliTests(unittest.TestCase):
         self.assertIn("keep window:left too_recent", self.run_reaper())
         self.assertEqual(self.calls(), [])
 
+    def test_a_window_filled_at_the_recheck_starts_over(self):
+        self.world["hand"] = {}
+        window = {"window_id": "window:left", "layers": []}
+        self.windows("hand", window)
+        self.run_reaper()
+        # Seen empty by the session check, the listing and the verdict: not the recheck.
+        (self.root / "fills").write_text("3")
+        self.assertIn("keep window:left empty_window", self.run_reaper())
+        (self.root / "fills").unlink()
+        self.windows("hand", window)
+        self.assertIn("keep window:left too_recent", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+
+    def test_a_session_with_another_window_outlives_its_last_block(self):
+        self.orphan("idle", window="window:a")
+        other = {"window_id": "window:just-opened", "layers": []}
+        self.windows("s1", {"window_id": "window:a", "layers": []}, other)
+        self.run_reaper()
+        self.assertEqual(self.calls(), ["block close -s s1 block:idle"])
+
     def test_closing_an_empty_window_removes_no_session_in_that_run(self):
         self.world["hand"] = {}
         self.windows("hand", {"window_id": "window:left", "layers": []})
@@ -747,6 +778,15 @@ class CliTests(unittest.TestCase):
         saved = self.root / ".local/state/rex/reaped/chmod.txt"
         self.assertEqual(saved.read_text(), "$ exit\n")
 
+    def test_a_pane_that_ran_again_and_exited_again_waits_anew(self):
+        pane = {"process": EXITED, "screen": "first\n"}
+        self.world["s1"] = {"block:again": pane}
+        self.run_reaper()
+        self.age_sightings(31 * 60)
+        pane["screen"] = "second\n"
+        self.assertIn("keep block:again orphan too_recent", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+
     def age_sightings(self, seconds):
         path = self.state / "reaper-sightings.json"
         seen = json.loads(path.read_text())
@@ -789,7 +829,7 @@ class CliTests(unittest.TestCase):
         self.run_reaper()
         self.assertEqual(self.calls()[0], "block close -s s1 block:idle")
         self.assertEqual(
-            [(r["before_block_id"], r["ratio"]) for r in self.resizes()],
+            sorted((r["before_block_id"], r["ratio"]) for r in self.resizes()),
             [("block:busy", 1 / 3), ("block:left", 0.5)],
         )
 

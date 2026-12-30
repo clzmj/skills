@@ -352,7 +352,7 @@ def open_tab(args: argparse.Namespace, script_text: str) -> tuple[str, str]:
 def record_run(
     args: argparse.Namespace, ticket: ticket_guard.Ticket | None, block: str
 ) -> None:
-    """What reap_blocks needs. Best effort: without it the tab is just never reaped."""
+    """What reap_blocks needs. Best effort."""
     worktree = Path(args.worktree).expanduser().resolve()
     try:
         branch = git(worktree, "rev-parse", "--abbrev-ref", "HEAD").decode().strip()

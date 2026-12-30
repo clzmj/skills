@@ -382,7 +382,8 @@ A kept tab is not retried by `retry`; the reaper below may still close it.
 ### Scheduled reaper
 
 `reap_blocks.py` closes the tabs the closer above leaves behind. When one of its
-own closes leaves a Rex session with no block, it removes that session too.
+own closes leaves a Rex session with no block and no other window, it removes
+that session too.
 [Empty windows and sessions](#empty-windows-and-sessions) left any other way go
 on a later run.
 
@@ -446,7 +447,9 @@ rules, and a running command or job keeps it.
 
 A terminal block with no run record whose program has exited closes whatever its
 label, 30 minutes after a run first saw it exited. Rex does not say when a
-program exited, so the wait starts at that first sighting.
+program exited, so the wait starts at that first sighting, and starts over if the
+pane's screen changes. A background process that outlived an exited program is
+not detected: Rex gives no process to check.
 
 #### Empty windows and sessions
 
