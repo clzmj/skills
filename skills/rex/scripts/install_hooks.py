@@ -513,6 +513,8 @@ def schedule_reaper(home):
             ["launchctl", "bootout", f"{domain}/{REAPER_LABEL}"],  # Fails when new.
             ["launchctl", "bootstrap", domain, plist],
         ]
+        # bootout can return before a running job has stopped; bootstrap then fails.
+        attempts = 5
     else:
         timer = f"{REAPER_UNIT}.timer"
         commands = [
@@ -520,14 +522,20 @@ def schedule_reaper(home):
             ["systemctl", "--user", "enable", timer],
             ["systemctl", "--user", "restart", timer],
         ]
+        attempts = 1
     for command in commands:
-        try:
-            result = subprocess.run(
-                command, capture_output=True, text=True, timeout=30, check=False
-            )
-            failed = result.returncode and command[1] != "bootout"
-        except (OSError, subprocess.TimeoutExpired):
-            failed = True
+        for attempt in range(attempts if command[1] == "bootstrap" else 1):
+            if attempt:
+                time.sleep(1)
+            try:
+                result = subprocess.run(
+                    command, capture_output=True, text=True, timeout=30, check=False
+                )
+                failed = result.returncode and command[1] != "bootout"
+            except (OSError, subprocess.TimeoutExpired):
+                failed = True
+            if not failed:
+                break
         if failed:
             return f"The Rex tab reaper is installed but not scheduled: {shlex.join(command)} failed."
     return ""

@@ -30,6 +30,7 @@ from run_records import RunKind, RunRecord, load_records, record_path, save_reco
 __all__ = ["RunKind", "RunRecord", "save_record"]
 
 IDLE_SECONDS = 30 * 60  # For runs that no ticket or PR can finish.
+DONE_IDLE_SECONDS = 10 * 60  # A ticket run's last reply may still be being read.
 LINEAR_API = "https://api.linear.app/graphql"
 LINEAR_KEY_ENV = "LINEAR_API_KEY"
 LINEAR_CLOSED = ("completed", "canceled")  # Workflow state types.
@@ -107,13 +108,16 @@ def decide(facts: Facts) -> Verdict:
             return keep(Reason.UNSENT)
         case PaneState.UNREADABLE:
             return keep(Reason.UNREADABLE)
-    if facts.record.kind != RunKind.TICKET:
-        if facts.idle_seconds is None or facts.idle_seconds < IDLE_SECONDS:
-            return keep(Reason.TOO_RECENT)
-        return Verdict(True, Reason.IDLE)
+    ticket = facts.record.kind == RunKind.TICKET
+    quiet = DONE_IDLE_SECONDS if ticket else IDLE_SECONDS
+    recent = facts.idle_seconds is None or facts.idle_seconds < quiet
+    if not ticket:
+        return keep(Reason.TOO_RECENT) if recent else Verdict(True, Reason.IDLE)
     match facts.work:
         case WorkState.DONE:
-            return Verdict(True, Reason.WORK_DONE)
+            return (
+                keep(Reason.TOO_RECENT) if recent else Verdict(True, Reason.WORK_DONE)
+            )
         case WorkState.UNKNOWN:
             return keep(Reason.LOOKUP_FAILED)
     return keep(Reason.WORK_OPEN)
@@ -326,7 +330,9 @@ def question_waiting(record: RunRecord) -> bool:
 
 def observe(record: RunRecord, session: str, work: WorkState) -> Facts:
     rows = callback.block_sessions(record.block_id)
-    finished = any(not row["parent"] for row in rows) and all(
+    # The block's own session has its parent, if any, elsewhere: a run can launch a run.
+    keys = {row["key"] for row in rows}
+    finished = any(row["parent"] not in keys for row in rows) and all(
         row["status"] in (callback.Status.COMPLETED, callback.Status.ENDED)
         and "held" not in row
         for row in rows
@@ -387,10 +393,14 @@ def reap(record: RunRecord, session: str, dry_run: bool) -> None:
     log(f"closed {name} {verdict.reason}")
     print(f"closed {name} {verdict.reason}")
     record_path(record.block_id).unlink(missing_ok=True)
-    live = {entry["session_id"] for entry in rex.rex_json(["ls", "--json"])["sessions"]}
-    if session in live and not block_ids(session):
-        command("session", "kill", session)
-        log(f"removed empty {session} after {name}")
+    try:
+        sessions = rex.rex_json(["ls", "--json"])["sessions"]
+        if session in {s["session_id"] for s in sessions} and not block_ids(session):
+            command("session", "kill", session)
+            log(f"removed empty {session} after {name}")
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):
+        # shortcut: not retried, so it stays empty; track sessions if that happens.
+        log(f"could not remove {session} after {name}")
 
 
 def main(argv: list[str] | None = None) -> int:

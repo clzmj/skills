@@ -401,7 +401,8 @@ than the reaper, have none and stay. A block closes only when all of these hold:
   monitor. Anything else, permission prompts included, is kept.
 - A ticket run: the Linear ticket is Done or Canceled, or the PR/MR of the branch
   checked out at launch is merged or closed at the worktree's current head, with
-  none open. A review or unticketed run: idle for 30 minutes.
+  none open, and the run has been idle for 10 minutes. A review or unticketed
+  run: idle for 30 minutes.
 
 A failed lookup keeps the block. PR/MR state comes from the host's `gh` or `glab`
 login, so a removed worktree or a run launched on the default branch has none.

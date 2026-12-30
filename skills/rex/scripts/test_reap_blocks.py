@@ -100,7 +100,7 @@ CLOSABLE = reap.Facts(
     question=False,
     pane=reap.PaneState.IDLE,
     work=reap.WorkState.DONE,
-    idle_seconds=60.0,
+    idle_seconds=600.0,
 )
 
 
@@ -113,6 +113,9 @@ class DecideTests(unittest.TestCase):
         self.check(True, reap.Reason.WORK_DONE)
         self.check(True, reap.Reason.WORK_DONE, pane=reap.PaneState.EXITED)
         self.check(False, reap.Reason.NOT_FINISHED, finished=False)
+        # A reply just given may still be being read.
+        self.check(False, reap.Reason.TOO_RECENT, idle_seconds=599.0)
+        self.check(False, reap.Reason.TOO_RECENT, idle_seconds=None)
         self.check(False, reap.Reason.QUESTION, question=True)
         self.check(False, reap.Reason.WORK_OPEN, work=reap.WorkState.NOT_DONE)
         self.check(False, reap.Reason.LOOKUP_FAILED, work=reap.WorkState.UNKNOWN)
@@ -346,6 +349,12 @@ class CliTests(unittest.TestCase):
         self.world = json.loads((self.root / "world.json").read_text())
         self.run_reaper()  # Idempotent.
         self.assertEqual(self.calls(), [])
+
+    def test_a_run_launched_by_another_run_is_reaped(self):
+        self.pr("MERGED")
+        self.block("child")
+        self.rows[-1]["parent"] = "launcher-on-another-block"
+        self.assertIn("would close block:child", self.run_reaper("--dry-run"))
 
     def test_failed_or_unmerged_lookups_keep(self):
         self.block("done")
