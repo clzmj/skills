@@ -439,6 +439,14 @@ class LaunchScriptTests(Home):
         self.assertEqual(run, "per57")
         self.assertEqual(reviews, ["per57-review-1", "per57-review-2"])
 
+    def test_a_compose_name_outside_the_env_block_is_ignored(self):
+        brief = self.directory("prose") / "brief.md"
+        brief.write_text(
+            "COMPOSE_PROJECT_NAME=bare\n```sh\nCOMPOSE_PROJECT_NAME=sh\n```\n"
+            "```env\nFOO=1\n```\nCOMPOSE_PROJECT_NAME=after\n"
+        )
+        self.assertEqual(rex_run.compose_project("PER-57", brief, False), "per57")
+
     def test_the_tab_reads_the_config_that_was_trusted(self):
         with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.home / "cfg")}):
             script = self.script()

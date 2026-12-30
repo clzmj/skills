@@ -60,9 +60,22 @@ It prints `{window_id, block_id, ticket}`.
 
 Every ticketed run gets `COMPOSE_PROJECT_NAME`: the label in lowercase without
 dashes, so `docker compose down -v` in one worktree cannot wipe another's
-volumes. To choose the name, give the brief a fenced `env` block with a
-`COMPOSE_PROJECT_NAME=name` line (`export` optional); a mention anywhere else is
-ignored. A review always gets its own, `<name>-review-<n>`. Its Bash commands
+volumes. To choose the name, give the brief a fenced `env` block of `KEY=VALUE`
+lines, fence and lines unindented:
+
+````markdown
+```env
+COMPOSE_PROJECT_NAME=per57
+```
+````
+
+Only that key is read, and only from such a block; anywhere else in the brief
+(prose, another fence, a bare line) it is ignored. `export ` before it and quotes
+around the value are allowed. The value takes lowercase letters, digits, `_` and
+`-`, starting with a letter or digit; any other value is ignored.
+
+A review always gets its own, `<name>-review-<n>`, where `<name>` comes from the
+label whatever the brief says. Its Bash commands
 may run `docker compose`, `exec` included, only against that project: naming
 another, unsetting the variable or `env -i` before compose is blocked (a guard
 against accidents, not a sandbox).
@@ -172,6 +185,11 @@ process on its terminal, in the home folder, and showing a single prompt. Nothin
 in the `home` window or the caller's window is closed. Anything unclear is kept,
 and so is every shell in a session that holds other work. A screen that was
 cleared looks untouched.
+
+Unlike the reaper, which keeps every [focused pane](#scheduled-reaper), launch
+cleanup may close a focused one, but only an untouched default zsh in the home
+folder: the orphan tab itself. A window that names no focused pane counts each of
+its panes as focused. Any other focused pane, Claude or otherwise, is kept.
 
 Shells left anywhere else are the [scheduled reaper](#scheduled-reaper)'s.
 

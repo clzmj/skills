@@ -178,6 +178,13 @@ def untouched(session: str, block: Block) -> bool:
     return untouched_screen(screen["content"])
 
 
+def runs_zsh(session: str, block: str) -> bool:
+    call = ["block", "call", "-s", session, "-b", block, "process"]
+    shell = rex.rex_json(call).get("foreground") or {}
+    name = shell.get("name")
+    return name in ZSH_NAMES or (name, shell.get("path")) == LOGIN_ZSH
+
+
 def close(session: str, block: str) -> None:
     subprocess.run(
         [*rex.rex_cli(), "block", "close", "-s", session, block],
@@ -192,8 +199,9 @@ def close_after_run(session: str, run_block: str) -> None:
 
     Only when the session holds nothing but the run and untouched shells, so a
     tab opened in a session in use stays. Such a shell is new: no idle wait, and
-    it goes though it is its window's only pane. Never in the home window or the
-    caller's.
+    it goes though it is its window's only pane. A focused pane goes only if it is
+    a zsh (a window naming no focused pane: each counts). Never in the home window
+    or the caller's.
     """
     found = blocks(session)
     others = [block for block in found if block.block_id != run_block]
@@ -207,6 +215,12 @@ def close_after_run(session: str, run_block: str) -> None:
             pane.removeprefix(rex.BLOCK_PREFIX) for pane in panes
         }:
             kept.update(panes)
+        focus = (window.get("focused_block_id") or "").removeprefix(rex.BLOCK_PREFIX)
+        shells = {block.block_id.removeprefix(rex.BLOCK_PREFIX) for block in others}
+        for pane in panes:
+            bare = pane.removeprefix(rex.BLOCK_PREFIX)
+            if bare in shells and focus in ("", bare) and not runs_zsh(session, pane):
+                kept.add(pane)
     for block in others:
         if block.block_id not in kept:
             close(session, block.block_id)

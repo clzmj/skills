@@ -26,6 +26,8 @@ class FakeRex:
         self.blocks = blocks
         self.closed = []
         self.terminal = idle_shell.Terminal(False, 0.0)  # None: unknown.
+        self.focused = None  # The window's focused block; None: Rex names none.
+        self.flavors = {}  # Blocks that are not default shells.
 
     def rex_json(self, arguments):
         if arguments[0] == "ls":
@@ -40,14 +42,19 @@ class FakeRex:
                 if session == arguments[2]
             ]
             layer = {"blocks": [{"block_id": name} for name in names]}
-            return {"windows": [{"window_id": "w", "label": "", "layers": [layer]}]}
+            window = {"window_id": "w", "label": "", "layers": [layer]}
+            if self.focused:
+                window["focused_block_id"] = self.focused
+            return {"windows": [window]}
         if arguments[:2] == ["block", "ls"]:
             return {
                 "blocks": [
                     {
                         "block_id": name,
                         "label": "shell",
-                        "flavor": "com.superlogical.terminal.shell",
+                        "flavor": self.flavors.get(
+                            name, "com.superlogical.terminal.shell"
+                        ),
                         "host_id": "here",
                     }
                     for name, (session, _, _) in self.blocks.items()
@@ -154,6 +161,38 @@ class Cleanup(unittest.TestCase):
         )
         for fake.terminal in (idle_shell.Terminal(True, 0.0), None):
             idle_shell.close_after_run("s1", "run")
+        self.assertEqual(fake.closed, [])
+
+    def test_a_focused_pane_closes_only_when_it_is_an_idle_zsh_at_home(self):
+        def shell(name):
+            process = {**ZSH, "name": name, "argv0": name}
+            return {**IDLE, "child": process, "foreground": process}
+
+        away = {**ZSH, "cwd": "/tmp"}
+        for process, screen, focused, closed in (
+            (IDLE, PROMPT, "default", ["default"]),
+            (MAC_IDLE, PROMPT, "default", ["default"]),
+            (shell("bash"), PROMPT, "default", []),
+            (shell("fish"), PROMPT, None, []),  # Unsaid counts as focused.
+            (shell("bash"), PROMPT, "run", ["default"]),  # Not the focused one.
+            ({**IDLE, "child": away, "foreground": away}, PROMPT, "default", []),
+            (IDLE, PROMPT + " ls", "default", []),
+        ):
+            with self.subTest(process=process, screen=screen, focused=focused):
+                fake = self.patched(
+                    FakeRex(default=("s1", process, screen), run=("s1", {}, "claude"))
+                )
+                fake.focused = focused
+                idle_shell.close_after_run("s1", "run")
+                self.assertEqual(fake.closed, closed)
+
+    def test_a_focused_pane_that_is_not_a_default_shell_stays(self):
+        fake = self.patched(
+            FakeRex(agent=("s1", IDLE, PROMPT), run=("s1", {}, "claude"))
+        )
+        fake.flavors = {"agent": "com.anthropic.claude"}
+        fake.focused = "agent"
+        idle_shell.close_after_run("s1", "run")
         self.assertEqual(fake.closed, [])
 
     def test_nothing_closes_when_the_run_is_not_in_the_session(self):
