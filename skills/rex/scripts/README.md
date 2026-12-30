@@ -529,8 +529,7 @@ the close. A block is kept if they cannot be read.
 
 Rex does not say what each client is displaying, only which sessions it is
 attached to, so every attached session's focused pane is kept, one on screen or
-not. A client that lists no sessions field, or a window that names no focused
-pane, counts as focus.
+not. A window that names no focused pane counts as focus.
 
 #### Orphan shells
 

@@ -854,8 +854,13 @@ class CliTests(unittest.TestCase):
         )
 
     def attach(self, *sessions):
-        """An app attached to `sessions`."""
-        clients = [{"client_id": "client:app", "session_ids": list(sessions)}]
+        """An app attached to `sessions`, listed as Rex 2522 lists its clients."""
+        clients = [
+            {"client_id": "client:app", "session_ids": list(sessions)},
+            # Attached to nothing, such as the reaper's own CLI: no field at all.
+            {"client_id": "client:cli"},
+            {"client_id": "client:other"},
+        ]
         (self.root / "clients.json").write_text(json.dumps({"clients": clients}))
 
     def shown(self, **sessions):
@@ -903,15 +908,10 @@ class CliTests(unittest.TestCase):
         )
         self.assertFalse((self.root / ".local/state/rex/reaped/read.txt").exists())
 
-    def test_what_rex_leaves_out_counts_as_focused(self):
+    def test_a_window_that_names_no_focused_block_counts_as_focused(self):
         self.pr("MERGED")
         self.terminal_run("read")
         self.shown(s1=("w", "read"))
-        # A client that does not say where it is attached.
-        clients = {"clients": [{"client_id": "client:app"}]}
-        (self.root / "clients.json").write_text(json.dumps(clients))
-        self.assertIn("keep block:read PER-9 focused", self.run_reaper())
-        # A shown window that does not say which block has the focus.
         self.attach("s1")
         window = {"window_id": "window:w", "layers": []}
         self.windows("s1", window)
