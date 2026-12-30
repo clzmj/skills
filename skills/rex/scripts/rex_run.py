@@ -47,6 +47,8 @@ class NeedsInputReason(StrEnum):
     """Why a launch waits for a person."""
 
     PROTECTED_UNACCEPTED = "protected_path_unaccepted"
+    # No sha accepts it.
+    PROTECTED_LINK_OUTSIDE = "protected_link_outside"
 
 
 class NeedsInput(TypedDict):
@@ -70,28 +72,38 @@ class NeedsInputError(TicketError):
 def require_accepted(directories: Sequence[Path], accepted: Sequence[str]) -> None:
     """Refuse a launch over protected files that differ from origin/main.
 
-    Each such checkout, the worktree listed first, needs its HEAD accepted.
+    Each such checkout, the worktree listed first, needs its HEAD accepted. A
+    protected link that leads out of one is refused whatever was accepted.
     """
     for index, path in enumerate(directories):
         git = git_dirs(path)
         if not git:
             continue
-        head, paths = run_sandbox.protected_differences(git)
-        if not paths or head in accepted:
+        found = run_sandbox.protected_differences(git, path)
+        head, paths = found.head, found.outside or found.changed
+        if not paths or (not found.outside and head and head in accepted):
             continue
         if index:
             paths = [f"{path}/{name}" for name in paths]
+        named = ", ".join(map(repr, paths))
+        if found.outside:
+            reason = NeedsInputReason.PROTECTED_LINK_OUTSIDE
+            message = (
+                f"protected links in {path} lead outside the repository checkout or "
+                f"to all of it, or cannot be followed: {named}. Remove them"
+            )
+        else:
+            reason = NeedsInputReason.PROTECTED_UNACCEPTED
+            message = (
+                f"protected paths of {path} differ from origin/main, in HEAD {head} "
+                f"or on disk: {named}. Restore them in both (git reset alone leaves "
+                "the files), or have a person review them and pass "
+                "--accept-protected with the full HEAD sha"
+            )
         raise NeedsInputError(
             Refusal.PROTECTED_UNACCEPTED,
-            f"HEAD {head} of {path} differs from origin/main on protected paths: "
-            f"{', '.join(map(repr, paths))}. Restore them, on disk as well as in "
-            "HEAD (git reset alone leaves the files), or have a person review them "
-            "and pass --accept-protected with the full HEAD sha",
-            {
-                "reason": NeedsInputReason.PROTECTED_UNACCEPTED,
-                "head": head,
-                "paths": paths,
-            },
+            message,
+            {"reason": reason, "head": head, "paths": paths},
         )
 
 

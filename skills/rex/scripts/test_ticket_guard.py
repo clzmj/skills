@@ -487,6 +487,143 @@ class LauncherTests(Sandbox):
         result = self.launch(f"--add-dir={added}", f"--accept-protected={head}")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def origin_has(self, content="{}"):
+        """A protected settings file that origin/main and HEAD agree on."""
+        self.branch_with_origin_main()
+        head = self.commit_protected(content)
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        return head
+
+    def commit_all(self):
+        self.git("add", "-A", "-f")
+        self.git("commit", "-q", "--no-gpg-sign", "-m", "more")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        return self.git("rev-parse", "HEAD")
+
+    def assert_launches(self, *extra, **overrides):
+        result = self.launch(*extra, **overrides)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # For the refusals that follow, which must open no tab.
+        self.rex_log.unlink()
+
+    def test_an_uncommitted_protected_change_on_disk_is_refused(self):
+        head = self.origin_has()
+        settings = self.worktree / ".claude/settings.json"
+        self.assert_launches()
+        for name, change in {
+            "edited": lambda: settings.write_text('{"hooks": {}}'),
+            "mode": lambda: settings.chmod(0o755),
+            "deleted": settings.unlink,
+        }.items():
+            with self.subTest(name):
+                change()
+                self.assert_needs_acceptance(
+                    self.launch(), head, [".claude/settings.json"]
+                )
+                self.git("checkout", "-q", "--", ".")
+                settings.chmod(0o644)
+        (self.worktree / ".mcp.json").write_text("servers")
+        self.assert_needs_acceptance(self.launch(), head, [".mcp.json"])
+        self.assert_launches("--accept-protected", head)
+
+    def test_files_left_by_a_soft_reset_are_refused(self):
+        self.branch_with_origin_main()
+        self.commit_protected("{}")
+        self.git("reset", "-q", "HEAD~1")
+        head = self.git("rev-parse", "HEAD")
+        self.assert_needs_acceptance(self.launch(), head, [".claude/settings.json"])
+
+    def test_a_subdirectory_worktree_is_checked_from_the_repository_root(self):
+        head = self.origin_has()
+        sub = self.worktree / "a/b"
+        sub.mkdir(parents=True)
+        # A review: other ticketed runs take no subdirectory of a main checkout.
+        launch = {"worktree": str(sub)}
+        self.assert_launches("--review", **launch)
+        (self.worktree / ".claude/settings.json").write_text("changed")
+        result = self.launch("--review", **launch)
+        self.assert_needs_acceptance(result, head, ["../../.claude/settings.json"])
+        self.git("checkout", "-q", "--", ".")
+        # A level between the root and the directory is read by Claude Code too.
+        (self.worktree / "a/.mcp.json").write_text("servers")
+        result = self.launch("--review", **launch)
+        self.assert_needs_acceptance(result, head, ["../.mcp.json"])
+
+    def test_a_linked_protected_path_is_compared_by_what_it_leads_to(self):
+        self.branch_with_origin_main()
+        (self.worktree / "config/skills").mkdir(parents=True)
+        (self.worktree / "config/skills/one.md").write_text("skill")
+        (self.worktree / "config/mcp.json").write_text("servers")
+        (self.worktree / ".claude").mkdir()
+        (self.worktree / ".claude/skills").symlink_to("../config/skills")
+        (self.worktree / ".mcp.json").symlink_to("config/mcp.json")
+        head = self.commit_all()
+        # A review: a ticketed run refuses a link in place of .claude, not below it.
+        self.assert_launches("--review")
+        for target, reported in {
+            "config/mcp.json": "config/mcp.json",
+            "config/skills/one.md": "config/skills/one.md",
+        }.items():
+            with self.subTest(target):
+                (self.worktree / target).write_text("changed")
+                self.assert_needs_acceptance(self.launch("--review"), head, [reported])
+                self.git("checkout", "-q", "--", ".")
+
+    def test_a_committed_change_behind_a_link_is_refused(self):
+        self.branch_with_origin_main()
+        (self.worktree / "config").mkdir()
+        (self.worktree / "config/settings.json").write_text("{}")
+        (self.worktree / ".claude").symlink_to("config")
+        self.commit_all()
+        (self.worktree / "config/settings.json").write_text("changed")
+        self.git("commit", "-q", "--no-gpg-sign", "-am", "run")
+        head = self.git("rev-parse", "HEAD")
+        # Put back on disk: HEAD alone still differs.
+        (self.worktree / "config/settings.json").write_text("{}")
+        self.assert_needs_acceptance(
+            self.launch("--review"), head, ["config/settings.json"]
+        )
+
+    def test_a_protected_link_out_of_the_worktree_is_refused_outright(self):
+        outside = self.home / "outside"
+        outside.write_text("servers")
+        self.branch_with_origin_main()
+        link = self.worktree / ".mcp.json"
+        link.symlink_to(outside)
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                head = self.commit_all() if committed else self.git("rev-parse", "HEAD")
+                result = self.launch("--accept-protected", head)
+                self.assert_refused(result, 17, "lead outside the repository")
+                self.assertEqual(
+                    json.loads(result.stdout)["needs_input"],
+                    {
+                        "reason": "protected_link_outside",
+                        "head": head,
+                        "paths": [".mcp.json"],
+                    },
+                )
+
+    def test_a_link_that_cannot_be_followed_safely_is_refused(self):
+        self.branch_with_origin_main()
+        head = self.git("rev-parse", "HEAD")
+        link = self.worktree / ".mcp.json"
+        # Endless, and ".." after a name, which may itself be a link.
+        for text in (".mcp.json/y", "x/../servers.json"):
+            with self.subTest(text):
+                link.unlink(missing_ok=True)
+                link.symlink_to(text)
+                result = self.launch("--accept-protected", head)
+                self.assert_refused(result, 17, "cannot be followed")
+
+    def test_a_committed_link_with_a_nul_is_refused(self):
+        self.branch_with_origin_main()
+        (self.worktree / "text").write_bytes(b"a\0b")
+        blob = self.git("hash-object", "-w", "text")
+        self.git("update-index", "--add", "--cacheinfo", f"120000,{blob},.mcp.json")
+        self.git("commit", "-q", "--no-gpg-sign", "-m", "run")
+        self.assert_refused(self.launch("--review"), 17, "cannot be followed")
+
     def test_an_added_directory_is_a_write_root(self):
         write_record(self.home)
         extra = self.home / "extra"

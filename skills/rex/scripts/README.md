@@ -214,14 +214,14 @@ The log and the saved files are `rex-run-<tab>.integrity.log` and `.saved/` in
 `diff` or `checkout`, which would run filters and hooks that the run could have
 planted.
 A protected path that is itself a link, such as `.claude/skills`, is kept as a link, but
-what it points at in the worktree is not protected.
+what it points at is not write-protected or restored; the next launch compares it.
 
-#### Committed protected changes stop the next launch
+#### Changed protected files stop the next launch
 
-Before every launch, `rex-run` compares the protected paths of the `HEAD` of the
-worktree and of each `--add-dir` with that repository's local `origin/main`. If any
-differ, it exits 17, writes nothing, opens no tab, names the paths, and prints one
-line for the caller on stdout:
+Before every launch, `rex-run` compares the protected paths of the `HEAD` and of the
+disk, in the worktree and in each `--add-dir`, with that repository's local
+`origin/main`. If either differs, it exits 17, writes nothing, opens no tab, names the
+paths, and prints one line for the caller on stdout:
 
 ```json
 {"needs_input": {"reason": "protected_path_unaccepted", "head": "<sha>", "paths": [".claude/settings.json"]}}
@@ -229,13 +229,26 @@ line for the caller on stdout:
 
 Restore the files, or have a person review them and launch with
 `--accept-protected <sha>`, the full sha of the current `HEAD`, once for each such
-checkout. Another commit makes a sha stale. Restore them on disk too: `git reset`
-alone moves `HEAD` and leaves the files, which the check does not read. Without an
-`origin/main`, every protected file in `HEAD` needs accepting. A branch behind an
+checkout. Another commit makes a sha stale; the sha does not pin what is on disk.
+Without an `origin/main`, every protected file needs accepting. A branch behind an
 `origin/main` that changed a protected path is refused too: update the branch.
 
-The check reads only the protected paths under the directory given (not those above a
-subdirectory of a repository), and compares a link, not what it points at.
+- **Disk.** Files git does not track count too, so your own
+  `.claude/settings.local.json` needs accepting. After a plain `git reset` the files
+  are still there. They are read without running git's filters.
+- **Subdirectories.** For a `--worktree` or `--add-dir` inside a repository, the
+  protected paths at every level from the repository root down to it are checked. A
+  run's commit to one above the worktree is flagged in `protected_path_committed`.
+- **Links.** What a protected link leads to is compared too, in `HEAD` and on disk. One
+  that leads out of the repository checkout or to all of it, or cannot be followed (a
+  loop, `..` after a name), is refused with reason `protected_link_outside`, and no sha
+  accepts it.
+- **Refused until accepted.** `.DS_Store` or `__pycache__` under a protected folder, a
+  populated submodule there, and files that git's line-ending or LFS filters change.
+- A directory outside git has nothing to compare with and is not checked. So a run is
+  denied writes to the `.git` file of a linked worktree; a `.git` that it plants in a
+  subdirectory is not detected.
+
 `--settings` outranks project settings for the sandbox and `env`, but project
 **hooks** are added to it, not replaced, and run outside the sandbox. That is why
 the launch is refused.

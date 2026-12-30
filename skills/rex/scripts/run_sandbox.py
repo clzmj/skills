@@ -21,7 +21,7 @@ import tempfile
 import time
 from base64 import b64decode, b64encode
 from collections.abc import Generator, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import NotRequired, TypedDict
@@ -474,6 +474,9 @@ def settings(
     checkouts = (roots.worktree, *roots.add_dirs)
     denied += [directory / name for directory in checkouts for name in PROTECTED]
     denied += [path for repository in added for path in _git_code(repository)]
+    # A linked worktree's .git file: removed or redirected, the next launch would not
+    # check this repository. Only one that exists: Linux would create it otherwise.
+    denied += [path for d in checkouts if (path := d / ".git").is_file()]
     if git:
         writes += _git_writes(git, roots.worktree)
         denied += _git_code(git)
@@ -558,6 +561,7 @@ class Checkout:
     base: str  # The commit; empty without one.
     tree: Tree  # What the base commit has at protected paths.
     head: Tree  # And what HEAD had.
+    above: Tree  # And had over a subdirectory checkout; see _above.
     origin: str  # The commit of origin/main; empty without one.
     files: dict[str, Recorded]  # By path in the directory.
 
@@ -608,22 +612,42 @@ def _tree(git: GitDirs, commit: str) -> Tree:
 
     Case is ignored: on APFS .Claude is .claude.
     """
-    listing = _read_git(git, "ls-tree", "-r", "-z", "--full-tree", commit)
     found: Tree = {}
-    for record in filter(None, listing.split(b"\0")):
-        details, _, raw = record.partition(b"\t")
-        path = os.fsdecode(raw)
+    for path, entry in _listing(git, commit).items():
         top, name = path[: len(git.prefix)], path[len(git.prefix) :]
         folded = name.casefold()
         if top.casefold() == git.prefix.casefold() and (
             _is_protected(folded) or folded in PROTECTED_PARENTS
         ):
-            mode, _, sha = details.decode().split()
-            found[name] = f"{mode} {sha}"
+            found[name] = entry
+    return found
+
+
+def _listing(git: GitDirs, commit: str) -> Tree:
+    """Everything a commit has, by path from the top of the checkout."""
+    listing = _read_git(git, "ls-tree", "-r", "-z", "--full-tree", commit)
+    found: Tree = {}
+    for record in filter(None, listing.split(b"\0")):
+        details, _, path = record.partition(b"\t")
+        mode, _, sha = details.decode().split()
+        found[os.fsdecode(path)] = f"{mode} {sha}"
+    return found
+
+
+def _above(git: GitDirs, commit: str) -> Tree:
+    """_tree at each level over a checkout that is a subdirectory, by path from it."""
+    parts = git.prefix.split("/")[:-1]
+    found: Tree = {}
+    for depth in range(len(parts)):
+        prefix = "".join(f"{part}/" for part in parts[:depth])
+        for name, entry in _tree(replace(git, prefix=prefix), commit).items():
+            found[os.path.relpath(prefix + name, git.prefix)] = entry
     return found
 
 
 ORIGIN_MAIN = "refs/remotes/origin/main"
+# More in a row than this cannot be followed.
+MAX_LINKS = 40
 
 
 def _commit(git: GitDirs, name: str) -> str:
@@ -649,16 +673,156 @@ def _differing(first: Tree, second: Tree) -> set[str]:
     return {name for name in names if first.get(name) != second.get(name)}
 
 
-def protected_differences(git: GitDirs) -> tuple[str, list[str]]:
-    """HEAD, and the protected paths where it differs from origin/main.
+@dataclass(frozen=True, slots=True)
+class Differences:
+    """What a launch finds at protected paths, by path from its directory."""
 
-    Before a launch: the run would load what an earlier one committed. Without an
-    origin/main every protected path of HEAD counts.
+    head: str  # Empty without a commit.
+    changed: list[str]  # HEAD or the disk differs from origin/main.
+    outside: list[str]  # Links, in HEAD or on disk, that lead out of the checkout.
+
+
+def _within(tree: Tree, scope: str) -> Tree:
+    """The entries at or below `scope`, and any file or link in place of its parents.
+
+    Case is ignored, as in _tree.
+    """
+    folded = scope.casefold()
+    parts = folded.split("/")
+    parents = {"/".join(parts[:end]) for end in range(1, len(parts))}
+    return {
+        path: entry
+        for path, entry in tree.items()
+        if (name := path.casefold()) == folded
+        or name.startswith(f"{folded}/")
+        or name in parents
+    }
+
+
+def _changed(first: Tree, second: Tree) -> set[str]:
+    """The paths where two sides differ, case ignored."""
+    names: dict[str, str] = {}
+    sides: list[dict[str, list[str]]] = [{}, {}]
+    for side, tree in zip(sides, (first, second), strict=True):
+        for path, entry in sorted(tree.items()):
+            names[path.casefold()] = path
+            side.setdefault(path.casefold(), []).append(entry)
+    return {
+        path
+        for name, path in names.items()
+        if sorted(sides[0].get(name, [])) != sorted(sides[1].get(name, []))
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class Link:
+    path: str  # From the top of the checkout.
+    text: str
+    loaded: bool  # In HEAD or on disk, not only in origin/main.
+
+
+def _disk_entry(top: int, path: str, length: int) -> str:
+    """What is on disk as a tree entry, hashed here: git would run the run's filters."""
+    found = _on_disk(top, path)
+    if not found:
+        return "special"
+    algorithm = "sha1" if length == 40 else "sha256"
+    blob = b"blob %d\0" % len(found.content) + found.content
+    return f"{found.mode} {hashlib.new(algorithm, blob).hexdigest()}"
+
+
+def _is_link(entry: str) -> bool:
+    return entry.partition(" ")[0] == GitMode.LINK
+
+
+def _target(root: Path, path: str, text: str) -> str | None:
+    """Where the link at `path`, saying `text`, leads, from `root`.
+
+    None out of it, to all of it, or where the text alone cannot tell: ".." after a
+    name depends on what that name is. A link among the names is found at the next step.
+    """
+    names = [name for name in text.split("/") if name not in ("", ".")]
+    while names[:1] == [".."]:
+        del names[0]
+    if ".." in names or "\0" in text:
+        return None
+    # `path` has no link above it, so ".." at the start of the text is exact.
+    target = Path(os.path.normpath(root / os.path.dirname(path) / text))
+    if target == root or not target.is_relative_to(root):
+        return None
+    return str(target.relative_to(root))
+
+
+def protected_differences(git: GitDirs, directory: Path) -> Differences:
+    """How HEAD and the disk differ from origin/main on protected paths.
+
+    Before a launch: the run would load what an earlier one left. Protected paths are
+    those at every level from the top of the checkout down to `directory`, and what
+    the links among them lead to. Without an origin/main every one of them counts.
     """
     head, origin = _commit(git, "HEAD"), _commit(git, ORIGIN_MAIN)
-    ours = _tree(git, head) if head else Tree()
-    theirs = _tree(git, origin) if origin else Tree()
-    return head, sorted(_differing(ours, theirs))
+    ours = _listing(git, head) if head else Tree()
+    theirs = _listing(git, origin) if origin else Tree()
+    length = len(head or origin) or 40
+    parts = git.prefix.split("/")[:-1]
+    root = directory.parents[len(parts) - 1] if parts else directory
+    # With the number of links followed to get there.
+    queue = [
+        ("".join(f"{part}/" for part in parts[:depth]) + name, 0)
+        for depth in range(len(parts) + 1)
+        for name in PROTECTED
+    ]
+    seen: set[str] = set()
+    changed: set[str] = set()
+    outside: set[str] = set()
+    with _directory(None, str(root)) as top:
+        while queue:
+            scope, hops = queue.pop()
+            if scope in seen:
+                continue
+            seen.add(scope)
+            disk = {
+                path: _disk_entry(top, path, length) for path in _leaves(top, scope)
+            }
+            committed, expected = _within(ours, scope), _within(theirs, scope)
+            # A submodule's folder is not a file on disk.
+            files = {
+                path: entry
+                for path, entry in expected.items()
+                if entry.partition(" ")[0] != GitMode.SUBMODULE
+            }
+            changed |= _changed(committed, expected) | _changed(disk, files)
+            links = [
+                Link(path, os.readlink(root / path), loaded=True)
+                for path, entry in disk.items()
+                if _is_link(entry)
+            ]
+            links += [
+                Link(
+                    path,
+                    os.fsdecode(_read_git(git, "cat-file", "blob", entry.split()[1])),
+                    loaded=loaded,
+                )
+                for side, loaded in ((committed, True), (expected, False))
+                for path, entry in side.items()
+                if _is_link(entry)
+            ]
+            for link in links:
+                path, loaded = link.path, link.loaded
+                target = _target(root, path, link.text)
+                if target is None or hops == MAX_LINKS:
+                    # What only origin/main has is not loaded; it shows as changed.
+                    if loaded:
+                        outside.add(path)
+                    continue
+                # The link may stand for a parent: the rest of the scope is behind it.
+                rest = scope[len(path) + 1 :]
+                queue.append((f"{target}/{rest}" if rest else target, hops + 1))
+
+    def shown(paths: set[str]) -> list[str]:
+        return sorted(os.path.relpath(path, git.prefix or ".") for path in paths)
+
+    return Differences(head, shown(changed), shown(outside))
 
 
 def _blob(git: GitDirs, entry: str) -> Recorded:
@@ -730,21 +894,23 @@ def _walk(parent: int, name: str, path: str) -> Generator[str]:
             yield from _walk(inner, entry, f"{path}/{entry}")
 
 
-def _present(top: int, name: str) -> set[str]:
-    """What is on disk at the protected path `name`, or in place of its directory.
+def _leaves(parent: int, name: str, at: str = "") -> Generator[str]:
+    """What is on disk at the path `name`, or in place of one of its directories.
 
-    Raises rather than leave out what it cannot read.
+    Goes through no link. Raises rather than leave out what it cannot read.
     """
     first, _, rest = name.partition("/")
     if not rest:
-        return set(_walk(top, first, first))
-    mode = _mode(top, first)
+        yield from _walk(parent, first, at + first)
+        return
+    mode = _mode(parent, first)
     if mode is None:
-        return set()
+        return
     if not stat.S_ISDIR(mode):
-        return {first}
-    with _directory(top, first) as inner:
-        return set(_walk(inner, rest, name))
+        yield at + first
+        return
+    with _directory(parent, first) as inner:
+        yield from _leaves(inner, rest, f"{at}{first}/")
 
 
 def _on_disk(parent: int, name: str) -> Entry | None:
@@ -837,7 +1003,7 @@ class _Restore:
         present: set[str] = set()
         for name in PROTECTED:
             with self._noting(name):
-                present |= _present(top, name)
+                present |= set(_leaves(top, name))
         # First, so that a link or file is gone where a directory has to be.
         for name in sorted(present - recorded.keys()):
             with self._noting(name):
@@ -907,14 +1073,15 @@ class _Restore:
 
 def _record(root: Path, git: GitDirs | None) -> Checkout:
     """A checkout as it is now. Refuses one whose files could not be protected."""
-    base, origin, tree, head = "", "", Tree(), Tree()
+    base, origin, tree, head, above = "", "", Tree(), Tree(), Tree()
     if git:
         origin = _commit(git, ORIGIN_MAIN)
         if base := _base_commit(git):
             tree, head = _tree(git, base), _tree(git, "HEAD")
+            above = _above(git, "HEAD")
     files: dict[str, Recorded] = {}
     with _directory(None, str(root)) as top:
-        present = set().union(*(_present(top, name) for name in PROTECTED))
+        present = {path for name in PROTECTED for path in _leaves(top, name)}
         # What a link points at would stay writable.
         for name in PROTECTED_PARENTS & (tree.keys() | head.keys() | present):
             raise TicketError(Refusal.BAD_PATH, f"{root / name} is not a directory")
@@ -934,6 +1101,7 @@ def _record(root: Path, git: GitDirs | None) -> Checkout:
         base,
         tree,
         head,
+        above,
         origin,
         files,
     )
@@ -1000,14 +1168,18 @@ def _committed(checkout: Checkout) -> list[str]:
     git = checkout.git()
     if not git:
         return []
-    head = Tree()
+    head, above = Tree(), Tree()
     try:
         # A repository may still have no commit.
         if checkout.base or _commit(git, "HEAD"):
-            head = _tree(git, "HEAD")
+            head, above = _tree(git, "HEAD"), _above(git, "HEAD")
     except (OSError, ValueError, subprocess.SubprocessError):
         return [CHECK_FAILED]
-    return sorted(_differing(checkout.tree, head) | _differing(checkout.head, head))
+    return sorted(
+        _differing(checkout.tree, head)
+        | _differing(checkout.head, head)
+        | _differing(checkout.above, above)
+    )
 
 
 def committed_protected_paths(path: Path) -> list[str]:

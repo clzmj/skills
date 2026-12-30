@@ -359,6 +359,14 @@ class SettingsTests(SettingsCase):
         for name in ("hooks", "config"):
             self.assertIn(str(self.extra / ".git" / name), denied)
 
+    def test_a_git_file_of_a_checkout_may_not_be_written(self):
+        # Removed or redirected, the next launch would not check the protected files.
+        for directory in (self.worktree, self.extra):
+            (directory / ".git").write_text("gitdir: elsewhere\n")
+        denied = self.denied()
+        for directory in (self.worktree, self.extra):
+            self.assertIn(str(directory / ".git"), denied)
+
     def test_a_main_checkout_needs_no_git_paths(self):
         own = self.worktree / ".git"
         own.mkdir()
@@ -551,6 +559,16 @@ class ProtectedFileTests(Folder):
 
     def flagged(self):
         return run_sandbox.committed_protected_paths(self.spec)
+
+    def test_a_commit_above_a_subdirectory_worktree_is_flagged(self):
+        top = self.worktree
+        self.worktree = top / "sub"
+        self.worktree.mkdir()
+        self.relaunch()
+        self.assertEqual(self.flagged(), [])
+        (top / ".mcp.json").write_text("changed")
+        git(top, "commit", "-q", "--no-gpg-sign", "-am", "run")
+        self.assertEqual(self.flagged(), ["../.mcp.json"])
 
     def reverted(self):
         return run_sandbox.reverted_protected_paths(self.spec)
