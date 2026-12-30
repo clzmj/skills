@@ -419,7 +419,7 @@ when its `host_id` matches the server's (`server.status`). A kept item that hit 
 error prints `error <type>: <message>`.
 
 A recorded run has been idle since the later of its last hook and the last input
-or output on its terminal, so typing or scrolling keeps the tab. Where the
+or output on its terminal, so typing keeps the tab. Where the
 terminal cannot be seen (the pane exited, or runs on another host) the last hook
 counts alone. A pane is judged from its live screen; the scrollback is never read
 for that.
@@ -434,21 +434,21 @@ PR/MR closes nothing. The reaper asks Linear only if that variable is set.
 
 #### What stays whatever its verdict
 
-These override every rule above and below, are checked right before the close,
-and keep the block if they cannot be read:
+These override every rule above and below. They are checked before the pane is
+looked at, so a protected pane is never captured or saved, and again right before
+the close. A block is kept if they cannot be read.
 
 - `home_window`: a window labelled `home`, and every pane in it.
 - `caller_window`: the window of the pane the reaper was run from (`REX_BLOCK`).
   The timer runs from none.
 - `focused`: the focused pane of the active window, in a session that a client is
-  attached to and that was typed in during the last 15 minutes. Its neighbours
-  and every other tab close as usual.
+  attached to, however long it has been idle. Its neighbours and every other tab
+  close as usual.
 
 Rex does not say what each client is displaying, only which sessions it is
-attached to, hence the 15 minutes. Typing is read from the terminals of the
-session on the server's host. If one with a running program cannot be read, the
-session counts as typed in. Reading without typing for longer than that does not
-keep a pane; its scrollback is still saved.
+attached to, so every attached session's focused pane is kept, one on screen or
+not. A client that lists no sessions field, or a window that names no focused
+pane, counts as focus.
 
 #### Orphan shells
 
