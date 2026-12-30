@@ -505,8 +505,10 @@ record closes only when all of these hold:
   failed keeps the tab, because it cannot be told from one still working: close
   that tab by hand.
 - The pane has exited, or shows Claude Code's input box, empty or with only its
-  gray suggestion, and a one-line footer naming no running or counted work.
-  Anything else, permission prompts included, is kept.
+  gray suggestion, and a footer naming no running or counted work. The footer is
+  one line, or a custom status line followed by the `⏵⏵`/`⏸` mode line, where
+  only the mode line is searched for work. Anything else, permission prompts
+  included, is kept.
 - A ticket run: the Linear ticket is Done or Canceled, or the PR/MR of the branch
   checked out at launch was merged or closed since the launch, at the worktree's
   current head, with none open (a head moved on the server and not pulled keeps

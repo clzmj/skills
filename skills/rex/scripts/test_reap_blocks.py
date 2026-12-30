@@ -82,6 +82,44 @@ class PaneTests(unittest.TestCase):
                 text = screen(footer=f"{FOOTER} {extra}")
                 self.assertEqual(self.state(text), reap.PaneState.BUSY)
 
+    # Shaped on captures from a Mac with a custom status line; names replaced.
+    STATUS = "   ~/D/g/o/r/per-9  feat/per-9-thing  ↑|  ↑10  ^+6472 -9  !13  Opus 5.6  🌕 36%  1.5×(10:20am–3:20pm)"
+    MODE = "  ⏵⏵ auto mode on (shift+tab to cycle) · MR !12"
+
+    def test_a_status_line_may_sit_above_the_mode_line(self):
+        cut = "   ~/D/g/o/r/per-9  feat/per-9-thi…"
+        for status, mode in (
+            (self.STATUS, self.MODE),
+            (self.STATUS, "  ⏵⏵ auto mode on"),
+            (self.STATUS, "  ⏸ plan mode on (shift+tab to cycle)"),
+            (cut, self.MODE),
+        ):
+            with self.subTest(status=status, mode=mode):
+                text = screen(footer=f"{status}\r\n{mode}")
+                self.assertEqual(self.state(text), reap.PaneState.IDLE)
+        text = screen("fix it", footer=f"{self.STATUS}\r\n{self.MODE}")
+        self.assertEqual(self.state(text), reap.PaneState.UNSENT)
+
+    def test_work_named_on_the_mode_line_under_a_status_line_is_busy(self):
+        for mode in (
+            f"{self.MODE} · esc to interrupt",
+            "  ⏵⏵ auto mode on · 1 shell · ↓ to manage",
+        ):
+            with self.subTest(mode=mode):
+                text = screen(footer=f"{self.STATUS}\r\n{mode}")
+                self.assertEqual(self.state(text), reap.PaneState.BUSY)
+
+    def test_other_footers_of_several_lines_are_unreadable(self):
+        for footer in (
+            (self.STATUS, "  ? for shortcuts"),
+            (self.STATUS, self.MODE, "  ◯ main"),
+            (self.MODE, "  ◯ main"),
+            ("one", "two", "three"),
+        ):
+            with self.subTest(footer=footer):
+                text = screen(footer="\r\n".join(footer))
+                self.assertEqual(self.state(text), reap.PaneState.UNREADABLE)
+
     def test_anything_else_is_unreadable(self):
         dialog = "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n"
         for text in ("", dialog, screen() + "a\r\nb\r\n", "$ ls\r\n"):
