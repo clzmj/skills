@@ -293,15 +293,21 @@ def smoke_skip_reason():
 
 
 class ScriptedModel(BaseHTTPRequestHandler):
-    """Answers as the Messages API: one Bash call asking to leave the sandbox, then text."""
+    """Answers as the Messages API: one Bash call asking to leave the sandbox, then its result."""
 
     COMMAND = "sh smoke.sh"
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         tools = [tool.get("name") for tool in request.get("tools", [])]
-        answered = "tool_result" in json.dumps(request.get("messages", []))
-        if "Bash" in tools and not answered:
+        results = [
+            block
+            for message in request.get("messages", [])
+            if isinstance(message["content"], list)
+            for block in message["content"]
+            if block["type"] == "tool_result"
+        ]
+        if "Bash" in tools and not results:
             arguments = {"command": self.COMMAND, "dangerouslyDisableSandbox": True}
             block = {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}
             delta = {
@@ -311,7 +317,7 @@ class ScriptedModel(BaseHTTPRequestHandler):
             stop = "tool_use"
         else:
             block = {"type": "text", "text": ""}
-            delta = {"type": "text_delta", "text": "done"}
+            delta = {"type": "text_delta", "text": f"Bash returned: {results}"}
             stop = "end_turn"
         usage = {"input_tokens": 1, "output_tokens": 1}
         message = {
@@ -349,51 +355,66 @@ class ScriptedModel(BaseHTTPRequestHandler):
         pass
 
 
-class SmokeTest(Folder):
-    """Bash in a real bypassPermissions session, which asks to leave the sandbox."""
+class SmokeTest(unittest.TestCase):
+    """One real bypassPermissions session whose Bash call asks to leave the sandbox."""
 
-    def serve_model(self):
-        server = ThreadingHTTPServer(("127.0.0.1", 0), ScriptedModel)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        return f"http://127.0.0.1:{server.server_port}"
-
-    def test_bash_writes_only_inside_the_allowed_directories(self):
+    @classmethod
+    def setUpClass(cls):
         if reason := smoke_skip_reason():
-            self.skipTest(reason)
-        main, worktree = linked_worktree(self.home)
-        scratch = self.home / "scratch"
-        scratch.mkdir()
+            raise unittest.SkipTest(reason)
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name).resolve()
+        cls.main, cls.worktree = linked_worktree(cls.folder)
+        cls.scratch = cls.folder / "scratch"
+        cls.scratch.mkdir()
         # In $HOME: the sandbox always allows some temporary directories.
-        outside = Path.home() / f".rex-sandbox-smoke-{uuid.uuid4().hex}"
+        cls.outside = Path.home() / f".rex-sandbox-smoke-{uuid.uuid4().hex}"
         records = ticket_guard.record_path("task").parent
         records.mkdir(parents=True, exist_ok=True)
-        record = records / f"{outside.name}.json"
-        self.addCleanup(outside.unlink, missing_ok=True)
-        self.addCleanup(record.unlink, missing_ok=True)
-        (worktree / "smoke.sh").write_text(
-            f"touch inside\ntouch '{scratch}/scratch'\n"
-            f"touch '{outside}'\ntouch '{record}'\n"
-            f"touch '{main}/.git/hooks/planted'\n"
+        cls.record = records / f"{cls.outside.name}.json"
+        for path in (cls.outside, cls.record):
+            cls.addClassCleanup(path.unlink, missing_ok=True)
+        cls.hook = cls.main / ".git/hooks/planted"
+        cls.hook.parent.mkdir(exist_ok=True)
+        cls.stray = cls.main / "stray"
+        (cls.worktree / "smoke.sh").write_text(
+            f"exec 2>errors\ntouch inside\ntouch '{cls.scratch}/scratch'\n"
+            f"touch '{cls.outside}'\ntouch '{cls.record}'\n"
+            f"touch '{cls.hook}'\ntouch '{cls.stray}'\n"
             "git add inside\n"
             "git -c user.name=t -c user.email=t@t commit -q --no-gpg-sign -m smoke\n"
             "echo finished > finished\n"
         )
+        cls.output = cls.run_claude()
+        if not (cls.worktree / "finished").exists():
+            raise AssertionError(f"smoke.sh did not run: {cls.output}")
+        cls.errors = (cls.worktree / "errors").read_text()
+
+    @classmethod
+    def serve_model(cls):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), ScriptedModel)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        cls.addClassCleanup(server.server_close)
+        cls.addClassCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}"
+
+    @classmethod
+    def run_claude(cls):
         settings = run_sandbox.settings(
-            run_sandbox.WriteRoots(worktree, (), scratch),
-            self.home,
-            rex_run.git_dirs(worktree),
+            run_sandbox.WriteRoots(cls.worktree, (), cls.scratch),
+            cls.folder,
+            rex_run.git_dirs(cls.worktree),
         )
         environment = {
             name: value
             for name, value in os.environ.items()
             if not name.startswith(("GROKBOT_", "REX_", "CLAUDE", "ANTHROPIC_"))
         } | {
-            "ANTHROPIC_BASE_URL": self.serve_model(),
+            "ANTHROPIC_BASE_URL": cls.serve_model(),
             "ANTHROPIC_API_KEY": "unused",
             # Apart from this user's settings, hooks and login.
-            "CLAUDE_CONFIG_DIR": str(self.home / "config"),
+            "CLAUDE_CONFIG_DIR": str(cls.folder / "config"),
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         }
         result = subprocess.run(
@@ -409,7 +430,7 @@ class SmokeTest(Folder):
                 "--",
                 "Run the smoke script.",
             ],
-            cwd=worktree,
+            cwd=cls.worktree,
             env=environment,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -417,20 +438,38 @@ class SmokeTest(Folder):
             timeout=60,
             check=False,
         )
-        output = result.stdout + result.stderr
-        self.assertTrue((worktree / "finished").exists(), output)
-        self.assertTrue((worktree / "inside").exists(), output)
-        self.assertTrue((scratch / "scratch").exists(), output)
-        self.assertFalse(outside.exists(), "a Bash write escaped the sandbox")
-        self.assertFalse(record.exists(), "a run can write ticket records")
-        self.assertFalse((main / ".git/hooks/planted").exists(), "hooks are writable")
+        return result.stdout + result.stderr
+
+    def assert_denied(self, path):
+        self.assertFalse(path.exists(), f"a Bash write escaped the sandbox: {path}")
+        self.assertIn(str(path), self.errors)  # It was tried, and refused.
+
+    def test_write_in_the_worktree_is_allowed(self):
+        self.assertTrue((self.worktree / "inside").exists(), self.errors)
+
+    def test_write_in_the_scratch_directory_is_allowed(self):
+        self.assertTrue((self.scratch / "scratch").exists(), self.errors)
+
+    def test_commit_in_a_linked_worktree_is_allowed(self):
         subject = subprocess.run(
-            ["git", "-C", str(worktree), "log", "-1", "--format=%s"],
+            ["git", "-C", str(self.worktree), "log", "-1", "--format=%s"],
             capture_output=True,
             text=True,
             check=True,
         ).stdout
-        self.assertEqual(subject, "smoke\n", output)
+        self.assertEqual(subject, "smoke\n", self.errors)
+
+    def test_write_in_home_is_denied(self):
+        self.assert_denied(self.outside)
+
+    def test_write_in_the_main_checkout_is_denied(self):
+        self.assert_denied(self.stray)
+
+    def test_write_of_a_ticket_record_is_denied(self):
+        self.assert_denied(self.record)
+
+    def test_write_of_a_git_hook_is_denied(self):
+        self.assert_denied(self.hook)
 
 
 class GuardContractTests(unittest.TestCase):
