@@ -260,16 +260,22 @@ def session():
     return args[args.index("-s") + 1]
 if args[:2] == ["ls", "--json"]:
     print(json.dumps({"sessions": [{"session_id": s} for s in world]}))
+elif args[:3] == ["api", "call", "server.status"]:
+    print(json.dumps({"host_id": "here"}))
 elif args[:2] == ["block", "ls"]:
+    # Rex 2522 takes no other flags; --local is not one of them.
+    unknown = [a for a in args if a.startswith("-") and a not in ("-s", "--json")]
+    if unknown:
+        sys.exit(f"Error: unknown flag: {unknown[0]}\\n\\nUsage:\\n  rex block ls")
     blocks = [
         {
             "block_id": b,
             "label": pane.get("label", "shell"),
             "flavor": "com.superlogical.terminal.shell",
             "window_id": pane.get("window", "window:" + b),
+            "host_id": "elsewhere" if pane.get("remote") else "here",
         }
         for b, pane in world[session()].items()
-        if not ("--local" in args and pane.get("remote"))
     ]
     print(json.dumps({"blocks": blocks}))
 elif args[:2] == ["window", "ls"]:
@@ -582,6 +588,24 @@ class CliTests(unittest.TestCase):
         self.pr("MERGED", head="0" * 40)  # An older PR of a reused branch name.
         self.assertIn("work_open", self.run_reaper())
         self.assertEqual(self.calls(), [])
+
+    def test_a_kept_on_error_item_says_what_failed_on_one_line(self):
+        self.pr("MERGED")
+        self.block("done")
+        (self.root / "clients.json").write_text("[]")
+        self.assertIn(
+            "keep block:done error TypeError: list indices must be integers",
+            self.run_reaper("--dry-run"),
+        )
+        (self.root / "clients.json").unlink()
+        (self.root / "close-fails").touch()
+        output = self.run_reaper()
+        # A failed command says what Rex printed, not only its exit status.
+        self.assertIn("keep block:done error CalledProcessError: timed out\n", output)
+        self.assertIn(
+            "could not close block:done PER-9: CalledProcessError: timed out",
+            self.log.read_text(),
+        )
 
     def test_a_close_that_errors_is_still_logged(self):
         self.pr("MERGED")

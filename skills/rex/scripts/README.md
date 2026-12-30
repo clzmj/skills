@@ -492,6 +492,11 @@ record closes only when all of these hold:
   the tab), and the run has been idle for 10 minutes. A review or unticketed
   run: idle for 30 minutes.
 
+The Rex CLI is `REX_BIN` when set, else `rex` on `PATH`, else the newest one
+inside the Mac app. The timer does not inherit `REX_BIN`. A block is on this host
+when its `host_id` matches the server's (`server.status`). A kept item that hit an
+error prints `error <type>: <message>`.
+
 A recorded run has been idle since the later of its last hook and the last input
 or output on its terminal, so typing or scrolling keeps the tab. Where the
 terminal cannot be seen (the pane exited, or runs on another host) the last hook

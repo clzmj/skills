@@ -111,11 +111,19 @@ def terminal(pid: int) -> Terminal | None:
     return Terminal(jobs, idle, now - status.st_atime)
 
 
+def this_host(host_id: str) -> bool:
+    """Whether a block's host is the server's own: ps and /dev see no other."""
+    status = ["api", "call", "server.status"]
+    return bool(host_id) and rex.rex_json(status).get("host_id") == host_id
+
+
 def jobless(session: str, block: str, pid: int | None) -> bool:
     """No job or child under the shell. False when that cannot be told."""
-    # ps only sees this host.
-    local = rex.rex_json(["block", "ls", "-s", session, "--local", "--json"])
-    if not pid or block not in {row["block_id"] for row in local["blocks"]}:
+    listed = rex.rex_json(["block", "ls", "-s", session, "--json"])["blocks"]
+    host = next(
+        (row.get("host_id", "") for row in listed if row["block_id"] == block), ""
+    )
+    if not pid or not this_host(host):
         return False
     found = terminal(pid)
     return found is not None and not found.jobs

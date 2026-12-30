@@ -28,6 +28,8 @@ class FakeRex:
         if arguments[0] == "ls":
             sessions = sorted({session for session, _, _ in self.blocks.values()})
             return {"sessions": [{"session_id": s} for s in sessions]}
+        if arguments[:3] == ["api", "call", "server.status"]:
+            return {"host_id": "here"}
         if arguments[:2] == ["session", "inspect"]:
             names = [
                 name
@@ -43,6 +45,7 @@ class FakeRex:
                         "block_id": name,
                         "label": "shell",
                         "flavor": "com.superlogical.terminal.shell",
+                        "host_id": "here",
                     }
                     for name, (session, _, _) in self.blocks.items()
                     if session == arguments[3] and name not in self.closed

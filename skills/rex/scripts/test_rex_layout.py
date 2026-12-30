@@ -99,7 +99,7 @@ if args[0] == "ls":
 elif args[:2] == ["block", "ls"]:
     out = {"blocks": [
         {"block_id": b, "window_id": w, "label": "shell" if shell(b) else "run",
-         "flavor": "com.superlogical.terminal.shell"}
+         "flavor": "com.superlogical.terminal.shell", "host_id": "here"}
         for w, tree in state["windows"].items() for b in leaves(tree)]}
 elif args[:2] == ["client", "ls"]:
     out = {"clients": []}
@@ -148,6 +148,8 @@ elif args[0] == "split":
             "ratio": 1 - int(option("--ratio")) / 100, "before": anchor, "after": block}
     state["windows"][window] = replace(state["windows"][window], anchor, node)
     out = {"block_ids": [block]}
+elif args[:3] == ["api", "call", "server.status"]:
+    out = {"host_id": "here"}
 elif args[:2] == ["api", "call"]:
     assert args[2:4] == ["-s", "s1"] and args[4] == "session.resize_pane", args
     if state.get("fail_resize"):
