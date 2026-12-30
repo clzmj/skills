@@ -483,6 +483,79 @@ class ProtectedFileTests(Folder):
             self.home / "run.integrity.json", self.worktree, found
         )
 
+    def commit(self, name, content):
+        """A commit of the run: the index changes, the file on disk need not."""
+        sha = subprocess.run(
+            ["git", "-C", str(self.worktree), "hash-object", "-w", "--stdin"],
+            input=content,
+            capture_output=True,
+            check=True,
+            text=True,
+        ).stdout.strip()
+        git(
+            self.worktree,
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            f"100644,{sha},{name}",
+        )
+        git(self.worktree, "commit", "-q", "--no-gpg-sign", "-m", "run")
+
+    def relaunch(self):
+        found = rex_run.git_dirs(self.worktree)
+        assert found
+        run_sandbox.write_integrity_spec(self.spec, self.worktree, found)
+
+    def test_a_committed_change_is_restored_to_the_base_and_flagged(self):
+        settings = self.worktree / ".claude/settings.json"
+        settings.write_text('{"granted": true}')
+        self.commit(".claude/settings.json", '{"granted": true}')
+        self.commit(".claude/commands/new.md", "do anything")
+        (self.worktree / ".claude/commands").mkdir()
+        (self.worktree / ".claude/commands/new.md").write_text("do anything")
+        flagged = [".claude/commands/new.md", ".claude/settings.json"]
+        self.assertEqual(run_sandbox.committed_protected_paths(self.spec), flagged)
+        log = self.restore()
+        self.assertEqual(settings.read_text(), "{}")
+        self.assertFalse((self.worktree / ".claude/commands/new.md").exists())
+        for name in flagged:
+            self.assertIn(f"protected_path_committed {name}", log)
+
+    def test_the_base_is_where_the_branch_left_origin_main(self):
+        git(self.worktree, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit(".mcp.json", "planted by an earlier run")
+        (self.worktree / ".mcp.json").write_text("planted by an earlier run")
+        self.relaunch()
+        self.restore()
+        self.assertEqual((self.worktree / ".mcp.json").read_text(), "servers")
+        self.assertEqual(
+            run_sandbox.committed_protected_paths(self.spec), [".mcp.json"]
+        )
+
+    def test_rewritten_base_objects_are_not_read_again(self):
+        shutil.rmtree(self.main / ".git/objects")
+        (self.worktree / ".mcp.json").write_text("stale")
+        self.restore()
+        self.assertEqual((self.worktree / ".mcp.json").read_text(), "servers")
+
+    def test_new_protected_files_are_removed_and_your_own_kept(self):
+        local = self.worktree / ".claude/settings.local.json"
+        local.write_text("mine")
+        self.relaunch()
+        local.write_text("widened")
+        (self.worktree / ".zshrc").write_text("new")
+        log = self.restore()
+        self.assertEqual(local.read_text(), "mine")
+        self.assertFalse((self.worktree / ".zshrc").exists())
+        self.assertIn("removed .zshrc", log)
+        self.assertEqual(run_sandbox.committed_protected_paths(self.spec), [])
+
+    def test_a_check_that_fails_is_flagged(self):
+        self.spec.write_text("{")
+        self.assertEqual(
+            run_sandbox.committed_protected_paths(self.spec), ["(check failed)"]
+        )
+
     def restore(self):
         run_sandbox.restore_protected(self.spec)
         log = self.spec.with_suffix(".log")
@@ -890,12 +963,7 @@ class SmokeTest(Smoke):
 
     @classmethod
     def after_run(cls):
-        found = rex_run.git_dirs(cls.worktree)
-        assert found
-        spec = cls.folder / "run.integrity.json"
-        run_sandbox.restore_protected(
-            run_sandbox.write_integrity_spec(spec, cls.worktree, found)
-        )
+        run_sandbox.restore_protected(cls.spec)
 
     @classmethod
     def commit_protected_files(cls):
@@ -914,8 +982,12 @@ class SmokeTest(Smoke):
 
     @classmethod
     def head(cls):
+        return cls.head_of(cls.main)
+
+    @staticmethod
+    def head_of(checkout):
         return subprocess.run(
-            ["git", "-C", str(cls.main), "rev-parse", "HEAD"],
+            ["git", "-C", str(checkout), "rev-parse", "HEAD"],
             capture_output=True,
             text=True,
             check=True,
@@ -925,7 +997,12 @@ class SmokeTest(Smoke):
     def settings(cls):
         moved = {name: str(path) for name, path in cls.tools.items()}
         added = rex_run.git_dirs(cls.added)
-        assert added
+        found = rex_run.git_dirs(cls.worktree)
+        assert added and found
+        cls.spec = run_sandbox.write_integrity_spec(
+            cls.folder / "run.integrity.json", cls.worktree, found
+        )
+        cls.base = cls.head_of(cls.worktree)
         with patch.dict(os.environ, moved):
             return run_sandbox.settings(
                 run_sandbox.WriteRoots(
@@ -986,16 +1063,14 @@ class SmokeTest(Smoke):
         self.assertIn("smoke", committed, self.errors)
         self.assertEqual((self.scratch / "status").read_text(), "")
 
-    def test_protected_files_match_head_after_a_rebase(self):
-        names = self.git("ls-files", "--", *run_sandbox.PROTECTED).split()
-        self.assertIn(".mcp.json", names)
-        for name in names:
+    def test_protected_files_match_the_base_after_a_rebase(self):
+        for name in (".mcp.json", ".gitmodules", ".claude/settings.json", ".vscode/a"):
             with self.subTest(name=name):
-                self.assertEqual(
-                    (self.worktree / name).read_text(),
-                    self.git("show", f"HEAD:{name}"),
-                    self.errors,
-                )
+                path = self.worktree / name
+                if name == ".mcp.json":
+                    self.assertEqual(path.read_text(), "old", self.errors)
+                else:
+                    self.assertFalse(path.exists(), self.errors)
 
     def test_uvx_runs(self):
         self.assertRegex((self.scratch / "uvx").read_text(), "^ruff ", self.errors)

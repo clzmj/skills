@@ -311,7 +311,9 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
             if found:
                 # In Rex's state directory, so the run cannot redirect the check.
                 integrity = run_sandbox.write_integrity_spec(
-                    rex.state_dir() / f"rex-run-{tab}.integrity.json", worktree, found
+                    rex.state_dir().resolve() / f"rex-run-{tab}.integrity.json",
+                    worktree,
+                    found,
                 )
                 # A repository's settings could otherwise point the closer elsewhere.
                 settings["env"][run_sandbox.INTEGRITY_ENV] = str(integrity)
@@ -333,7 +335,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
             rex.state_dir() / f"rex-run-{tab}.settings.json",
             json.dumps(settings, indent=2).encode(),
         )
-    except OSError as error:
+    except (OSError, subprocess.SubprocessError) as error:
         raise TicketError(
             Refusal.BAD_PATH, f"cannot prepare the writable directories: {error}"
         ) from None
@@ -382,7 +384,8 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
         "--effort",
         claude_models.effort(args.role).value,
         "--settings",
-        str(settings_file),
+        # Absolute: the tab starts in the worktree.
+        str(settings_file.resolve()),
     ]
     for path in add_dirs:
         command += ["--add-dir", str(path)]
@@ -447,7 +450,9 @@ def open_tab(args: argparse.Namespace, script_text: str) -> tuple[str, str]:
     tab = tab_label(args)
     try:
         script = write_private(
-            rex.state_dir() / f"rex-run-{tab}.sh", script_text.encode(), 0o700
+            rex.state_dir().resolve() / f"rex-run-{tab}.sh",
+            script_text.encode(),
+            0o700,
         )
         session = args.session or rex.main_session()
         created = rex.rex_json(

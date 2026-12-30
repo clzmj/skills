@@ -164,14 +164,23 @@ your global one copied in) in the run's environment only, and `git add -A` works
 rebase, merge or checkout that changes a protected file fails in the run, or stops
 half way.
 
-After the run, outside the sandbox, `rex-run` restores every protected file tracked at
-`HEAD` that is missing or differs, in the `--worktree` only. This happens when Claude
-Code exits or the tab hangs up, and before the tab closes itself. It also undoes an
-edit that nobody committed, so it saves what was there first. The log and the saved
-files are `rex-run-<tab>.integrity.log` and `.saved/` in `~/.local/state/rex-visible`. A file
-that `HEAD` no longer tracks is left on disk. The check reads blobs with `git ls-tree`
-and `git cat-file`, never `git diff` or `git checkout`, which would run filters and
-hooks that the run could have planted.
+**A run cannot change a protected file for later sessions.** At launch `rex-run`
+records the base commit, `git merge-base HEAD origin/main` (the launch `HEAD` without
+an `origin/main`), and copies its protected files, plus any that are on disk but not
+tracked. After the run, outside the sandbox, it puts those back in the `--worktree` and
+removes any other protected file. A commit never applies one on disk. This happens when
+Claude Code exits or the tab hangs up, and before the tab closes itself.
+
+A commit that changes a protected path is logged, and the `run_finished` callback lists
+it in `protected_path_committed`, adds that to `status_reason` and does not suggest
+`Done`: the review accepts or rejects it. The same applies to a change the branch had
+before the launch, or got from a newer `origin/main` during the run.
+
+The check also undoes an edit that nobody committed, so it saves what was there first.
+The log and the saved files are `rex-run-<tab>.integrity.log` and `.saved/` in
+`~/.local/state/rex-visible`. It reads git with `ls-tree` and `cat-file` only, never
+`diff` or `checkout`, which would run filters and hooks that the run could have
+planted. `origin/main` is the local ref, which a run can move; a later launch trusts it.
 
 On macOS, sandboxed commands may look up `com.apple.trustd` and
 `com.apple.trustd.agent`: `uv` and other programs ask it to verify TLS certificates,

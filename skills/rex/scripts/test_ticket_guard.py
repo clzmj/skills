@@ -299,6 +299,7 @@ class LauncherTests(Sandbox):
         self.assertEqual(
             settings_file, self.home / "state" / f"rex-run-{TASK}.settings.json"
         )
+        self.assertTrue(settings_file.is_absolute())
         self.assertEqual(stat.S_IMODE(settings_file.stat().st_mode), 0o600)
         settings = json.loads(settings_file.read_text())
         # Neither Bash nor the file tools may rewrite the run's own limits.
@@ -374,6 +375,15 @@ class LauncherTests(Sandbox):
         os.killpg(tab.pid, signal.SIGHUP)
         self.assertEqual(tab.wait(30), 129)
         self.assertEqual((self.worktree / ".mcp.json").read_text(), "servers")
+
+    def test_the_settings_path_is_absolute_with_a_relative_state_directory(self):
+        write_record(self.home)
+        self.environment["REX_VISIBLE_STATE_DIR"] = os.path.relpath(self.home / "state")
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        script = (self.home / "state" / f"rex-run-{TASK}.sh").read_text()
+        words = shlex.split(script.splitlines()[-1])
+        self.assertTrue(Path(words[words.index("--settings") + 1]).is_absolute())
 
     def test_an_added_directory_is_a_write_root(self):
         write_record(self.home)
@@ -1040,6 +1050,26 @@ class CallbackTicketTests(Sandbox):
             (body["event"], body["pr_url"]),
             ("run_finished", "https://github.com/o/r/pull/1"),
         )
+
+    def test_a_committed_protected_path_is_flagged_and_never_done(self):
+        write_record(self.home)
+        self.leave("DONE.md")
+        with (
+            patch.dict(
+                os.environ,
+                {"GROKBOT_NO_PR": "1", "GROKBOT_INTEGRITY": "/spec.json"},
+            ),
+            patch.object(
+                callback.run_sandbox,
+                "committed_protected_paths",
+                return_value=[".claude/settings.json"],
+            ),
+        ):
+            body = self.finish()
+        self.assertEqual(body["protected_path_committed"], [".claude/settings.json"])
+        self.assertIn("protected_path_committed", body["untrusted"])
+        self.assert_suggested(body, "In Progress", reason=True)
+        self.assertIn("protected_path_committed", body["status_reason"])
 
     def test_no_pr_brief_suggests_done_and_otherwise_in_progress(self):
         write_record(self.home)

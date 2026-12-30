@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from base64 import b64decode, b64encode
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from enum import StrEnum
@@ -53,6 +54,7 @@ PROTECTED = tuple(
 )
 # Where rex-run tells the auto-closer which checkout to check.
 INTEGRITY_ENV = "GROKBOT_INTEGRITY"
+CHECK_FAILED = "(check failed)"
 # In the run directory; the run reads it but may not change it.
 BRIEF_COPY = "rex-run-brief.md"
 # In a permission rule these are syntax.
@@ -452,16 +454,29 @@ class GitMode(StrEnum):
 
 class Outcome(StrEnum):
     RESTORED = "restored"
+    REMOVED = "removed"
     FAILED = "failed"
+    COMMITTED = "protected_path_committed"
+
+
+@dataclass(frozen=True, slots=True)
+class Recorded:
+    """A protected file as it must be after the run."""
+
+    mode: str  # A GitMode.
+    sha: str  # Of the base commit's blob; empty for a file that was only on disk.
+    content: str  # Base64, copied at launch: the run can write the object store.
 
 
 @dataclass(frozen=True, slots=True)
 class IntegritySpec:
-    """A checkout as it was at launch, before the run could redirect it."""
+    """A checkout as it was at launch, before the run could change anything."""
 
     worktree: str
     git_dir: str
     common_dir: str
+    base: str  # The commit; empty in a repository without one.
+    files: dict[str, Recorded]  # By path in the worktree.
 
 
 @dataclass(frozen=True, slots=True)
@@ -470,31 +485,84 @@ class Entry:
     content: bytes  # A link's target for GitMode.LINK.
 
 
-def write_integrity_spec(path: Path, worktree: Path, git: GitDirs) -> Path:
-    """`path` must be where the run cannot write."""
-    spec = IntegritySpec(str(worktree), str(git.own), str(git.common))
-    path.write_text(json.dumps(asdict(spec)))
-    return path
+Tree = dict[str, tuple[GitMode, str]]
 
 
-def _read_git(spec: IntegritySpec, *arguments: str) -> bytes:
+def _read_git(git_dir: str, common_dir: str, *arguments: str) -> bytes:
     # Not git diff or git checkout: the run can write its git directory and worktree, and
-    # filters or hooks planted there would run here, outside the sandbox. ls-tree and
-    # cat-file run none.
+    # filters or hooks planted there would run here, outside the sandbox. These run none.
     environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     environment |= {
-        "GIT_DIR": spec.git_dir,
-        "GIT_COMMON_DIR": spec.common_dir,
+        "GIT_DIR": git_dir,
+        "GIT_COMMON_DIR": common_dir,
         "GIT_NO_LAZY_FETCH": "1",
     }
     return subprocess.run(
         ["git", "--no-replace-objects", "-c", "core.fsmonitor=false", *arguments],
-        cwd=spec.common_dir,
+        cwd=common_dir,
         env=environment,
         capture_output=True,
         check=True,
         timeout=30,
     ).stdout
+
+
+def _tree(git_dir: str, common_dir: str, commit: str) -> Tree:
+    """The protected files of a commit."""
+    listing = _read_git(
+        git_dir,
+        common_dir,
+        "ls-tree",
+        "-r",
+        "-z",
+        "--full-tree",
+        commit,
+        "--",
+        *PROTECTED,
+    )
+    found: Tree = {}
+    for record in filter(None, listing.split(b"\0")):
+        details, _, raw = record.partition(b"\t")
+        mode, _, sha = details.decode().split()
+        if GitMode(mode) != GitMode.SUBMODULE:
+            found[os.fsdecode(raw)] = (GitMode(mode), sha)
+    return found
+
+
+def _base_commit(git_dir: str, common_dir: str) -> str:
+    """Where the branch left origin/main; the launch HEAD without one."""
+    try:
+        head = _read_git(git_dir, common_dir, "rev-parse", "--verify", "-q", "HEAD")
+    except subprocess.CalledProcessError:
+        return ""  # No commit yet.
+    with contextlib.suppress(subprocess.CalledProcessError):
+        head = _read_git(
+            git_dir, common_dir, "merge-base", "HEAD", "refs/remotes/origin/main"
+        )
+    return head.decode().strip()
+
+
+def _present(worktree: Path) -> set[str]:
+    """The protected files and links on disk, tracked or not."""
+    found: list[Path] = []
+    for name in PROTECTED:
+        path = worktree / name
+        if path.is_symlink() or path.is_file():
+            found.append(path)
+        elif path.is_dir():
+            for folder, directories, files in os.walk(path):
+                links = [d for d in directories if Path(folder, d).is_symlink()]
+                found += [Path(folder, entry) for entry in (*files, *links)]
+    return {path.relative_to(worktree).as_posix() for path in found}
+
+
+def _inside(name: str) -> Path:
+    # git checkout refuses these names, ls-tree lists them: the run can commit a tree
+    # whose ".." leads out of the worktree.
+    path = Path(name)
+    if path.is_absolute() or {"..", ".git"} & {part.lower() for part in path.parts}:
+        raise ValueError("unsafe path")
+    return path
 
 
 def _open_parent(worktree: str, name: Path) -> int:
@@ -542,57 +610,121 @@ def _replace(parent: int, name: str, entry: Entry) -> None:
         stream.write(entry.content)
 
 
-def _restore(spec: IntegritySpec, name: Path, wanted: Entry, saved: Path) -> str | None:
-    """What to log, or None when the file already matches."""
-    parent = _open_parent(spec.worktree, name)
+def _put_back(
+    worktree: str, name: str, wanted: Entry | None, saved: Path
+) -> str | None:
+    """Make `name` what was recorded, absent for None. Returns what to log."""
+    path = _inside(name)
+    if wanted is None and not os.path.lexists(Path(worktree, path)):
+        return None
+    parent = _open_parent(worktree, path)
     try:
-        found = _on_disk(parent, name.name)
+        found = _on_disk(parent, path.name)
         if found == wanted:
             return None
         note = ""
         if found:
             # It may be an edit nobody committed.
-            copy = saved / name
+            copy = saved / path
             copy.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             copy.write_bytes(found.content)
             note = f" (saved {copy})"
-        _replace(parent, name.name, wanted)
+        if wanted is None:
+            os.unlink(path.name, dir_fd=parent)
+            return f"{Outcome.REMOVED} {name}{note}"
+        _replace(parent, path.name, wanted)
         return f"{Outcome.RESTORED} {name}{note}"
     finally:
         os.close(parent)
 
 
-def restore_protected(path: Path) -> None:
-    """After a run, outside the sandbox: PROTECTED files tracked at HEAD must match it.
+def write_integrity_spec(path: Path, worktree: Path, git: GitDirs) -> Path:
+    """Records what to restore. Call at launch; `path` must be out of the run's reach."""
+    git_dir, common_dir = str(git.own), str(git.common)
+    base = _base_commit(git_dir, common_dir)
+    files: dict[str, Recorded] = {}
+    for name, (mode, sha) in _tree(git_dir, common_dir, base).items() if base else ():
+        content = _read_git(git_dir, common_dir, "cat-file", "blob", sha)
+        files[name] = Recorded(mode, sha, b64encode(content).decode())
+    # Files git does not track, such as your own settings.local.json, stay as they are.
+    head = _tree(git_dir, common_dir, "HEAD") if base else {}
+    for name in _present(worktree) - files.keys() - head.keys():
+        parent = _open_parent(str(worktree), Path(name))
+        try:
+            if entry := _on_disk(parent, Path(name).name):
+                content = b64encode(entry.content).decode()
+                files[name] = Recorded(entry.mode, "", content)
+        finally:
+            os.close(parent)
+    spec = IntegritySpec(str(worktree), git_dir, common_dir, base, files)
+    path.write_text(json.dumps(asdict(spec)))
+    return path
 
-    Logs beside `path`, the spec, what it restored or could not.
+
+def _load_spec(path: Path) -> IntegritySpec:
+    data = json.loads(path.read_text())
+    files = {name: Recorded(**value) for name, value in data.pop("files").items()}
+    return IntegritySpec(**data, files=files)
+
+
+def _committed(spec: IntegritySpec, head: Tree) -> list[str]:
+    """The protected paths where HEAD differs from the base commit."""
+    base = {
+        name: (GitMode(file.mode), file.sha)
+        for name, file in spec.files.items()
+        if file.sha
+    }
+    return sorted(n for n in base.keys() | head.keys() if base.get(n) != head.get(n))
+
+
+def committed_protected_paths(path: Path) -> list[str]:
+    """For the callback. A failed check is reported too, not taken as no change."""
+    try:
+        spec = _load_spec(path)
+        return _committed(spec, _tree(spec.git_dir, spec.common_dir, "HEAD"))
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        subprocess.SubprocessError,
+    ):
+        return [CHECK_FAILED]
+
+
+def restore_protected(path: Path) -> None:
+    """After a run, outside the sandbox: PROTECTED files go back to the base commit.
+
+    A commit of the run never applies one on disk. Logs beside `path`, the spec.
     """
     saved = path.with_suffix(".saved") / str(time.time_ns())
     lines: list[str] = []
+    errors = (OSError, ValueError, subprocess.SubprocessError)
     try:
-        spec = IntegritySpec(**json.loads(path.read_text()))
-        listing = _read_git(
-            spec, "ls-tree", "-r", "-z", "--full-tree", "HEAD", "--", *PROTECTED
-        )
-        for record in filter(None, listing.split(b"\0")):
-            details, _, raw = record.partition(b"\t")
-            mode, _, sha = details.decode().split()
-            if GitMode(mode) == GitMode.SUBMODULE:
-                continue
-            name = Path(os.fsdecode(raw))
+        spec = _load_spec(path)
+        head: Tree = {}
+        try:
+            head = _tree(spec.git_dir, spec.common_dir, "HEAD")
+            lines += [
+                f"{Outcome.COMMITTED} {name}: the review must accept or reject it; "
+                "it is not applied on disk"
+                for name in _committed(spec, head)
+            ]
+        except errors as error:
+            lines.append(f"{Outcome.FAILED} to read HEAD: {error}")
+        recorded = {
+            name: Entry(GitMode(file.mode), b64decode(file.content))
+            for name, file in spec.files.items()
+        }
+        added = (head.keys() | _present(Path(spec.worktree))) - recorded.keys()
+        for name in sorted(recorded.keys() | added):
             try:
-                # git checkout refuses these names, ls-tree lists them: the run can
-                # commit a tree whose ".." leads out of the worktree.
-                if name.is_absolute() or {"..", ".git"} & {
-                    p.lower() for p in name.parts
-                }:
-                    raise ValueError("unsafe path in HEAD")
-                wanted = Entry(GitMode(mode), _read_git(spec, "cat-file", "blob", sha))
-                if line := _restore(spec, name, wanted, saved):
+                if line := _put_back(spec.worktree, name, recorded.get(name), saved):
                     lines.append(line)
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
+            except errors as error:
                 lines.append(f"{Outcome.FAILED} {name}: {error}")
-    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
+    except (*errors, TypeError, KeyError, AttributeError) as error:
         lines.append(f"{Outcome.FAILED} to check the protected files: {error}")
     if not lines:
         return
@@ -600,7 +732,7 @@ def restore_protected(path: Path) -> None:
     text = "".join(f"{now} {line}\n" for line in lines)
     with path.with_suffix(".log").open("a") as log:
         log.write(text)
-    print(f"rex-run: protected files:\n{text}", end="", file=sys.stderr)
+    print(f"rex-run: PROTECTED FILES:\n{text}", end="", file=sys.stderr)
 
 
 if __name__ == "__main__":

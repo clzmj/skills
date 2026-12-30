@@ -45,6 +45,7 @@ from question_guard import scan_assumptions
 from question_redact import redact
 import rex_autoclose
 import rex_client as rex
+import run_sandbox
 import ticket_guard
 from ticket_guard import TicketLabel, TicketStatus
 
@@ -178,6 +179,8 @@ class Payload(GitMetadata):
     no_ticket_reason: NotRequired[str]
     status_reason: NotRequired[str]
     pr_url: NotRequired[str]
+    # Protected paths the run's commits change; the review accepts or rejects them.
+    protected_path_committed: NotRequired[list[str]]
 
 
 class TestPayload(TypedDict):
@@ -218,6 +221,7 @@ class Envelope(TypedDict):
     ticket: NotRequired[TicketInfo]
     no_ticket_reason: NotRequired[str]  # Present only for unticketed runs.
     status_reason: NotRequired[str]  # Why the run was rejected, or its host error code.
+    protected_path_committed: NotRequired[list[str]]
 
 
 class HeldStop(TypedDict):
@@ -1380,6 +1384,12 @@ def _notify(agent, data, members):
             envelope["status_reason"] = rejection
         elif event == Event.RUN_FINISHED and isinstance(data.get("error"), str):
             envelope["status_reason"] = redact(data["error"][:100]).text
+        spec = os.environ.get(run_sandbox.INTEGRITY_ENV)
+        if spec and event == Event.RUN_FINISHED and not item["parent"]:
+            if changed := run_sandbox.committed_protected_paths(Path(spec)):
+                envelope["protected_path_committed"] = [
+                    redact(path[:200]).text for path in changed[:20]
+                ]
         # Inside the transaction: a failed spool write must roll back finished_turn so a later Stop can retry.
         # Cost: BEGIN IMMEDIATE holds the write lock across the fsync and Popen for every webhook event,
         # and concurrent hooks wait on it up to the 5 s sqlite timeout.
@@ -1640,6 +1650,15 @@ def payload(envelope) -> Payload:
             body["status_reason"] = "; ".join(
                 filter(None, (body.get("status_reason"), unverified))
             )
+    if changed := envelope.get("protected_path_committed"):
+        body["protected_path_committed"] = changed
+        body["untrusted"].append("protected_path_committed")
+        # Also in the fields a receiver already reads; never Done before a review.
+        if body.get("suggested_status") == TicketStatus.DONE:
+            body["suggested_status"] = TicketStatus.IN_PROGRESS
+        body["status_reason"] = "; ".join(
+            filter(None, (body.get("status_reason"), "protected_path_committed"))
+        )
     if "no_ticket_reason" in envelope:
         body["no_ticket"] = True
         body["no_ticket_reason"] = envelope["no_ticket_reason"]
