@@ -5,6 +5,8 @@
 # ///
 """Open a Claude Code run in a Rex tab or pane, with a verified Linear ticket.
 
+--rebalance [window|group] only makes panes even again.
+
 --no-ticket --reason "..." opens a planning or diagnosis run that may not edit files.
 
 Exit codes: 2 usage, otherwise ticket_guard.Refusal.
@@ -41,6 +43,7 @@ TRUST_KEY = "hasTrustDialogAccepted"
 CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
 LOCK_WAIT_SECONDS = 3.0
 COMPOSE_ENV = "COMPOSE_PROJECT_NAME"
+REBALANCE_FLAG = "--rebalance"
 BRIEF_SETS_COMPOSE = re.compile(rf"\b{COMPOSE_ENV}=[\"']?[\w$]")
 
 
@@ -370,6 +373,10 @@ def open_tab(args: argparse.Namespace, script_text: str) -> tuple[str, str]:
             f"rex-run: default shell not closed: {type(error).__name__}",
             file=sys.stderr,
         )
+    try:
+        rex_layout.rebalance()  # Panes closed by hand since the last launch.
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+        print(f"rex-run: not balanced: {type(error).__name__}", file=sys.stderr)
     return placed.window_id, placed.block_id
 
 
@@ -402,7 +409,32 @@ def record_run(
         print(f"rex-run: no run record: {type(error).__name__}", file=sys.stderr)
 
 
+def rebalance(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="rex-run --rebalance", description="Make panes even again."
+    )
+    parser.add_argument(
+        "target", nargs="?", help="a window id or group name (default: every group)"
+    )
+    target = parser.parse_args(argv).target
+    if target and not (
+        target.startswith(rex_layout.WINDOW_PREFIX)
+        or rex_layout.GROUP_NAME.fullmatch(target)
+    ):
+        parser.error("not a window id or group name")
+    try:
+        moved = rex_layout.rebalance(target)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+        print(f"rex-run refused: Rex could not rebalance: {error}", file=sys.stderr)
+        return Refusal.REX_FAILED
+    print(json.dumps({"rebalanced": moved}))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == [REBALANCE_FLAG]:  # Takes none of a launch's arguments.
+        return rebalance(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--ticket", help="Linear identifier or issue URL")

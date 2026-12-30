@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import rex_client as rex
+import rex_layout
 
 OPT_IN_ENV = "GROKBOT_AUTOCLOSE"
 HOME_WINDOW = "home"
@@ -243,6 +244,7 @@ def close_own_tab(
             return skipped(reason)
         closed = run(command, capture_output=True, text=True, check=False)
         if not closed.returncode:
+            rex_layout.balance_group_window(session_id, window["window_id"], rex_json)
             remove_if_empty(session_id, cli, rex_json, run)
             return Result(AutocloseOutcome.CLOSED)
         if find_window(block, rex_json) is None:

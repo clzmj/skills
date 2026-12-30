@@ -11,7 +11,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import reap_blocks
+import rex_autoclose
+import rex_client
 import rex_layout
 from rex_layout import Direction, Grid
 
@@ -40,6 +44,53 @@ def new_id(kind):
     state["next"] += 1
     return f"{kind}:{state['next']:04}"
 
+def leaves(node):
+    if isinstance(node, str):
+        return [node]
+    return leaves(node["before"]) + leaves(node["after"])
+
+def view(node, x=0.0, y=0.0, w=1.0, h=1.0):
+    if isinstance(node, str):
+        return {"rect": [x, y, w, h], "block_id": node}
+    r = node["ratio"]
+    if node["direction"] == "horizontal":
+        sides = (view(node["before"], x, y, w * r, h),
+                 view(node["after"], x + w * r, y, w * (1 - r), h))
+    else:
+        sides = (view(node["before"], x, y, w, h * r),
+                 view(node["after"], x, y + h * r, w, h * (1 - r)))
+    split = {"direction": node["direction"], "ratio": r,
+             "before": sides[0], "after": sides[1]}
+    return {"rect": [x, y, w, h], "split": split}
+
+def replace(node, block, new):
+    # The tree with block's leaf swapped for new; None closes it.
+    if isinstance(node, str):
+        return new if node == block else node
+    before = replace(node["before"], block, new)
+    after = replace(node["after"], block, new)
+    if before is None or after is None:
+        return before or after
+    return {**node, "before": before, "after": after}
+
+def border(node, direction, first, second):
+    # The innermost split in direction with first before and second after.
+    if isinstance(node, str):
+        return None
+    for side in ("before", "after"):
+        if found := border(node[side], direction, first, second):
+            return found
+    if (node["direction"] == direction and first in leaves(node["before"])
+            and second in leaves(node["after"])):
+        return node
+
+def close(block):
+    kept = {w: replace(tree, block, None) for w, tree in state["windows"].items()}
+    state["windows"] = {w: tree for w, tree in kept.items() if tree}
+
+def window_of(block):
+    return next((w for w, t in state["windows"].items() if block in leaves(t)), None)
+
 def shell(block):
     return state.get("shells", {}).get(block)
 
@@ -49,7 +100,7 @@ elif args[:2] == ["block", "ls"]:
     out = {"blocks": [
         {"block_id": b, "label": "shell" if shell(b) else "run",
          "flavor": "com.superlogical.terminal.shell"}
-        for panes in state["windows"].values() for b in panes]}
+        for tree in state["windows"].values() for b in leaves(tree)]}
 elif args[:2] == ["block", "call"]:
     home = str(root)
     zsh = {"name": "zsh", "cwd": home}
@@ -57,39 +108,43 @@ elif args[:2] == ["block", "call"]:
     out = ({"child": zsh, "foreground": zsh, "home": home} if args[6] == "process"
            else {"content": screen})
 elif args[:2] == ["block", "close"]:
-    for panes in state["windows"].values():
-        panes.pop(args[-1], None)
-    state["windows"] = {w: p for w, p in state["windows"].items() if p}
+    close(args[-1])
     out = {}
 elif args[:2] == ["session", "inspect"]:
     out = {"windows": [
         {"window_id": window, "layers": [{
-            "blocks": [{"block_id": block} for block in blocks],
-            "layout": {"rect": [0, 0, 1, 1], "split": {"nodes": [
-                {"block_id": block, "rect": rect} for block, rect in blocks.items()]}},
-        }]}
-        for window, blocks in state["windows"].items()]}
+            "blocks": [{"block_id": block} for block in leaves(tree)],
+            "layout": view(tree)}]}
+        for window, tree in state["windows"].items()]}
 elif args[:2] == ["window", "new"]:
     window, block = new_id("window"), new_id("block")
-    state["windows"][window] = {block: [0, 0, 1, 1]}
+    state["windows"][window] = block
     out = {"window_id": window, "block_ids": [block]}
 elif args[0] == "split":
     anchor = option("-b")
-    window = next((w for w, blocks in state["windows"].items() if anchor in blocks), None)
+    window = window_of(anchor)
     if window is None or state.pop("fail_split", False):
         if window:
-            del state["windows"][window][anchor]
+            close(anchor)
             path.write_text(json.dumps(state))
         sys.exit("no such block")
     time.sleep(0.02)
-    block, share = new_id("block"), int(option("--ratio")) / 100
-    x, y, w, h = state["windows"][window][anchor]
-    if option("--split") == "right":
-        old, new = [x, y, w * (1 - share), h], [x + w * (1 - share), y, w * share, h]
-    else:
-        old, new = [x, y, w, h * (1 - share)], [x, y + h * (1 - share), w, h * share]
-    state["windows"][window].update({anchor: old, block: new})
+    block = new_id("block")
+    node = {"direction": "horizontal" if option("--split") == "right" else "vertical",
+            "ratio": 1 - int(option("--ratio")) / 100, "before": anchor, "after": block}
+    state["windows"][window] = replace(state["windows"][window], anchor, node)
     out = {"block_ids": [block]}
+elif args[:2] == ["api", "call"]:
+    assert args[2:4] == ["-s", "s1"] and args[4] == "session.resize_pane", args
+    if state.get("fail_resize"):
+        sys.exit("resize failed")
+    move = json.loads(args[5])
+    first, second = move["before_block_id"], move["after_block_id"]
+    node = border(state["windows"][window_of(first)], move["direction"], first, second)
+    if node is None or not 0 < move["ratio"] < 1:
+        sys.exit("bad_request")
+    node["ratio"] = move["ratio"]
+    out = {"revision": 1}
 path.write_text(json.dumps(state))
 print(json.dumps(out))
 """
@@ -144,26 +199,54 @@ class LayoutCli(unittest.TestCase):
         return [c for c in map(json.loads, lines) if c[: len(verb)] == list(verb)]
 
     def splits(self):
-        """(anchor, direction, new pane's percent) of each split."""
-        return [
-            tuple(c[c.index(name) + 1] for name in ("-b", "--split", "--ratio"))
-            for c in self.calls("split")
-        ]
+        """(anchor, direction) of each split."""
+        found = []
+        for call in self.calls("split"):
+            self.assertEqual(call[call.index("--ratio") + 1], "50")
+            found.append((call[call.index("-b") + 1], call[call.index("--split") + 1]))
+        return found
 
     def windows(self):
-        return json.loads((self.home / "rex.json").read_text())["windows"]
+        """window -> block -> [x, y, width, height]."""
+        result = subprocess.run(
+            [self.home / "bin/rex", "session", "inspect", "s1", "--json"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        def walk(node):
+            if "split" not in node:
+                return {node["block_id"]: node["rect"]}
+            return walk(node["split"]["before"]) | walk(node["split"]["after"])
+
+        return {
+            window["window_id"]: walk(window["layers"][0]["layout"])
+            for window in json.loads(result.stdout)["windows"]
+        }
+
+    def assert_even(self):
+        """Columns share the width, and the panes of a column share its height."""
+        for panes in self.windows().values():
+            columns = {}
+            for x, _, width, height in panes.values():
+                columns.setdefault(round(x, 3), []).append((width, height))
+            for column in columns.values():
+                for width, height in column:
+                    self.assertAlmostEqual(width, 1 / len(columns), delta=0.001)
+                    self.assertAlmostEqual(height, 1 / len(column), delta=0.001)
 
     def close(self, *blocks):
-        state = json.loads((self.home / "rex.json").read_text())
-        for panes in state["windows"].values():
-            for block in blocks:
-                panes.pop(block, None)
-        state["windows"] = {w: p for w, p in state["windows"].items() if p}
-        (self.home / "rex.json").write_text(json.dumps(state))
+        for block in blocks:
+            subprocess.run(
+                [self.home / "bin/rex", "block", "close", "-s", "s1", block],
+                capture_output=True,
+                check=True,
+            )
 
     def add_shell(self, screen):
         """A session's default window, as `rex new` leaves it."""
-        state = {"next": 90, "windows": {"window:0": {"block:0": [0, 0, 1, 1]}}}
+        state = {"next": 90, "windows": {"window:0": "block:0"}}
         state["shells"] = {"block:0": screen}
         (self.home / "rex.json").write_text(json.dumps(state))
 
@@ -181,36 +264,135 @@ class LayoutCli(unittest.TestCase):
         self.add_shell("me@host:~$ ")
         (self.home / "bin/rex").write_text("#!/bin/sh\nexit 1\n")
         self.assertEqual(self.run_cli().returncode, 14)
-        self.assertIn("window:0", self.windows())
+        state = json.loads((self.home / "rex.json").read_text())
+        self.assertIn("window:0", state["windows"])
 
     def titles(self):
         return [c[c.index("-s") + 2] for c in self.calls("window", "new")]
 
-    def test_6x3_fills_columns_then_rows_evenly_and_overflows_at_19(self):
-        runs = [self.launch("--group", "per-1") for _ in range(19)]
+    def test_6x3_stays_even_at_every_step_and_overflows_at_19(self):
+        runs = []
+        for count in range(1, 20):
+            runs.append(self.launch("--group", "per-1"))
+            with self.subTest(panes=count):
+                self.assert_even()
         ids = [run["block_id"] for run in runs]
         self.assertEqual(len({run["window_id"] for run in runs[:18]}), 1)
         self.assertEqual(
             self.splits(),
             [
-                *(
-                    (ids[i], "right", percent)
-                    for i, percent in enumerate(("83", "80", "75", "67", "50"))
-                ),
-                *((ids[i], "below", "67") for i in range(6)),
-                *((ids[i + 6], "below", "50") for i in range(6)),
+                *((ids[i], "right") for i in range(5)),
+                *((ids[i], "below") for i in range(12)),
             ],
         )
         self.assertNotEqual(runs[18]["window_id"], runs[0]["window_id"])
         self.assertEqual(self.titles(), ["per-1", "per-1 (2)"])
-        for x, y, width, height in self.windows()[runs[0]["window_id"]].values():
-            self.assertAlmostEqual(width, 1 / 6, delta=0.01)
-            self.assertAlmostEqual(height, 1 / 3, delta=0.01)
+        self.assertEqual(self.calls("focus"), [])
         for call in self.calls("split"):
             self.assertIn("--focus=false", call)
             self.assertIn("--keep-open", call)
             self.assertEqual(call[call.index("-c") + 1], str(self.home))
             self.assertEqual(call[-3:-1], ["--", "/bin/sh"])
+
+    def test_refills_stay_even_after_panes_close(self):
+        ids = [self.launch("--group", "g")["block_id"] for _ in range(9)]
+        self.close(ids[1], ids[7], ids[3])
+        for _ in range(5):
+            self.launch("--group", "g")
+            self.assert_even()
+
+    def test_a_failed_resize_does_not_fail_the_launch(self):
+        self.launch("--group", "g")
+        self.launch("--group", "g")
+        state = json.loads((self.home / "rex.json").read_text())
+        (self.home / "rex.json").write_text(json.dumps({**state, "fail_resize": True}))
+        result = self.run_cli("--group", "g")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not balanced", result.stderr)
+        self.assertEqual(len(self.splits()), 2)
+
+    def columns(self):
+        """Three panes side by side: closing the middle one leaves 1/3 and 2/3."""
+        return [self.launch("--group", "g", "--grid", "3x1") for _ in range(3)]
+
+    def uneven_group(self):
+        runs = self.columns()
+        self.close(runs[1]["block_id"])
+        with self.assertRaises(AssertionError):
+            self.assert_even()
+        return runs
+
+    def rebalance(self, *target):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPTS / "rex_run.py"), "--rebalance", *target],
+            env=self.environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)["rebalanced"]
+
+    def test_rebalance_evens_a_group_or_window_once(self):
+        window = self.uneven_group()[0]["window_id"]
+        for target in ([], ["g"], [window]):
+            with self.subTest(target=target):
+                state = (self.home / "rex.json").read_text()
+                self.assertEqual(self.rebalance(*target), [window])
+                self.assert_even()
+                resizes = len(self.calls("api"))
+                self.assertEqual(self.rebalance(*target), [])
+                self.assertEqual(len(self.calls("api")), resizes)
+                (self.home / "rex.json").write_text(state)
+        self.assertEqual(self.calls("focus"), [])
+
+    def test_rebalance_skips_what_is_gone(self):
+        self.assertEqual(self.rebalance(), [])
+        first = self.launch("--group", "g")
+        self.close(first["block_id"])
+        for target in (["g"], [first["window_id"]], ["never"]):
+            self.assertEqual(self.rebalance(*target), [])
+
+    def test_the_next_launch_evens_panes_closed_by_hand(self):
+        self.uneven_group()
+        self.launch()
+        self.assert_even()
+
+    def in_process(self):
+        """The fake rex as autoclose and the reaper reach it."""
+        fake = str(self.home / "bin/rex")
+        for each in (
+            patch.object(rex_client, "STATE", self.home / "state"),
+            patch.object(rex_client, "rex_cli", lambda: [fake]),
+        ):
+            each.start()
+            self.addCleanup(each.stop)
+        return fake
+
+    def test_autoclose_evens_the_group_window_it_closed_a_pane_of(self):
+        runs = self.columns()
+        self.in_process()
+        result = rex_autoclose.close_own_tab(
+            runs[1]["block_id"],
+            rex_client.rex_json,
+            rex_client.rex_cli,
+            subprocess.run,
+            lambda: None,
+        )
+        self.assertEqual(result.outcome, rex_autoclose.AutocloseOutcome.CLOSED)
+        self.assert_even()
+
+    def test_a_reaper_close_evens_the_group_and_a_dry_run_does_not(self):
+        runs = self.columns()
+        self.in_process()
+        resizes = len(self.calls("api"))
+        verdict = reap_blocks.Verdict(True, reap_blocks.Reason.ORPHAN)
+        close = ("block", "close", "-s", "s1", runs[1]["block_id"])
+        for dry_run in (True, False):
+            with patch.object(reap_blocks, "log"):
+                reap_blocks.settle("x", verdict, lambda: verdict, close, "s1", dry_run)
+            self.assertEqual(len(self.calls("api")) > resizes, not dry_run)
+        self.assert_even()
 
     def test_grid_precedence_is_flag_then_environment_then_config(self):
         config = self.home / ".config/agent-tooling/rex-layout.toml"
@@ -228,10 +410,12 @@ class LayoutCli(unittest.TestCase):
         ):
             with self.subTest(group=group):
                 (self.home / "rex.log").unlink(missing_ok=True)
+                (self.home / "rex.json").unlink(missing_ok=True)
                 for _ in range(len(directions) + 2):
                     self.launch("--group", group, *flags, **environment)
+                    self.assert_even()
                 self.assertEqual(
-                    [direction for _, direction, _ in self.splits()][: len(directions)],
+                    [direction for _, direction in self.splits()][: len(directions)],
                     directions,
                 )
                 self.assertEqual(self.titles(), [group, f"{group} (2)"])
@@ -251,7 +435,7 @@ class LayoutCli(unittest.TestCase):
         first, second = (self.launch("--group", "g")["block_id"] for _ in range(2))
         self.close(second)
         third = self.launch("--group", "g")["block_id"]
-        self.assertEqual(self.splits()[-1][:2], (first, "right"))
+        self.assertEqual(self.splits()[-1], (first, "right"))
         self.close(first, third)
         self.launch("--group", "g")
         self.assertEqual(self.titles(), ["g", "g"])
@@ -261,22 +445,21 @@ class LayoutCli(unittest.TestCase):
         state = json.loads((self.home / "rex.json").read_text())
         (self.home / "rex.json").write_text(json.dumps({**state, "fail_split": True}))
         self.launch("--group", "g")
-        self.assertEqual(
-            [anchor for anchor, _, _ in self.splits()[-2:]], [second, first]
-        )
+        self.assertEqual([anchor for anchor, _ in self.splits()[-2:]], [second, first])
 
     def test_beside_splits_right_then_below_when_narrow(self):
         first = self.launch("--group", "g", "--grid", "2x2")
         anchor = first["block_id"]
         beside = self.launch("--beside", anchor, "--grid", "2x2")
+        self.assert_even()
         self.assertEqual(beside["window_id"], first["window_id"])
         self.launch("--beside", anchor.removeprefix("block:"), "--grid", "2x2")
-        self.assertEqual(
-            self.splits(), [(anchor, "right", "50"), (anchor, "below", "50")]
-        )
+        self.assertEqual(self.splits(), [(anchor, "right"), (anchor, "below")])
         # Both joined the anchor's group, so the fourth pane fills the window.
+        self.assert_even()
         self.launch("--group", "g", "--grid", "2x2")
-        self.assertEqual(self.splits()[-1][:2], (beside["block_id"], "below"))
+        self.assert_even()
+        self.assertEqual(self.splits()[-1], (beside["block_id"], "below"))
         self.launch("--group", "g", "--grid", "2x2")
         self.assertEqual(self.titles(), ["g", "g (2)"])
 
@@ -314,14 +497,11 @@ class LayoutCli(unittest.TestCase):
 
 class GridSplit(unittest.TestCase):
     def test_a_column_that_lost_its_top_row_still_gets_rows_first(self):
-        sizes = {block: (0.5, 0.5) for block in "abc"}
-        split = rex_layout.grid_split([["a", "b"], ["c"]], sizes, Grid(3, 2))
-        assert split is not None
-        self.assertEqual((split.anchor, split.direction), ("c", Direction.BELOW))
+        split = rex_layout.grid_split([["a", "b"], ["c"]], Grid(3, 2))
+        self.assertEqual(split, rex_layout.Split("c", Direction.BELOW))
 
     def test_full_grid_has_no_split(self):
-        sizes = {"a": (1.0, 1.0)}
-        self.assertIsNone(rex_layout.grid_split([["a"]], sizes, Grid(1, 1)))
+        self.assertIsNone(rex_layout.grid_split([["a"]], Grid(1, 1)))
 
 
 if __name__ == "__main__":

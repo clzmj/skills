@@ -30,7 +30,8 @@ Start every delegated Claude Code run with `rex-run`, in one of two modes:
   when Carlos asks; it may not edit files. It still fires `GROKBOT_CALLBACK`.
 
 Related runs share a window of panes: `--group <repo>-w<wave>` for wave runs, and
-`--beside <block_id>` to put a review or fix next to its implementing run. See
+`--beside <block_id>` to put a review or fix next to its implementing run.
+Panes are kept even; after closing one by hand, run `rex-run --rebalance`. See
 [scripts/README.md](scripts/README.md#panes---group-and---beside).
 
 The installed hooks block other ticketless bot and Rex sessions. See

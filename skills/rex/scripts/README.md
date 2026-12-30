@@ -113,8 +113,9 @@ rex-run --ticket PER-7 --label <task id> --role review --review \
 - `--grid CxR` sets the most columns and rows. Precedence: `--grid`, `REX_GRID`,
   `grid = "CxR"` in `~/.config/agent-tooling/rex-layout.toml`, then `6x3`. Pass
   the same grid to every run of a group.
-- Each split's `--ratio` leaves the old pane one grid column (or row), so panes
-  are even once a row (or column) is full. Until then the newest pane is wider.
+- Windows stay balanced: n columns are each 1/n wide, and the panes in a column
+  are equally tall. A `--beside` split to the right inside a column that has rows
+  makes that column twice as wide.
 - `--beside BLOCK` (the `block_id` that `rex-run` printed) splits right of that
   block, or below it when the halves would be narrower than a grid column. It is
   honored even in a full window, and the run joins that block's group.
@@ -122,6 +123,28 @@ rex-run --ticket PER-7 --label <task id> --role review --review \
   `--beside` block that is gone and belongs to no group gets its own tab.
 - Splits and new windows keep the focus where it is. Group records and locks are
   in `~/.local/state/rex-visible/groups`.
+
+#### Balancing
+
+Rex's "Balance Splits" action (`pane.balance`, in the app) runs inside a connected
+app, so rex-run sets each border itself with
+`rex api call session.resize_pane`. It never moves focus, and a balanced window
+gets no call. It runs:
+
+- after every split `rex-run` makes, in the window split into;
+- after autoclose closes a pane of a group window;
+- after the reaper closes anything (never on `--dry-run`), in every group window;
+- on every launch, in every group window.
+
+**A pane closed by hand leaves its window uneven until one of these.** To do it now:
+
+```sh
+rex-run --rebalance              # every group window
+rex-run --rebalance <group>      # that group's windows
+rex-run --rebalance window:<id>  # any one window
+```
+
+A failed resize only warns. Sizes you set by hand in a group window are undone.
 
 #### No leftover default shells
 

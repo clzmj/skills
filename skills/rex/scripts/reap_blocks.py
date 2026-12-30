@@ -27,6 +27,7 @@ from typing import Any
 
 import grokbot_callback as callback
 import rex_client as rex
+import rex_layout
 import rex_run
 from run_records import RunKind, RunRecord, load_records, record_path, save_record
 
@@ -566,6 +567,10 @@ def settle(
         raise
     log(f"closed {name} {verdict.reason}")
     print(f"closed {name} {verdict.reason}")
+    try:
+        rex_layout.rebalance()  # The group window this left uneven.
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+        log(f"not balanced after {name}: {type(error).__name__}")
     return True
 
 
