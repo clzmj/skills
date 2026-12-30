@@ -33,7 +33,10 @@ A Mode 1 run without `--review` may write only in its worktree, its `--add-dir`
 directories, its run directory (`~/.local/state/egm/<label>`, for `DONE.md` and
 `QUESTION.md`) and its scratch directory, which also holds its caches. `--review
 --sandbox` limits a review's Bash to `--review-output` and a scratch directory. Bash runs in Claude Code's sandbox, which on Linux needs
-`bubblewrap` and `socat`; without them `rex-run` refuses the run. `git push`,
+`bubblewrap` and `socat`; without them `rex-run` refuses the run. It also refuses
+(exit 17, `needs_input` on stdout) while the worktree's `HEAD` differs from
+`origin/main` in protected files such as `.claude/settings.json`; only a person decides
+to pass `--accept-protected <sha>`. `git push`,
 `git fetch`, `docker compose` and, on macOS, some `gh` and `glab` subcommands run
 outside the sandbox. See [scripts/README.md](scripts/README.md#write-limits-of-a-ticketed-run)
 for the allowed paths, the reasons and the gaps.

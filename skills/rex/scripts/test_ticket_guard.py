@@ -340,6 +340,7 @@ class LauncherTests(Sandbox):
             ["init", "-q"],
             ["add", "-f", ".mcp.json"],
             ["commit", "-q", "--no-gpg-sign", "-m", "i"],
+            ["update-ref", "refs/remotes/origin/main", "HEAD"],
         ):
             (self.worktree / ".mcp.json").write_text("servers")
             subprocess.run(
@@ -393,6 +394,92 @@ class LauncherTests(Sandbox):
         link.symlink_to(self.worktree)
         self.assert_refused(self.launch("--add-dir", str(link)), 13, "is a link")
         self.assert_refused(self.launch("--worktree", f"{link}/"), 13, "is a link")
+
+    def git(self, *arguments):
+        identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        command = ["git", "-C", str(self.worktree), *identity, *arguments]
+        result = subprocess.run(command, check=True, capture_output=True, text=True)
+        return result.stdout.strip()
+
+    def commit_protected(self, content, name=".claude/settings.json"):
+        """A commit of a protected file, as a run could leave one; returns HEAD."""
+        path = self.worktree / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(content)
+        self.git("add", "-f", name)
+        self.git("commit", "-q", "--no-gpg-sign", "-m", "run")
+        return self.git("rev-parse", "HEAD")
+
+    def branch_with_origin_main(self):
+        write_record(self.home)
+        self.git("init", "-q")
+        self.git("commit", "-q", "--no-gpg-sign", "--allow-empty", "-m", "i")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def assert_needs_acceptance(self, result, head, paths):
+        self.assert_refused(result, 17, "--accept-protected")
+        for path in paths:
+            self.assertIn(path, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout),
+            {
+                "needs_input": {
+                    "reason": "protected_path_unaccepted",
+                    "head": head,
+                    "paths": paths,
+                }
+            },
+        )
+
+    def test_a_committed_protected_change_is_refused(self):
+        self.branch_with_origin_main()
+        head = self.commit_protected("{}")
+        self.assert_needs_acceptance(self.launch(), head, [".claude/settings.json"])
+        self.assertFalse((self.home / "state" / f"rex-run-{TASK}.sh").exists())
+
+    def test_accept_protected_takes_only_the_current_head(self):
+        self.branch_with_origin_main()
+        stale = self.commit_protected("{}")
+        head = self.commit_protected('{"hooks": {}}')
+        for sha in (stale, head[:12], "HEAD"):
+            with self.subTest(sha=sha):
+                result = self.launch("--accept-protected", sha)
+                self.assert_needs_acceptance(result, head, [".claude/settings.json"])
+        result = self.launch("--accept-protected", head)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        script = (self.home / "state" / f"rex-run-{TASK}.sh").read_text()
+        self.assertIn("--settings", shlex.split(script.splitlines()[-1]))
+
+    def test_without_an_origin_main_every_committed_protected_file_needs_accepting(
+        self,
+    ):
+        write_record(self.home)
+        self.git("init", "-q")
+        head = self.commit_protected("servers", ".mcp.json")
+        self.assert_needs_acceptance(self.launch(), head, [".mcp.json"])
+
+    def test_a_review_of_a_committed_protected_change_is_not_refused(self):
+        self.branch_with_origin_main()
+        self.commit_protected("{}")
+        result = self.launch("--review")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_accept_protected_is_for_ticketed_runs_that_write(self):
+        write_record(self.home)
+        unticketed = [
+            "--no-ticket",
+            "--reason=r",
+            f"--label={TASK}",
+            "--role=normal",
+            f"--worktree={self.worktree}",
+            f"--brief={self.brief}",
+            "--callback=jim",
+        ]
+        for result in (
+            self.launch("--review", "--accept-protected=x"),
+            self.rex_run(*unticketed, "--accept-protected=x"),
+        ):
+            self.assert_refused(result, 2, "--accept-protected requires")
 
     def test_an_added_directory_is_a_write_root(self):
         write_record(self.home)

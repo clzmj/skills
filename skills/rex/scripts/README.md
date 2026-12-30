@@ -174,8 +174,9 @@ origin/main`, or the launch `HEAD` without an `origin/main`), the protected file
 `HEAD`, any that are on disk but not tracked, and the commit of `origin/main`. After the
 run, outside the sandbox, it makes the tracked files match the branch's `HEAD`, puts the
 untracked ones back and removes any other protected file. A committed change is never
-reverted: a run's own commit of one is on disk for later sessions there before anyone
-has reviewed it. If `HEAD` cannot be read or holds an unsafe path, the launch state is
+reverted: a run's own commit of one stays on disk, and the next launch is
+[refused](#committed-protected-changes-stop-the-next-launch) until someone deals with
+it. If `HEAD` cannot be read or holds an unsafe path, the launch state is
 put back instead. This happens when the finish is reported, when Claude Code exits or
 the tab hangs up, and before the tab closes itself. A tab that is killed (`SIGKILL`, a
 reboot) before its finish is reported skips it.
@@ -214,6 +215,27 @@ The log and the saved files are `rex-run-<tab>.integrity.log` and `.saved/` in
 planted.
 A protected path that is itself a link, such as `.claude/skills`, is kept as a link, but
 what it points at in the worktree is not protected.
+
+#### Committed protected changes stop the next launch
+
+Before a `--ticket` run without `--review`, `rex-run` compares the protected paths of
+the worktree's `HEAD` with the local `origin/main`. If any differ, it exits 17, writes
+nothing, opens no tab, names the paths, and prints one line for the caller on stdout:
+
+```json
+{"needs_input": {"reason": "protected_path_unaccepted", "head": "<sha>", "paths": [".claude/settings.json"]}}
+```
+
+Reset the change, or have a person review it and launch with
+`--accept-protected <sha>`, the full sha of the current `HEAD`. Another commit makes
+the sha stale. Without an `origin/main`, every protected file in `HEAD` needs
+accepting. A branch behind an `origin/main` that changed a protected path is refused
+too: update the branch. Reviews and `--no-ticket` runs are not refused, as they launch
+with `--setting-sources user`.
+
+This check is for the worktree only, not an `--add-dir`. `--settings` outranks project
+settings for the sandbox and `env`, but project **hooks** are added to it, not
+replaced, and run outside the sandbox. That is why the launch is refused.
 
 A launch does not trust what an earlier run could change. `rex-run` refuses (exit 13) a
 `--worktree` or `--add-dir` that is itself a link, a

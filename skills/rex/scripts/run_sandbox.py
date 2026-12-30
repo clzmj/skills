@@ -644,6 +644,22 @@ def _base_commit(git: GitDirs) -> str:
     return base.decode().strip()
 
 
+def protected_ahead(git: GitDirs) -> tuple[str, list[str]]:
+    """HEAD, and the protected paths where it differs from origin/main.
+
+    Before a launch: the run would load what an earlier one committed. Without an
+    origin/main every protected path of HEAD counts.
+    """
+    head, origin = _commit(git, "HEAD"), _commit(git, ORIGIN_MAIN)
+    ours = _tree(git, head) if head else Tree()
+    theirs = _tree(git, origin) if origin else Tree()
+    return head, sorted(
+        name
+        for name in ours.keys() | theirs.keys()
+        if ours.get(name) != theirs.get(name)
+    )
+
+
 def _blob(git: GitDirs, entry: str) -> Recorded:
     mode, sha = entry.split()
     content = _read_git(git, "cat-file", "blob", sha)

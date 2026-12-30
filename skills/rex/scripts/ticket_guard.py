@@ -175,6 +175,7 @@ class Refusal(IntEnum):
     REX_FAILED = 14
     NO_SANDBOX = 15
     QUARANTINED = 16
+    PROTECTED_UNACCEPTED = 17
 
 
 class TicketError(Exception):

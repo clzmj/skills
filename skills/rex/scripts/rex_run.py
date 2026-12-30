@@ -22,7 +22,9 @@ import sys
 import tempfile
 import time
 from collections.abc import Generator
+from enum import StrEnum
 from pathlib import Path
+from typing import TypedDict
 
 import claude_models
 import rex_autoclose
@@ -38,6 +40,41 @@ PROJECTS_KEY = "projects"
 TRUST_KEY = "hasTrustDialogAccepted"
 CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
 LOCK_WAIT_SECONDS = 3.0
+
+
+class NeedsInputReason(StrEnum):
+    """Why a launch waits for a person."""
+
+    PROTECTED_UNACCEPTED = "protected_path_unaccepted"
+
+
+class NeedsInput(TypedDict):
+    reason: NeedsInputReason
+    head: str
+    paths: list[str]
+
+
+class NeedsInputError(TicketError):
+    def __init__(self, refusal: Refusal, message: str, needs: NeedsInput):
+        super().__init__(refusal, message)
+        self.needs = needs
+
+
+def require_accepted(worktree: Path, accepted: str | None) -> None:
+    """Refuse to load protected files that origin/main lacks, unless HEAD is accepted."""
+    git = git_dirs(worktree)
+    if not git:
+        return
+    head, paths = run_sandbox.protected_ahead(git)
+    if not paths or (head and accepted == head):
+        return
+    raise NeedsInputError(
+        Refusal.PROTECTED_UNACCEPTED,
+        f"HEAD {head} of {worktree} differs from origin/main on protected paths: "
+        f"{', '.join(map(repr, paths))}. Reset them, or have a person review them and "
+        "pass --accept-protected with the full HEAD sha",
+        {"reason": NeedsInputReason.PROTECTED_UNACCEPTED, "head": head, "paths": paths},
+    )
 
 
 def model_for(role: str, override: str | None) -> claude_models.ClaudeModel:
@@ -312,6 +349,9 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
         )
     try:
         if ticket and not args.review:
+            # Before anything is written. Reviews drop project settings, and must be
+            # able to read such a branch.
+            require_accepted(worktree, args.accept_protected)
             roots = prepare_write_roots(args.label, worktree, add_dirs, settings_file)
             # So QUESTION.md, looked for next to the brief, is where the run can write.
             task = write_private(
@@ -541,7 +581,15 @@ def main(argv: list[str] | None = None) -> int:
         help="with --review: Bash also writes only under --review-output and a "
         "scratch directory. Other ticketed runs are always sandboxed",
     )
+    parser.add_argument(
+        "--accept-protected",
+        metavar="SHA",
+        help="a person accepts the protected files the worktree's HEAD, at this full "
+        "sha, has and origin/main does not",
+    )
     args = parser.parse_args(argv)
+    if args.accept_protected is not None and (args.review or args.no_ticket):
+        parser.error("--accept-protected requires --ticket without --review")
     if args.review_output is not None and not args.review:
         parser.error("--review-output requires --review")
     if args.sandbox and not args.review:
@@ -575,6 +623,8 @@ def main(argv: list[str] | None = None) -> int:
         window, block = open_tab(args, script)
     except TicketError as error:
         print(f"rex-run refused: {error}", file=sys.stderr)
+        if isinstance(error, NeedsInputError):
+            print(json.dumps({"needs_input": error.needs}))
         return error.refusal
     print(
         json.dumps(
