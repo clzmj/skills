@@ -29,6 +29,7 @@ import rex_autoclose
 import rex_client as rex
 import run_sandbox
 import ticket_guard
+from run_sandbox import write_private
 from ticket_guard import Refusal, TicketError
 
 WRITE_TOOLS = ("Edit", "Write", "NotebookEdit")
@@ -88,14 +89,20 @@ def git_dirs(path: Path) -> run_sandbox.GitDirs | None:
     """The git directories of path's checkout, or None outside git."""
     try:
         own, common = rev_parse_paths(path, "--git-dir", "--git-common-dir")
+        prefix = git(path, "rev-parse", "--show-prefix").rstrip(b"\n")
     except (OSError, subprocess.SubprocessError):
+        # An earlier run may have broken it so that its files are not checked.
+        if os.path.lexists(path / ".git"):
+            raise TicketError(
+                Refusal.BAD_PATH, f"git cannot read the checkout {path}"
+            ) from None
         return None
     if excludes := git_config(path, "path", "core.excludesFile"):
         ignore = path / excludes
     else:
         config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
         ignore = Path(config) / "git/ignore"
-    return run_sandbox.GitDirs(own, common, ignore)
+    return run_sandbox.GitDirs(own, common, ignore, os.fsdecode(prefix))
 
 
 def git_config(path: Path, kind: str, key: str) -> str:
@@ -232,12 +239,15 @@ def require_sandbox() -> None:
 
 
 def prepare_write_roots(
-    label: str, worktree: Path, add_dirs: list[Path]
+    label: str, worktree: Path, add_dirs: list[Path], settings_file: Path
 ) -> run_sandbox.WriteRoots:
     """Where a ticketed run may write, refused if that cannot be enforced."""
     require_sandbox()
     run_dir = rex_autoclose.default_run_dir(Path.home(), label)
     run_dir.mkdir(parents=True, exist_ok=True)
+    if run_dir.is_symlink():
+        # The label's last run may have put it there, to write where it points.
+        raise TicketError(Refusal.BAD_PATH, f"the run directory is a link: {run_dir}")
     run_dir = run_dir.resolve()
     for path in (worktree, *add_dirs, run_dir):
         if unsafe_root(path):
@@ -246,23 +256,12 @@ def prepare_write_roots(
                 f"a ticketed run may not write to $HOME, / or guard state: {path}",
             )
     return run_sandbox.WriteRoots(
-        worktree, tuple(add_dirs), run_dir, run_sandbox.scratch_dir(label)
+        worktree, tuple(add_dirs), run_dir, run_sandbox.scratch_dir(settings_file)
     )
 
 
 def tab_label(args: argparse.Namespace) -> str:
     return f"{args.label}-review" if args.review else args.label
-
-
-def write_private(path: Path, content: bytes, mode: int = 0o600) -> Path:
-    """Replace path with a new file, never writing through a link."""
-    path.unlink(missing_ok=True)
-    with os.fdopen(
-        os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "wb"
-    ) as stream:
-        os.fchmod(stream.fileno(), mode)
-        stream.write(content)
-    return path
 
 
 def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) -> str:
@@ -298,30 +297,41 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
     integrity = None
     task = brief
     tab = tab_label(args)
+    # In Rex's state directory, which no sandboxed run can write.
+    state = rex.state_dir().resolve()
+    settings_file = state / f"rex-run-{tab}.settings.json"
+    if marker := run_sandbox.quarantined(state, [worktree, *add_dirs]):
+        raise TicketError(
+            Refusal.QUARANTINED,
+            "a run left protected files here that could not be restored; check the "
+            f"directory named in {marker}, then delete that file",
+        )
     try:
         if ticket and not args.review:
-            roots = prepare_write_roots(args.label, worktree, add_dirs)
+            roots = prepare_write_roots(args.label, worktree, add_dirs, settings_file)
             # So QUESTION.md, looked for next to the brief, is where the run can write.
             task = write_private(
                 roots.run_dir / run_sandbox.BRIEF_COPY, brief.read_bytes()
             )
-            added = [found for path in add_dirs if (found := git_dirs(path))]
             found = git_dirs(worktree)
-            settings = run_sandbox.settings(roots, brief.parent, found, added)
-            if found:
-                # In Rex's state directory, so the run cannot redirect the check.
-                integrity = run_sandbox.write_integrity_spec(
-                    rex.state_dir().resolve() / f"rex-run-{tab}.integrity.json",
-                    worktree,
-                    found,
-                )
-                # A repository's settings could otherwise point the closer elsewhere.
-                settings["env"][run_sandbox.INTEGRITY_ENV] = str(integrity)
+            added = [(path, git_dirs(path)) for path in dict.fromkeys(add_dirs)]
+            settings = run_sandbox.settings(
+                roots, brief.parent, found, [dirs for _, dirs in added if dirs]
+            )
+            # In the state directory, so the run cannot redirect the check.
+            integrity = run_sandbox.write_integrity_spec(
+                state / f"rex-run-{tab}.integrity.json", [(worktree, found), *added]
+            )
+            # A repository's settings could otherwise point the closer elsewhere.
+            settings["env"][run_sandbox.INTEGRITY_ENV] = str(integrity)
         elif args.sandbox:
             require_sandbox()
             settings = run_sandbox.review_settings(
                 run_sandbox.ReviewRoots(
-                    worktree, tuple(add_dirs), output, run_sandbox.scratch_dir(tab)
+                    worktree,
+                    tuple(add_dirs),
+                    output,
+                    run_sandbox.scratch_dir(settings_file),
                 ),
                 brief.parent,
                 git_dirs(worktree),
@@ -330,11 +340,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
             # --add-dir asks about a directory Claude has not seen; settings do not.
             granted = [str(path) for path in (brief.parent, output) if path]
             settings = {"permissions": {"additionalDirectories": granted}}
-        # In Rex's state directory, which no sandboxed run can write.
-        settings_file = write_private(
-            rex.state_dir() / f"rex-run-{tab}.settings.json",
-            json.dumps(settings, indent=2).encode(),
-        )
+        write_private(settings_file, json.dumps(settings, indent=2).encode())
     except (OSError, subprocess.SubprocessError) as error:
         raise TicketError(
             Refusal.BAD_PATH, f"cannot prepare the writable directories: {error}"
@@ -384,8 +390,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
         "--effort",
         claude_models.effort(args.role).value,
         "--settings",
-        # Absolute: the tab starts in the worktree.
-        str(settings_file.resolve()),
+        str(settings_file),  # Absolute: the tab starts in the worktree.
     ]
     for path in add_dirs:
         command += ["--add-dir", str(path)]

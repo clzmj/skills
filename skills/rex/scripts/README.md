@@ -95,7 +95,8 @@ if its path contains any of `*?[]()\`. A `--add-dir` directory Claude
 Code does not know still asks.
 Refusal exit codes: 3 task id, 4 no record, 5 invalid record, 6 other task,
 7 closed status, 8 stale, 10 ticket mismatch, 11 bad `--ticket`, 12 model,
-13 path, 14 Rex, 15 no sandbox (see [below](#write-limits-of-a-ticketed-run)).
+13 path, 14 Rex, 15 no sandbox, 16 quarantined directory (both
+[below](#write-limits-of-a-ticketed-run)).
 
 `ticket_guard.py` hooks block the prompt and deny every tool when
 `GROKBOT_CALLBACK`, `GROKBOT_TASK_ID` or `REX_BLOCK` is set and the record is
@@ -122,9 +123,10 @@ uv run --script ~/.local/share/agent-tooling/rex/install_hooks.py --uninstall-ti
 A `rex-run --ticket` run without `--review` may write only under its **write
 roots**: the worktree, each `--add-dir`, its run directory
 `~/.local/state/egm/<label>`, and a private scratch directory
-`/tmp/rex-<uid>/<hash of the label>`. The scratch path is short because Claude Code
-ignores a temporary directory longer than 32 characters and uses the shared
-`/tmp/claude-<uid>`. Reads get no new limit, except that Claude Code's sandbox hides
+`/tmp/rex-<uid>/<random name>`. Every launch makes a new one and removes the one of the
+label's last launch, so do not relaunch a label whose run is still working. The scratch
+path is short because Claude Code ignores a temporary directory longer than 32
+characters and uses the shared `/tmp/claude-<uid>`. Reads get no new limit, except that Claude Code's sandbox hides
 common credential locations such as `~/.ssh` and `~/.aws` from Bash. Unticketed runs
 are not sandboxed; reviews are with [`--sandbox`](#sandboxed-reviews).
 
@@ -157,30 +159,52 @@ each run downloads its own packages. Tools do not install or update themselves
 (`RUSTUP_AUTO_INSTALL=0`, `UV_PYTHON_DOWNLOADS=manual`, `GOTOOLCHAIN=local`,
 `HOMEBREW_NO_AUTO_UPDATE=1`); a global install fails.
 
-Bash cannot write the worktree's `.mcp.json`, `.vscode`, `.gitmodules`, shell files and
-most of `.claude` (`PROTECTED` in `run_sandbox.py`). On Linux the missing ones even
-appear as device files while a command runs, so `rex-run` sets an excludes file (with
+In the worktree and each `--add-dir`, Bash cannot write `.mcp.json`, `.vscode`,
+`.gitmodules`, shell files and most of `.claude` (`PROTECTED` in `run_sandbox.py`). On
+Linux only files that exist at launch can be denied in an `--add-dir`; new ones are
+removed after the run. In the worktree the missing ones even appear as device files
+there while a command runs, so `rex-run` sets an excludes file (with
 your global one copied in) in the run's environment only, and `git add -A` works. A
 rebase, merge or checkout that changes a protected file fails in the run, or stops
 half way.
 
-**A run cannot change a protected file for later sessions.** At launch `rex-run`
-records the base commit, `git merge-base HEAD origin/main` (the launch `HEAD` without
-an `origin/main`), and copies its protected files, plus any that are on disk but not
-tracked. After the run, outside the sandbox, it puts those back in the `--worktree` and
-removes any other protected file. A commit never applies one on disk. This happens when
-Claude Code exits or the tab hangs up, and before the tab closes itself.
+**A run cannot change a protected file for later sessions.** For the worktree and each
+`--add-dir`, `rex-run` records at launch the base commit, `git merge-base HEAD
+origin/main` (the launch `HEAD` without an `origin/main`), and copies its protected
+files, plus any that are on disk but not tracked. After the run, outside the sandbox, it
+puts those back and removes any other protected file. A commit never applies one on
+disk. This happens when the finish is reported, when Claude Code exits or the tab hangs
+up, and before the tab closes itself. A tab that is killed (`SIGKILL`, a reboot) before
+its finish is reported skips it.
 
-A commit that changes a protected path is logged, and the `run_finished` callback lists
-it in `protected_path_committed`, adds that to `status_reason` and does not suggest
-`Done`: the review accepts or rejects it. The same applies to a change the branch had
-before the launch, or got from a newer `origin/main` during the run.
+The restore follows no link: one in place of `.claude` or of a protected path is
+removed, and the recorded files are put there. It gives back permissions that the run
+took away. If a path still cannot be restored, the others are, and:
+
+- `run_finished` lists it in `protected_restore_failed`, adds that to `status_reason`
+  and does not suggest `Done`. A failure that only happens later, at exit, is in the log.
+- The directory is quarantined: `rex-run` refuses it, and any directory in or around
+  it, in every mode with exit 16. Check it, then delete the
+  `rex-run-quarantine-*.json` file that the refusal names. Nothing else lifts it.
+
+A commit that changes a protected path (adds, deletes, renames, content or mode, in any
+letter case, or a link in place of `.claude`) is logged, and `run_finished` lists it in
+`protected_path_committed`, adds that to `status_reason` and does not suggest `Done`:
+the review accepts or rejects it. The same applies to a change the branch had before the
+launch, or got from a newer `origin/main` during the run, also in an `--add-dir`.
 
 The check also undoes an edit that nobody committed, so it saves what was there first.
 The log and the saved files are `rex-run-<tab>.integrity.log` and `.saved/` in
 `~/.local/state/rex-visible`. It reads git with `ls-tree` and `cat-file` only, never
 `diff` or `checkout`, which would run filters and hooks that the run could have
 planted. `origin/main` is the local ref, which a run can move; a later launch trusts it.
+A protected path that is itself a link, such as `.claude/skills`, is kept as a link, but
+what it points at in the worktree is not protected.
+
+A launch does not trust what an earlier run could change. `rex-run` refuses (exit 13) a
+`.claude` that is not a directory, a run directory or shared git directory that is a
+link, a `.git` that git cannot read, and a worktree whose git directory is outside it
+and does not point back to it. That includes submodules.
 
 On macOS, sandboxed commands may look up `com.apple.trustd` and
 `com.apple.trustd.agent`: `uv` and other programs ask it to verify TLS certificates,

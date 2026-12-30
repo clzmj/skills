@@ -9,6 +9,7 @@ the sandbox itself hides common credential locations.
 """
 
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -19,7 +20,7 @@ import sys
 import tempfile
 import time
 from base64 import b64decode, b64encode
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -34,6 +35,7 @@ from ticket_guard import (
     WRITE_ROOTS_ENV,
     Refusal,
     TicketError,
+    overlaps,
 )
 
 MACOS = "darwin"
@@ -52,7 +54,14 @@ PROTECTED = tuple(
     .claude/skills .claude/workflows
     """.split()
 )
-# Where rex-run tells the auto-closer which checkout to check.
+# The directories that hold some of them.
+PROTECTED_PARENTS = frozenset(
+    name.partition("/")[0] for name in PROTECTED if "/" in name
+)
+# To open a directory, but not through a link.
+DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+QUARANTINE = "rex-run-quarantine-"
+# Where rex-run tells the callback and the auto-closer which checkouts to check.
 INTEGRITY_ENV = "GROKBOT_INTEGRITY"
 CHECK_FAILED = "(check failed)"
 # In the run directory; the run reads it but may not change it.
@@ -156,6 +165,7 @@ class GitDirs:
     own: Path
     common: Path
     excludes: Path | None  # The user's global ignore file; it may not exist.
+    prefix: str = ""  # Of the directory below the checkout's top, with a final slash.
 
 
 class Permissions(TypedDict):
@@ -209,20 +219,62 @@ def missing_tools() -> list[str]:
     return [tool.value for tool in LinuxTool if not shutil.which(tool)]
 
 
-def scratch_dir(label: str) -> Path:
-    """This run's own temporary directory, created private to the user."""
+def write_private(path: Path, content: bytes, mode: int = 0o600) -> Path:
+    """Replace path with a new file, never writing through a link a run may have left.
+
+    Raises if the directory itself is a link.
+    """
+    parent = os.open(path.parent, DIRECTORY)
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path.name, dir_fd=parent)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        descriptor = os.open(path.name, flags, mode, dir_fd=parent)
+    finally:
+        os.close(parent)
+    with os.fdopen(descriptor, "wb") as stream:
+        os.fchmod(stream.fileno(), mode)
+        stream.write(content)
+    return path
+
+
+def _discard_scratch(settings_file: Path, parent: Path) -> None:
+    """Remove the scratch directory of the launch that wrote settings_file, if any."""
+    try:
+        old = Path(json.loads(settings_file.read_text())["env"]["TMPDIR"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    if old.parent != parent or old.name == "..":
+        return
+    try:
+        # Go's module cache is read-only. Neither call follows a link.
+        for *_, descriptor in os.fwalk(old):
+            os.fchmod(descriptor, 0o700)
+        shutil.rmtree(old)
+    except FileNotFoundError:
+        pass
+    except (OSError, RecursionError) as error:
+        # It is not used again, so this only costs disk space.
+        print(f"rex-run: could not remove {old}: {error}", file=sys.stderr)
+
+
+def scratch_dir(settings_file: Path) -> Path:
+    """A new temporary directory for this launch, private to the user.
+
+    Never one that a run could write before: it may have left links there. Replaces
+    the one of the launch that wrote settings_file, which no run can change.
+    """
     parent = TEMP.resolve() / f"rex-{os.getuid()}"
-    path = parent / hashlib.sha256(label.encode()).hexdigest()[:8]
+    parent.mkdir(mode=0o700, exist_ok=True)
+    # Its name is predictable and /tmp is shared, so do not trust what is there.
+    info = parent.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise TicketError(Refusal.BAD_PATH, f"scratch directory is not yours: {parent}")
+    _discard_scratch(settings_file, parent)
+    path = Path(tempfile.mkdtemp(prefix="", dir=parent))
     if len(str(path)) > MAX_TEMP_LENGTH:
+        path.rmdir()
         raise TicketError(Refusal.BAD_PATH, f"scratch directory is too long: {path}")
-    # The parent's name is predictable and /tmp is shared, so do not trust what is there.
-    for directory in (parent, path):
-        directory.mkdir(mode=0o700, exist_ok=True)
-        info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
-            raise TicketError(
-                Refusal.BAD_PATH, f"scratch directory is not yours: {directory}"
-            )
     return path
 
 
@@ -306,7 +358,7 @@ def _git_environment(git: GitDirs, scratch: Path) -> dict[str, str]:
     # It replaces the user's ignore file, so copy that.
     kept = git.excludes.read_bytes() if git.excludes and git.excludes.is_file() else b""
     hidden = "".join(f"/{name}\n" for name in PROTECTED)
-    excludes.write_bytes(kept + b"\n" + hidden.encode())
+    write_private(excludes, kept + b"\n" + hidden.encode())
     return {
         "GIT_CONFIG_COUNT": "1",
         "GIT_CONFIG_KEY_0": "core.excludesFile",
@@ -318,10 +370,31 @@ def _git_writes(git: GitDirs, worktree: Path) -> list[Path]:
     """What a commit in a linked worktree writes in its main repository."""
     if git.own.is_relative_to(worktree):
         return []
+    # An earlier run could write the files that name these directories, and could put a
+    # link in place of a shared one. Allowing what they name would let it out.
+    if not _is_linked(git, worktree):
+        raise TicketError(
+            Refusal.BAD_PATH,
+            f"{worktree} is not a linked worktree of {git.common}: check its .git file",
+        )
     shared = [git.common / name for name in ("objects", "refs", "logs")]
     for directory in shared:
         directory.mkdir(exist_ok=True)
+        if directory.is_symlink():
+            raise TicketError(Refusal.BAD_PATH, f"{directory} is a link")
     return [git.own, *shared]
+
+
+def _is_linked(git: GitDirs, worktree: Path) -> bool:
+    """Whether the repository also names this worktree as the owner of git.own."""
+    if git.own.parent != git.common / "worktrees":
+        return False
+    try:
+        named = (git.own / "gitdir").read_text().rstrip("\n")
+    except (OSError, ValueError):
+        return False
+    pointer = (git.own / named).resolve()  # The worktree's .git file.
+    return pointer.name == ".git" and overlaps(pointer.parent, worktree)
 
 
 def _git_code(git: GitDirs) -> list[Path]:
@@ -398,7 +471,8 @@ def settings(
         **_tool_environment(roots.scratch),
     }
     denied = [roots.run_dir / BRIEF_COPY]
-    denied += [roots.worktree / name for name in PROTECTED]
+    checkouts = (roots.worktree, *roots.add_dirs)
+    denied += [directory / name for directory in checkouts for name in PROTECTED]
     denied += [path for repository in added for path in _git_code(repository)]
     if git:
         writes += _git_writes(git, roots.worktree)
@@ -455,7 +529,7 @@ class GitMode(StrEnum):
 class Outcome(StrEnum):
     RESTORED = "restored"
     REMOVED = "removed"
-    FAILED = "failed"
+    FAILED = "protected_restore_failed"
     COMMITTED = "protected_path_committed"
 
 
@@ -464,19 +538,24 @@ class Recorded:
     """A protected file as it must be after the run."""
 
     mode: str  # A GitMode.
-    sha: str  # Of the base commit's blob; empty for a file that was only on disk.
     content: str  # Base64, copied at launch: the run can write the object store.
 
 
-@dataclass(frozen=True, slots=True)
-class IntegritySpec:
-    """A checkout as it was at launch, before the run could change anything."""
+# "<mode> <object id>" by path in the directory.
+Tree = dict[str, str]
 
-    worktree: str
-    git_dir: str
+
+@dataclass(frozen=True, slots=True)
+class Checkout:
+    """The worktree or an added directory, before the run could change anything."""
+
+    root: str
+    git_dir: str  # Empty outside git, as is common_dir.
     common_dir: str
-    base: str  # The commit; empty in a repository without one.
-    files: dict[str, Recorded]  # By path in the worktree.
+    prefix: str  # See GitDirs.
+    base: str  # The commit; empty without one.
+    tree: Tree  # What the base commit has at protected paths.
+    files: dict[str, Recorded]  # By path in the directory.
 
 
 @dataclass(frozen=True, slots=True)
@@ -485,21 +564,23 @@ class Entry:
     content: bytes  # A link's target for GitMode.LINK.
 
 
-Tree = dict[str, tuple[GitMode, str]]
+# Reading or changing files that a run left can raise any of these.
+FILE_ERRORS = (OSError, ValueError, RecursionError)
+SPEC_ERRORS = (*FILE_ERRORS, TypeError, KeyError, AttributeError)
 
 
-def _read_git(git_dir: str, common_dir: str, *arguments: str) -> bytes:
+def _read_git(git: GitDirs, *arguments: str) -> bytes:
     # Not git diff or git checkout: the run can write its git directory and worktree, and
     # filters or hooks planted there would run here, outside the sandbox. These run none.
     environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     environment |= {
-        "GIT_DIR": git_dir,
-        "GIT_COMMON_DIR": common_dir,
+        "GIT_DIR": str(git.own),
+        "GIT_COMMON_DIR": str(git.common),
         "GIT_NO_LAZY_FETCH": "1",
     }
     return subprocess.run(
         ["git", "--no-replace-objects", "-c", "core.fsmonitor=false", *arguments],
-        cwd=common_dir,
+        cwd=git.common,
         env=environment,
         capture_output=True,
         check=True,
@@ -507,100 +588,141 @@ def _read_git(git_dir: str, common_dir: str, *arguments: str) -> bytes:
     ).stdout
 
 
-def _tree(git_dir: str, common_dir: str, commit: str) -> Tree:
-    """The protected files of a commit."""
-    listing = _read_git(
-        git_dir,
-        common_dir,
-        "ls-tree",
-        "-r",
-        "-z",
-        "--full-tree",
-        commit,
-        "--",
-        *PROTECTED,
-    )
+def _is_protected(name: str) -> bool:
+    return any(name == path or name.startswith(f"{path}/") for path in PROTECTED)
+
+
+def _tree(git: GitDirs, commit: str) -> Tree:
+    """What a commit has at protected paths, or in place of a directory of them.
+
+    Case is ignored: on APFS .Claude is .claude.
+    """
+    listing = _read_git(git, "ls-tree", "-r", "-z", "--full-tree", commit)
     found: Tree = {}
     for record in filter(None, listing.split(b"\0")):
         details, _, raw = record.partition(b"\t")
-        mode, _, sha = details.decode().split()
-        if GitMode(mode) != GitMode.SUBMODULE:
-            found[os.fsdecode(raw)] = (GitMode(mode), sha)
+        path = os.fsdecode(raw)
+        top, name = path[: len(git.prefix)], path[len(git.prefix) :]
+        folded = name.casefold()
+        if top.casefold() == git.prefix.casefold() and (
+            _is_protected(folded) or folded in PROTECTED_PARENTS
+        ):
+            mode, _, sha = details.decode().split()
+            found[name] = f"{mode} {sha}"
     return found
 
 
-def _base_commit(git_dir: str, common_dir: str) -> str:
-    """Where the branch left origin/main; the launch HEAD without one."""
+def _head(git: GitDirs) -> str:
+    """The commit of HEAD, empty without one."""
     try:
-        head = _read_git(git_dir, common_dir, "rev-parse", "--verify", "-q", "HEAD")
+        head = _read_git(git, "rev-parse", "--verify", "-q", "HEAD^{commit}")
     except subprocess.CalledProcessError:
-        return ""  # No commit yet.
-    with contextlib.suppress(subprocess.CalledProcessError):
-        head = _read_git(
-            git_dir, common_dir, "merge-base", "HEAD", "refs/remotes/origin/main"
-        )
+        return ""
     return head.decode().strip()
 
 
-def _present(worktree: Path) -> set[str]:
-    """The protected files and links on disk, tracked or not."""
-    found: list[Path] = []
-    for name in PROTECTED:
-        path = worktree / name
-        if path.is_symlink() or path.is_file():
-            found.append(path)
-        elif path.is_dir():
-            for folder, directories, files in os.walk(path):
-                links = [d for d in directories if Path(folder, d).is_symlink()]
-                found += [Path(folder, entry) for entry in (*files, *links)]
-    return {path.relative_to(worktree).as_posix() for path in found}
-
-
-def _inside(name: str) -> Path:
-    # git checkout refuses these names, ls-tree lists them: the run can commit a tree
-    # whose ".." leads out of the worktree.
-    path = Path(name)
-    if path.is_absolute() or {"..", ".git"} & {part.lower() for part in path.parts}:
-        raise ValueError("unsafe path")
-    return path
-
-
-def _open_parent(worktree: str, name: Path) -> int:
-    """The directory holding `name`, made if missing, never reached through a link."""
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    descriptor = os.open(worktree, flags)
+def _base_commit(git: GitDirs) -> str:
+    """Where the branch left origin/main; the launch HEAD without one."""
     try:
-        for part in name.parent.parts:
-            with contextlib.suppress(FileExistsError):
-                os.mkdir(part, dir_fd=descriptor)
-            inner = os.open(part, flags, dir_fd=descriptor)
-            os.close(descriptor)
-            descriptor = inner
-    except OSError:
+        base = _read_git(git, "merge-base", "HEAD", "refs/remotes/origin/main")
+    except subprocess.CalledProcessError:
+        return _head(git)
+    return base.decode().strip()
+
+
+def _mode(parent: int | None, name: str) -> int | None:
+    """The type and permissions of `name` itself, None when missing."""
+    try:
+        return os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
+    except FileNotFoundError:
+        return None
+
+
+def _allow_owner(parent: int | None, name: str, mode: int, needed: int) -> None:
+    """Give the owner permissions that the run took away, never through a link."""
+    if mode & needed == needed:
+        return
+    permissions = stat.S_IMODE(mode) | needed
+    if sys.platform == "darwin":
+        os.chmod(name, permissions, dir_fd=parent, follow_symlinks=False)
+        return
+    # Linux cannot do that, but can open a path without permission to read it.
+    descriptor = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        if stat.S_ISLNK(os.fstat(descriptor).st_mode):
+            raise OSError(f"{name} became a link")
+        os.chmod(f"/proc/self/fd/{descriptor}", permissions)
+    finally:
         os.close(descriptor)
-        raise
-    return descriptor
+
+
+def _open_directory(parent: int | None, name: str) -> int:
+    mode = _mode(parent, name)
+    if mode is not None and stat.S_ISDIR(mode):
+        _allow_owner(parent, name, mode, 0o700)
+    return os.open(name, DIRECTORY, dir_fd=parent)
+
+
+@contextlib.contextmanager
+def _directory(parent: int | None, name: str) -> Generator[int]:
+    descriptor = _open_directory(parent, name)
+    try:
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def _walk(parent: int, name: str, path: str) -> Generator[str]:
+    """Everything that is not a directory at or below `name`, as `path`/..."""
+    mode = _mode(parent, name)
+    if mode is None:
+        return
+    if not stat.S_ISDIR(mode):
+        yield path
+        return
+    with _directory(parent, name) as inner:
+        for entry in os.listdir(inner):
+            yield from _walk(inner, entry, f"{path}/{entry}")
+
+
+def _present(top: int, name: str) -> set[str]:
+    """What is on disk at the protected path `name`, or in place of its directory.
+
+    Raises rather than leave out what it cannot read.
+    """
+    first, _, rest = name.partition("/")
+    if not rest:
+        return set(_walk(top, first, first))
+    mode = _mode(top, first)
+    if mode is None:
+        return set()
+    if not stat.S_ISDIR(mode):
+        return {first}
+    with _directory(top, first) as inner:
+        return set(_walk(inner, rest, name))
 
 
 def _on_disk(parent: int, name: str) -> Entry | None:
     """None when missing, or neither a file nor a link."""
-    try:
-        mode = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
-    except FileNotFoundError:
+    first, _, rest = name.partition("/")
+    if rest:
+        with _directory(parent, first) as inner:
+            return _on_disk(inner, rest)
+    mode = _mode(parent, name)
+    if mode is None:
         return None
     if stat.S_ISLNK(mode):
         return Entry(GitMode.LINK, os.fsencode(os.readlink(name, dir_fd=parent)))
     if not stat.S_ISREG(mode):
         return None
+    _allow_owner(parent, name, mode, stat.S_IRUSR)
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(name, flags, dir_fd=parent), "rb") as stream:
         kind = GitMode.EXECUTABLE if mode & stat.S_IXUSR else GitMode.FILE
         return Entry(kind, stream.read())
 
 
-def _replace(parent: int, name: str, entry: Entry) -> None:
-    with contextlib.suppress(FileNotFoundError):
-        os.unlink(name, dir_fd=parent)
+def _create(parent: int, name: str, entry: Entry) -> None:
     if entry.mode == GitMode.LINK:
         os.symlink(os.fsdecode(entry.content), name, dir_fd=parent)
         return
@@ -610,129 +732,252 @@ def _replace(parent: int, name: str, entry: Entry) -> None:
         stream.write(entry.content)
 
 
-def _put_back(
-    worktree: str, name: str, wanted: Entry | None, saved: Path
-) -> str | None:
-    """Make `name` what was recorded, absent for None. Returns what to log."""
-    path = _inside(name)
-    if wanted is None and not os.path.lexists(Path(worktree, path)):
-        return None
-    parent = _open_parent(worktree, path)
-    try:
-        found = _on_disk(parent, path.name)
-        if found == wanted:
-            return None
+class _Restore:
+    """Puts one checkout back as recorded, and notes what it did and what failed."""
+
+    def __init__(self, checkout: Checkout, saved: Path, *, main: bool) -> None:
+        self.checkout = checkout
+        self.saved = saved
+        # Paths in an added directory are reported in full.
+        self.shown = "" if main else f"{checkout.root}/"
+        self.lines: list[str] = []
+        self.failed: list[str] = []
+
+    def run(self) -> None:
+        try:
+            top = _open_directory(None, self.checkout.root)
+        except FILE_ERRORS as error:
+            self.lines.append(f"{Outcome.FAILED} {self.checkout.root}: {error}")
+            self.failed.append(self.checkout.root)
+            return
+        try:
+            self._put_all(top)
+        finally:
+            os.close(top)
+
+    def _put_all(self, top: int) -> None:
+        recorded = {
+            name: Entry(GitMode(file.mode), b64decode(file.content))
+            for name, file in self.checkout.files.items()
+        }
+        present: set[str] = set()
+        for name in PROTECTED:
+            with self._noting(name):
+                present |= _present(top, name)
+        # First, so that a link or file is gone where a directory has to be.
+        for name in sorted(present - recorded.keys()):
+            with self._noting(name):
+                self._put(top, name, None)
+        for name, entry in sorted(recorded.items()):
+            with self._noting(name):
+                self._put(top, name, entry)
+
+    @contextlib.contextmanager
+    def _noting(self, name: str) -> Generator[None]:
+        """One path's error must not keep the others from being restored."""
+        try:
+            yield
+        except FILE_ERRORS as error:
+            self.lines.append(f"{Outcome.FAILED} {self.shown}{name}: {error}")
+            if self.shown + name not in self.failed:
+                self.failed.append(self.shown + name)
+
+    def _log(self, outcome: Outcome, path: str, note: str) -> None:
+        self.lines.append(f"{outcome} {self.shown}{path}{note}")
+
+    def _take(self, parent: int, name: str, path: str) -> str:
+        """Remove what is not a directory, saving it: it may be an uncommitted edit."""
         note = ""
-        if found:
-            # It may be an edit nobody committed.
-            copy = saved / path
+        if found := _on_disk(parent, name):
+            copy = self.saved / path
             copy.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             copy.write_bytes(found.content)
             note = f" (saved {copy})"
+        os.unlink(name, dir_fd=parent)
+        return note
+
+    def _put(self, parent: int, path: str, wanted: Entry | None, at: str = "") -> None:
+        """Make `path`, in the directory `at`, what was recorded; absent for None."""
+        first, _, rest = path.partition("/")
+        here = at + first
+        mode = _mode(parent, first)
+        is_directory = mode is not None and stat.S_ISDIR(mode)
+        if rest:
+            if mode is not None and not is_directory:
+                self._log(Outcome.REMOVED, here, self._take(parent, first, here))
+                mode = None
+            if mode is None:
+                if wanted is None:
+                    return
+                os.mkdir(first, dir_fd=parent)
+            with _directory(parent, first) as inner:
+                self._put(inner, rest, wanted, f"{here}/")
+            return
+        if mode is None and wanted is None:
+            return
+        note = ""
+        if is_directory:
+            # The files in it were saved and removed before.
+            shutil.rmtree(first, dir_fd=parent)
+        elif mode is not None:
+            if wanted and _on_disk(parent, first) == wanted:
+                return
+            note = self._take(parent, first, here)
         if wanted is None:
-            os.unlink(path.name, dir_fd=parent)
-            return f"{Outcome.REMOVED} {name}{note}"
-        _replace(parent, path.name, wanted)
-        return f"{Outcome.RESTORED} {name}{note}"
-    finally:
-        os.close(parent)
+            self._log(Outcome.REMOVED, here, note)
+            return
+        _create(parent, first, wanted)
+        self._log(Outcome.RESTORED, here, note)
 
 
-def write_integrity_spec(path: Path, worktree: Path, git: GitDirs) -> Path:
-    """Records what to restore. Call at launch; `path` must be out of the run's reach."""
-    git_dir, common_dir = str(git.own), str(git.common)
-    base = _base_commit(git_dir, common_dir)
+def _record(root: Path, git: GitDirs | None) -> Checkout:
+    """A checkout as it is now. Refuses one whose files could not be protected."""
+    base, tree, tracked = "", Tree(), Tree()
+    if git and (base := _base_commit(git)):
+        tree, tracked = _tree(git, base), _tree(git, "HEAD")
     files: dict[str, Recorded] = {}
-    for name, (mode, sha) in _tree(git_dir, common_dir, base).items() if base else ():
-        content = _read_git(git_dir, common_dir, "cat-file", "blob", sha)
-        files[name] = Recorded(mode, sha, b64encode(content).decode())
-    # Files git does not track, such as your own settings.local.json, stay as they are.
-    head = _tree(git_dir, common_dir, "HEAD") if base else {}
-    for name in _present(worktree) - files.keys() - head.keys():
-        parent = _open_parent(str(worktree), Path(name))
-        try:
-            if entry := _on_disk(parent, Path(name).name):
-                content = b64encode(entry.content).decode()
-                files[name] = Recorded(entry.mode, "", content)
-        finally:
-            os.close(parent)
-    spec = IntegritySpec(str(worktree), git_dir, common_dir, base, files)
-    path.write_text(json.dumps(asdict(spec)))
-    return path
+    with _directory(None, str(root)) as top:
+        present = set().union(*(_present(top, name) for name in PROTECTED))
+        # What a link points at would stay writable.
+        for name in PROTECTED_PARENTS & (tree.keys() | present):
+            raise TicketError(Refusal.BAD_PATH, f"{root / name} is not a directory")
+        for name, entry in tree.items():
+            mode, sha = entry.split()
+            if ".." in name.split("/"):
+                # git checkout refuses these names, but a run can commit them.
+                raise OSError(f"unsafe path in {base}: {name}")
+            if mode != GitMode.SUBMODULE and _is_protected(name):
+                assert git
+                content = _read_git(git, "cat-file", "blob", sha)
+                files[name] = Recorded(mode, b64encode(content).decode())
+        # Files git does not track, such as your settings.local.json, stay as they are.
+        for name in present - files.keys() - tracked.keys():
+            if found := _on_disk(top, name):
+                files[name] = Recorded(found.mode, b64encode(found.content).decode())
+    return Checkout(
+        str(root),
+        str(git.own) if git else "",
+        str(git.common) if git else "",
+        git.prefix if git else "",
+        base,
+        tree,
+        files,
+    )
 
 
-def _load_spec(path: Path) -> IntegritySpec:
-    data = json.loads(path.read_text())
-    files = {name: Recorded(**value) for name, value in data.pop("files").items()}
-    return IntegritySpec(**data, files=files)
+def write_integrity_spec(
+    path: Path, directories: Sequence[tuple[Path, GitDirs | None]]
+) -> Path:
+    """Records what to restore in the worktree, listed first, and the added directories.
+
+    Call at launch; `path` must be out of the run's reach.
+    """
+    checkouts = [asdict(_record(root, git)) for root, git in directories]
+    return write_private(path, json.dumps(checkouts).encode())
 
 
-def _committed(spec: IntegritySpec, head: Tree) -> list[str]:
-    """The protected paths where HEAD differs from the base commit."""
-    base = {
-        name: (GitMode(file.mode), file.sha)
-        for name, file in spec.files.items()
-        if file.sha
-    }
+def _load_spec(path: Path) -> list[Checkout]:
+    checkouts = []
+    for data in json.loads(path.read_text()):
+        files = {name: Recorded(**value) for name, value in data.pop("files").items()}
+        checkouts.append(Checkout(**data, files=files))
+    return checkouts
+
+
+def _committed(checkout: Checkout) -> list[str]:
+    """The protected paths where HEAD differs from the base commit.
+
+    Adds, deletes, renames, and changes of content or mode, as git diff would list. The
+    base side is the copy from launch, as the run can rewrite the objects of the base.
+    """
+    if not checkout.git_dir:
+        return []
+    git = GitDirs(
+        Path(checkout.git_dir), Path(checkout.common_dir), None, checkout.prefix
+    )
+    base, head = checkout.tree, Tree()
+    try:
+        # A repository may still have no commit.
+        if checkout.base or _head(git):
+            head = _tree(git, "HEAD")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return [CHECK_FAILED]
     return sorted(n for n in base.keys() | head.keys() if base.get(n) != head.get(n))
 
 
 def committed_protected_paths(path: Path) -> list[str]:
     """For the callback. A failed check is reported too, not taken as no change."""
     try:
-        spec = _load_spec(path)
-        return _committed(spec, _tree(spec.git_dir, spec.common_dir, "HEAD"))
-    except (
-        OSError,
-        ValueError,
-        TypeError,
-        KeyError,
-        AttributeError,
-        subprocess.SubprocessError,
-    ):
+        main, *added = _load_spec(path)
+    except SPEC_ERRORS:
         return [CHECK_FAILED]
+    return _committed(main) + [
+        f"{checkout.root}/{name}" for checkout in added for name in _committed(checkout)
+    ]
 
 
-def restore_protected(path: Path) -> None:
+def _quarantine(state: Path, root: str, failed: Sequence[str]) -> None:
+    key = hashlib.sha256(root.encode(errors="surrogateescape")).hexdigest()[:16]
+    write_private(
+        state / f"{QUARANTINE}{key}.json",
+        json.dumps({"root": root, "failed": failed}, indent=2).encode(),
+    )
+
+
+def quarantined(state: Path, directories: Sequence[Path]) -> Path | None:
+    """The marker that keeps one of these directories from being used, if any.
+
+    A person deletes it. One that cannot be read counts for every directory.
+    """
+    for marker in sorted(state.glob(f"{QUARANTINE}*.json")):
+        try:
+            root = json.loads(marker.read_text())["root"]
+            if any(overlaps(root, directory) for directory in directories):
+                return marker
+        except SPEC_ERRORS:
+            return marker
+    return None
+
+
+def restore_protected(path: Path) -> list[str]:
     """After a run, outside the sandbox: PROTECTED files go back to the base commit.
 
-    A commit of the run never applies one on disk. Logs beside `path`, the spec.
+    A commit of the run never applies one on disk. Returns the paths that could not be
+    restored; their checkout is then quarantined. Logs beside `path`, the spec.
     """
     saved = path.with_suffix(".saved") / str(time.time_ns())
-    lines: list[str] = []
-    errors = (OSError, ValueError, subprocess.SubprocessError)
+    lines = [
+        f"{Outcome.COMMITTED} {name}: the review must accept or reject it; "
+        "it is not applied on disk"
+        for name in committed_protected_paths(path)
+    ]
+    failed: list[str] = []
     try:
-        spec = _load_spec(path)
-        head: Tree = {}
-        try:
-            head = _tree(spec.git_dir, spec.common_dir, "HEAD")
-            lines += [
-                f"{Outcome.COMMITTED} {name}: the review must accept or reject it; "
-                "it is not applied on disk"
-                for name in _committed(spec, head)
+        # The callback, the closer and the tab may all do this for the same checkout.
+        with path.with_name("rex-run-restore.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            restores = [
+                _Restore(checkout, saved / str(index), main=index == 0)
+                for index, checkout in enumerate(_load_spec(path))
             ]
-        except errors as error:
-            lines.append(f"{Outcome.FAILED} to read HEAD: {error}")
-        recorded = {
-            name: Entry(GitMode(file.mode), b64decode(file.content))
-            for name, file in spec.files.items()
-        }
-        added = (head.keys() | _present(Path(spec.worktree))) - recorded.keys()
-        for name in sorted(recorded.keys() | added):
-            try:
-                if line := _put_back(spec.worktree, name, recorded.get(name), saved):
-                    lines.append(line)
-            except errors as error:
-                lines.append(f"{Outcome.FAILED} {name}: {error}")
-    except (*errors, TypeError, KeyError, AttributeError) as error:
-        lines.append(f"{Outcome.FAILED} to check the protected files: {error}")
-    if not lines:
-        return
-    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    text = "".join(f"{now} {line}\n" for line in lines)
-    with path.with_suffix(".log").open("a") as log:
-        log.write(text)
-    print(f"rex-run: PROTECTED FILES:\n{text}", end="", file=sys.stderr)
+            for restore in restores:
+                restore.run()
+                lines += restore.lines
+                failed += restore.failed
+            for restore in restores:
+                if restore.failed:
+                    _quarantine(path.parent, restore.checkout.root, restore.failed)
+    except SPEC_ERRORS as error:
+        lines.append(f"{Outcome.FAILED}: {error}")
+        failed.append(CHECK_FAILED)
+    if lines:
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        text = "".join(f"{now} {line}\n" for line in lines)
+        print(f"rex-run: PROTECTED FILES:\n{text}", end="", file=sys.stderr)
+        # A full disk must not keep the callback from reporting a failure.
+        with contextlib.suppress(OSError), path.with_suffix(".log").open("a") as log:
+            log.write(text)
+    return failed
 
 
 if __name__ == "__main__":

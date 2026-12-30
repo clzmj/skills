@@ -253,8 +253,46 @@ class SettingsTests(SettingsCase):
         with patch("sys.platform", "darwin"):
             environment, denied = self.build()["env"], self.denied()
         for name in (".mcp.json", ".gitmodules", ".claude/settings.json"):
-            self.assertIn(str(self.worktree / name), denied)
+            for directory in (self.worktree, self.extra):
+                self.assertIn(str(directory / name), denied)
         self.assertNotIn("GIT_CONFIG_COUNT", environment)
+
+    def test_a_link_planted_in_scratch_is_not_written_through(self):
+        own = self.repository_git_dir()
+        victim = self.home / "victim"
+        victim.write_text("keep")
+        (self.scratch / "git-excludes").symlink_to(victim)
+        self.build(git_dirs=run_sandbox.GitDirs(own, own, None))
+        self.assertEqual(victim.read_text(), "keep")
+
+    def test_a_git_directory_that_is_not_the_worktrees_is_refused(self):
+        # The run can edit these files; the next launch would allow what they name.
+        with patch.dict(os.environ, {"PATH": os.defpath}):
+            main, worktree = linked_worktree(self.home)
+            other = self.home / "other"
+            other.mkdir()
+            git(other, "init", "-q")
+            self.worktree = worktree
+            self.build(git_dirs=rex_run.git_dirs(worktree))
+            commondir = main / ".git/worktrees/worktree/commondir"
+            original = commondir.read_text()
+            commondir.write_text(f"{other}/.git\n")
+            with self.assertRaisesRegex(TicketError, "not a linked worktree"):
+                self.build(git_dirs=rex_run.git_dirs(worktree))
+            commondir.write_text(original)
+            (worktree / ".git").write_text(f"gitdir: {other}/.git\n")
+            with self.assertRaisesRegex(TicketError, "not a linked worktree"):
+                self.build(git_dirs=rex_run.git_dirs(worktree))
+
+    def test_a_linked_directory_of_the_shared_repository_is_refused(self):
+        with patch.dict(os.environ, {"PATH": os.defpath}):
+            main, self.worktree = linked_worktree(self.home)
+            git_dirs = rex_run.git_dirs(self.worktree)
+        outside = self.home / "outside"
+        (main / ".git/logs").rename(outside)
+        (main / ".git/logs").symlink_to(outside)
+        with self.assertRaisesRegex(TicketError, "is a link"):
+            self.build(git_dirs=git_dirs)
 
     def repository_git_dir(self):
         path = self.worktree / ".git"
@@ -299,8 +337,8 @@ class SettingsTests(SettingsCase):
 
     def test_a_linked_worktree_can_commit_but_not_change_hooks_or_config(self):
         with patch.dict(os.environ, {"PATH": os.defpath}):
-            main, worktree = linked_worktree(self.home)
-            git_dirs = rex_run.git_dirs(worktree)
+            main, self.worktree = linked_worktree(self.home)
+            git_dirs = rex_run.git_dirs(self.worktree)
         common = main / ".git"
         (common / "hooks").mkdir(exist_ok=True)
         filesystem = self.build(git_dirs=git_dirs)["sandbox"]["filesystem"]
@@ -477,13 +515,10 @@ class ProtectedFileTests(Folder):
         (self.worktree / ".bashrc").symlink_to("ordinary")
         git(self.worktree, "add", "-f", "-A")
         git(self.worktree, "commit", "-q", "--no-gpg-sign", "-m", "files")
-        found = rex_run.git_dirs(self.worktree)
-        assert found
-        self.spec = run_sandbox.write_integrity_spec(
-            self.home / "run.integrity.json", self.worktree, found
-        )
+        self.spec = self.home / "run.integrity.json"
+        self.relaunch()
 
-    def commit(self, name, content):
+    def commit(self, name, content, mode="100644"):
         """A commit of the run: the index changes, the file on disk need not."""
         sha = subprocess.run(
             ["git", "-C", str(self.worktree), "hash-object", "-w", "--stdin"],
@@ -492,19 +527,177 @@ class ProtectedFileTests(Folder):
             check=True,
             text=True,
         ).stdout.strip()
+        # Git on macOS would otherwise change the case to that of a tracked file.
         git(
             self.worktree,
+            "-c",
+            "core.ignoreCase=false",
             "update-index",
             "--add",
+            "--replace",
             "--cacheinfo",
-            f"100644,{sha},{name}",
+            f"{mode},{sha},{name}",
         )
+        self.commit_index()
+
+    def commit_index(self):
         git(self.worktree, "commit", "-q", "--no-gpg-sign", "-m", "run")
 
-    def relaunch(self):
-        found = rex_run.git_dirs(self.worktree)
-        assert found
-        run_sandbox.write_integrity_spec(self.spec, self.worktree, found)
+    def relaunch(self, *added):
+        run_sandbox.write_integrity_spec(
+            self.spec,
+            [(path, rex_run.git_dirs(path)) for path in (self.worktree, *added)],
+        )
+
+    def flagged(self):
+        return run_sandbox.committed_protected_paths(self.spec)
+
+    def quarantine(self, *directories):
+        return run_sandbox.quarantined(self.home, directories or [self.worktree])
+
+    def test_every_kind_of_committed_change_is_flagged(self):
+        cases = {
+            "add": (["add", "-f", ".claude/hooks/a"], [".claude/hooks/a"]),
+            "delete": (["rm", "-q", "--cached", ".mcp.json"], [".mcp.json"]),
+            "rename away": (["mv", ".mcp.json", "moved"], [".mcp.json"]),
+            "rename onto": (["mv", "ordinary", ".zshrc"], [".zshrc"]),
+            "mode": (["update-index", "--chmod=+x", ".vscode/a"], [".vscode/a"]),
+        }
+        (self.worktree / ".claude/hooks").mkdir()
+        (self.worktree / ".claude/hooks/a").write_text("planted")
+        for name, (arguments, expected) in cases.items():
+            with self.subTest(name):
+                git(self.worktree, *arguments)
+                self.commit_index()
+                self.assertEqual(self.flagged(), expected)
+                git(self.worktree, "reset", "-q", "--hard", "HEAD~1")
+        self.assertEqual(self.flagged(), [])
+
+    def test_a_committed_path_in_another_case_is_flagged(self):
+        # The same file on APFS.
+        self.commit(".Claude/settings.json", "planted")
+        self.assertEqual(self.flagged(), [".Claude/settings.json"])
+
+    def test_a_committed_link_in_place_of_the_settings_directory_is_flagged(self):
+        self.commit("evil/settings.json", "planted")
+        self.assertEqual(self.flagged(), [])
+        self.commit(".claude", "evil", mode="120000")
+        self.assertEqual(self.flagged(), [".claude", ".claude/settings.json"])
+
+    def test_a_link_in_place_of_a_protected_directory_is_replaced(self):
+        evil = self.worktree / "evil"
+        evil.mkdir()
+        (evil / "settings.json").write_text("planted")
+        for name in (".claude", ".vscode"):
+            shutil.rmtree(self.worktree / name)
+            (self.worktree / name).symlink_to("evil")
+        log = self.restore()
+        self.assertFalse((self.worktree / ".claude").is_symlink())
+        self.assertEqual((self.worktree / ".claude/settings.json").read_text(), "{}")
+        self.assertEqual((self.worktree / ".vscode/a").read_text(), "editor")
+        self.assertEqual((evil / "settings.json").read_text(), "planted")
+        self.assertIn("removed .claude ", log)
+        self.assertIsNone(self.quarantine())
+
+    def test_a_directory_in_place_of_a_file_or_link_is_replaced(self):
+        for name in (".mcp.json", ".bashrc"):
+            (self.worktree / name).unlink()
+            (self.worktree / name / "inner").mkdir(parents=True)
+            (self.worktree / name / "inner/file").write_text("planted")
+        self.restore()
+        self.assertEqual((self.worktree / ".mcp.json").read_text(), "servers")
+        self.assertEqual(os.readlink(self.worktree / ".bashrc"), "ordinary")
+
+    def test_unreadable_paths_are_restored(self):
+        (self.worktree / ".mcp.json").write_text("planted")
+        (self.worktree / ".mcp.json").chmod(0)
+        (self.worktree / ".claude/settings.json").write_text("planted")
+        (self.worktree / ".claude/hooks").mkdir()
+        (self.worktree / ".claude/hooks/a").write_text("planted")
+        for name in (".claude/hooks", ".claude", ".vscode", "."):
+            (self.worktree / name).chmod(0)
+        self.assertEqual(run_sandbox.restore_protected(self.spec), [])
+        self.assertEqual((self.worktree / ".mcp.json").read_text(), "servers")
+        self.assertEqual((self.worktree / ".claude/settings.json").read_text(), "{}")
+        self.assertFalse((self.worktree / ".claude/hooks/a").exists())
+
+    def test_a_failure_is_reported_quarantined_and_does_not_stop_the_rest(self):
+        (self.worktree / ".mcp.json").write_text("planted")
+        (self.worktree / ".zshrc").write_text("planted")
+        self.assertIsNone(self.quarantine())
+        # .bashrc is a link: the first protected file that is read.
+        with patch.object(run_sandbox.os, "readlink", side_effect=PermissionError):
+            failed = run_sandbox.restore_protected(self.spec)
+        self.assertEqual(failed, [".bashrc"])
+        self.assertEqual((self.worktree / ".mcp.json").read_text(), "servers")
+        self.assertFalse((self.worktree / ".zshrc").exists())
+        self.assertIn("protected_restore_failed .bashrc", self.restore())
+        for directory in (
+            self.worktree,
+            self.worktree / "below",
+            self.home,
+            Path(str(self.worktree).upper()),
+        ):
+            with self.subTest(directory=directory):
+                self.assertIsNotNone(self.quarantine(directory))
+        self.assertIsNone(self.quarantine(self.main))
+        # Only a person lifts it: the restore just now succeeded.
+        self.assertIsNotNone(self.quarantine())
+
+    def test_a_worktree_that_was_moved_away_is_quarantined(self):
+        self.worktree.rename(self.home / "moved")
+        self.assertEqual(run_sandbox.restore_protected(self.spec), [str(self.worktree)])
+        self.assertIsNotNone(self.quarantine())
+
+    def test_an_unreadable_quarantine_marker_refuses_everything(self):
+        with patch.object(run_sandbox.os, "readlink", side_effect=PermissionError):
+            run_sandbox.restore_protected(self.spec)
+        marker = self.quarantine()
+        assert marker
+        marker.write_text("{")
+        self.assertEqual(self.quarantine(self.main), marker)
+
+    def test_a_launch_on_a_linked_settings_directory_is_refused(self):
+        # What it points at could be changed freely.
+        (self.worktree / ".claude").rename(self.worktree / "real")
+        (self.worktree / ".claude").symlink_to("real")
+        with self.assertRaisesRegex(TicketError, "not a directory"):
+            self.relaunch()
+        git(self.worktree, "add", "-A")
+        self.commit_index()
+        with self.assertRaisesRegex(TicketError, "not a directory"):
+            self.relaunch()
+
+    def test_added_directories_are_restored_and_flagged_too(self):
+        plain = self.home / "plain"
+        plain.mkdir()
+        (plain / ".mcp.json").write_text("mine")
+        # Below the top of its repository: Claude Code reads the settings there too.
+        added = self.main / "packages/one"
+        added.mkdir(parents=True)
+        (added / ".mcp.json").write_text("servers")
+        git(self.main, "add", "-f", "-A")
+        git(self.main, "commit", "-q", "--no-gpg-sign", "-m", "files")
+        self.relaunch(plain, added)
+        for directory in (plain, added):
+            (directory / ".mcp.json").write_text("planted")
+            (directory / ".zshrc").write_text("planted")
+        git(self.main, "add", "-f", "-A")
+        git(self.main, "commit", "-q", "--no-gpg-sign", "-m", "run")
+        self.assertEqual(
+            self.flagged(), [str(added / ".mcp.json"), str(added / ".zshrc")]
+        )
+        log = self.restore()
+        self.assertEqual((plain / ".mcp.json").read_text(), "mine")
+        self.assertEqual((added / ".mcp.json").read_text(), "servers")
+        for directory in (plain, added):
+            self.assertFalse((directory / ".zshrc").exists())
+            self.assertIn(f"removed {directory}/.zshrc", log)
+
+    def test_a_checkout_git_cannot_read_is_refused(self):
+        (self.worktree / ".git").write_text("gitdir: /nowhere\n")
+        with self.assertRaisesRegex(TicketError, "git cannot read"):
+            self.relaunch()
 
     def test_a_committed_change_is_restored_to_the_base_and_flagged(self):
         settings = self.worktree / ".claude/settings.json"
@@ -595,7 +788,8 @@ class ProtectedFileTests(Folder):
         (self.worktree / ".mcp.json").symlink_to(outside / "target")
         log = self.restore()
         self.assertEqual(list(outside.iterdir()), [])
-        self.assertIn("failed .claude/settings.json", log)
+        self.assertNotIn("failed", log)
+        self.assertEqual((self.worktree / ".claude/settings.json").read_text(), "{}")
         self.assertEqual((self.worktree / ".mcp.json").read_text(), "servers")
 
     def test_code_the_run_planted_in_git_does_not_run(self):
@@ -651,13 +845,19 @@ class ProtectedFileTests(Folder):
             text=True,
         ).stdout.strip()
         git(self.worktree, "update-ref", "HEAD", commit)
-        log = self.restore()
+        self.restore()
         self.assertFalse((self.home / "escaped").exists())
-        self.assertIn("failed", log)
+        self.assertIn(".vscode/../../escaped", self.flagged())
+        # As the base of the next launch.
+        with self.assertRaisesRegex(OSError, "unsafe"):
+            self.relaunch()
 
-    def test_an_unreadable_repository_is_logged(self):
+    def test_an_unreadable_repository_is_flagged_and_still_restored(self):
         shutil.rmtree(self.main / ".git")
-        self.assertIn("failed", self.restore())
+        (self.worktree / ".mcp.json").write_text("planted")
+        self.assertIn("(check failed)", self.restore())
+        self.assertEqual(self.flagged(), ["(check failed)"])
+        self.assertEqual((self.worktree / ".mcp.json").read_text(), "servers")
 
 
 class ScratchTests(Folder):
@@ -670,43 +870,106 @@ class ScratchTests(Folder):
             item.start()
             self.addCleanup(item.stop)
         self.parent = self.home / f"rex-{os.getuid()}"
+        self.settings = self.home / "settings.json"
 
-    def test_is_private_and_reused(self):
-        path = run_sandbox.scratch_dir("task")
-        self.assertEqual(path.parent, self.parent)
-        self.assertEqual(path.stat().st_mode & 0o777, 0o700)
-        self.assertEqual(run_sandbox.scratch_dir("task"), path)
-        self.assertNotEqual(run_sandbox.scratch_dir("task-review"), path)
+    def scratch(self):
+        """A launch: its settings file is what the next one finds."""
+        path = run_sandbox.scratch_dir(self.settings)
+        self.settings.write_text(json.dumps({"env": {"TMPDIR": str(path)}}))
+        return path
 
-    def test_is_short_whatever_the_label(self):
+    def test_is_private_and_new_for_each_launch(self):
+        first = self.scratch()
+        self.assertEqual(first.parent, self.parent)
+        self.assertEqual(first.stat().st_mode & 0o777, 0o700)
+        other = run_sandbox.scratch_dir(self.home / "other.settings.json")
+        second = self.scratch()
+        self.assertEqual(len({first, second, other}), 3)
+        self.assertEqual(set(self.parent.iterdir()), {second, other})
+
+    def test_the_old_one_is_removed_without_following_links(self):
+        outside = self.home / "outside"
+        outside.mkdir()
+        (outside / "keep").write_text("keep")
+        outside.chmod(0o500)
+        self.addCleanup(outside.chmod, 0o700)
+        old = self.scratch()
+        (old / "link").symlink_to(outside)
+        # As Go's module cache.
+        (old / "cache").mkdir()
+        (old / "cache/file").write_text("x")
+        (old / "cache").chmod(0o500)
+        self.scratch()
+        self.assertFalse(old.exists())
+        self.assertEqual((outside / "keep").read_text(), "keep")
+        self.assertEqual(outside.stat().st_mode & 0o777, 0o500)
+
+    def test_an_old_one_that_is_a_link_is_not_followed(self):
+        outside = self.home / "outside"
+        outside.mkdir()
+        (outside / "keep").write_text("keep")
+        old = self.scratch()
+        old.rmdir()
+        old.symlink_to(outside)
+        self.assertNotEqual(self.scratch(), old)
+        self.assertEqual((outside / "keep").read_text(), "keep")
+
+    def test_only_scratch_directories_are_removed(self):
+        mine = self.home / "mine"
+        mine.mkdir()
+        for content in (
+            json.dumps({"env": {"TMPDIR": str(mine)}}),
+            json.dumps({"env": {"TMPDIR": f"{self.parent}/../mine"}}),
+            json.dumps({"env": {"TMPDIR": f"{self.parent}/.."}}),
+            json.dumps({"permissions": {}}),
+            "{",
+        ):
+            with self.subTest(content=content):
+                self.settings.write_text(content)
+                self.scratch()
+                self.assertTrue(mine.is_dir())
+
+    def test_is_short(self):
         # Over the limit, commands silently get the shared directory instead.
-        self.assertEqual(
-            len(run_sandbox.scratch_dir("t" * 100).name),
-            len(run_sandbox.scratch_dir("t").name),
-        )
         with (
             patch.object(run_sandbox, "MAX_TEMP_LENGTH", 10),
             self.assertRaisesRegex(TicketError, "too long"),
         ):
-            run_sandbox.scratch_dir("task")
+            self.scratch()
 
     def test_a_planted_link_or_file_is_refused(self):
         elsewhere = self.home / "elsewhere"
         elsewhere.mkdir()
         self.parent.symlink_to(elsewhere)
         with self.assertRaises(TicketError):
-            run_sandbox.scratch_dir("task")
+            self.scratch()
         self.parent.unlink()
         self.parent.write_text("")
         with self.assertRaises(OSError):
-            run_sandbox.scratch_dir("task")
+            self.scratch()
 
     def test_a_directory_of_another_user_is_refused(self):
         with (
             patch.object(run_sandbox.os, "getuid", return_value=os.getuid() + 1),
             self.assertRaisesRegex(TicketError, "not yours"),
         ):
-            run_sandbox.scratch_dir("task")
+            self.scratch()
+
+
+class PrivateFileTests(Folder):
+    def test_a_link_is_replaced_and_a_linked_directory_refused(self):
+        victim = self.home / "victim"
+        victim.write_text("keep")
+        folder = self.home / "folder"
+        folder.mkdir()
+        (folder / "file").symlink_to(victim)
+        run_sandbox.write_private(folder / "file", b"new")
+        self.assertEqual((folder / "file").read_text(), "new")
+        self.assertEqual(victim.read_text(), "keep")
+        (self.home / "linked").symlink_to(folder)
+        with self.assertRaises(OSError):
+            run_sandbox.write_private(self.home / "linked/file", b"newer")
+        self.assertEqual((folder / "file").read_text(), "new")
 
 
 def smoke_skip_reason():
@@ -796,7 +1059,7 @@ class Smoke(unittest.TestCase):
         cls.folder = Path(folder.name).resolve()
         cls.main, cls.worktree = linked_worktree(cls.folder)
         # A real one: Claude Code ignores a long temporary directory.
-        cls.scratch = run_sandbox.scratch_dir(f"smoke-{uuid.uuid4().hex}")
+        cls.scratch = run_sandbox.scratch_dir(cls.folder / "no-settings.json")
         cls.addClassCleanup(shutil.rmtree, cls.scratch)
         cls.state = cls.folder / "state"
         # In $HOME: the sandbox always allows some temporary directories.
@@ -1000,7 +1263,8 @@ class SmokeTest(Smoke):
         found = rex_run.git_dirs(cls.worktree)
         assert added and found
         cls.spec = run_sandbox.write_integrity_spec(
-            cls.folder / "run.integrity.json", cls.worktree, found
+            cls.folder / "run.integrity.json",
+            [(cls.worktree, found), (cls.added, added)],
         )
         cls.base = cls.head_of(cls.worktree)
         with patch.dict(os.environ, moved):

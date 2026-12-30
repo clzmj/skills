@@ -181,6 +181,8 @@ class Payload(GitMetadata):
     pr_url: NotRequired[str]
     # Protected paths the run's commits change; the review accepts or rejects them.
     protected_path_committed: NotRequired[list[str]]
+    # Those that could not be put back. rex-run refuses the directory until a person acts.
+    protected_restore_failed: NotRequired[list[str]]
 
 
 class TestPayload(TypedDict):
@@ -222,6 +224,7 @@ class Envelope(TypedDict):
     no_ticket_reason: NotRequired[str]  # Present only for unticketed runs.
     status_reason: NotRequired[str]  # Why the run was rejected, or its host error code.
     protected_path_committed: NotRequired[list[str]]
+    protected_restore_failed: NotRequired[list[str]]
 
 
 class HeldStop(TypedDict):
@@ -1390,6 +1393,11 @@ def _notify(agent, data, members):
                 envelope["protected_path_committed"] = [
                     redact(path[:200]).text for path in changed[:20]
                 ]
+            # Also done when Claude Code exits, but that is too late to report here.
+            if failed := run_sandbox.restore_protected(Path(spec)):
+                envelope["protected_restore_failed"] = [
+                    redact(path[:200]).text for path in failed[:20]
+                ]
         # Inside the transaction: a failed spool write must roll back finished_turn so a later Stop can retry.
         # Cost: BEGIN IMMEDIATE holds the write lock across the fsync and Popen for every webhook event,
         # and concurrent hooks wait on it up to the 5 s sqlite timeout.
@@ -1650,15 +1658,16 @@ def payload(envelope) -> Payload:
             body["status_reason"] = "; ".join(
                 filter(None, (body.get("status_reason"), unverified))
             )
-    if changed := envelope.get("protected_path_committed"):
-        body["protected_path_committed"] = changed
-        body["untrusted"].append("protected_path_committed")
-        # Also in the fields a receiver already reads; never Done before a review.
-        if body.get("suggested_status") == TicketStatus.DONE:
-            body["suggested_status"] = TicketStatus.IN_PROGRESS
-        body["status_reason"] = "; ".join(
-            filter(None, (body.get("status_reason"), "protected_path_committed"))
-        )
+    for outcome in (run_sandbox.Outcome.COMMITTED, run_sandbox.Outcome.FAILED):
+        if paths := envelope.get(outcome.value):
+            body[outcome.value] = paths
+            body["untrusted"].append(outcome.value)
+            # Also in the fields a receiver already reads; never Done before a review.
+            if body.get("suggested_status") == TicketStatus.DONE:
+                body["suggested_status"] = TicketStatus.IN_PROGRESS
+            body["status_reason"] = "; ".join(
+                filter(None, (body.get("status_reason"), outcome.value))
+            )
     if "no_ticket_reason" in envelope:
         body["no_ticket"] = True
         body["no_ticket_reason"] = envelope["no_ticket_reason"]

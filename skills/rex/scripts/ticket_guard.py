@@ -174,6 +174,7 @@ class Refusal(IntEnum):
     BAD_PATH = 13
     REX_FAILED = 14
     NO_SANDBOX = 15
+    QUARANTINED = 16
 
 
 class TicketError(Exception):
@@ -362,12 +363,15 @@ def _listed(paths: list[Path]) -> str:
 
 
 PROTECTED_LIMITS = (
-    " The worktree's Claude Code, editor and shell settings (.claude/settings.json, "
-    ".claude/skills, .mcp.json, .vscode, .gitmodules, .zshrc and similar) are read-only "
-    "to Bash. If you change one with Edit, stage it with git add -f --sparse. A merge "
-    "or rebase commits them correctly but leaves the files on disk as they were, and "
-    "Claude Code may warn about that: check that git diff --stat against the upstream "
-    "commit lists only your changes, then go on."
+    " The Claude Code, editor and shell settings in the worktree and added directories "
+    "(.claude/settings.json, .claude/skills, .mcp.json, .vscode, .gitmodules, .zshrc and "
+    "similar) are protected. Bash cannot write them, so a merge, rebase or checkout that "
+    "changes one fails or stops half way: undo it with git merge --abort or git rebase "
+    "--abort, and say in DONE.md that a person has to do it. After the run they are put "
+    "back on disk as in the base commit, where the branch left origin/main, and new ones "
+    "are removed: that undoes your Edit or Write too. A commit that changes one is kept, "
+    "but reported for the review to accept or reject, so make one only if the ticket "
+    "asks for it."
 )
 MACOS_LIMITS = (
     " gh pr, gh api, gh run list|view|watch, glab mr, glab api and glab ci "

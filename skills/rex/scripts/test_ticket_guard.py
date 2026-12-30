@@ -5,6 +5,8 @@
 # ///
 """Ticket guardrail: launcher refusals, hook enforcement, callback fields, install."""
 
+import contextlib
+import io
 import json
 import os
 import shlex
@@ -409,6 +411,48 @@ class LauncherTests(Sandbox):
         (run_dir / "rex-run-brief.md").symlink_to(victim)
         self.assertEqual(self.launch().returncode, 0)
         self.assertEqual(victim.read_text(), "keep")
+
+    def test_a_relaunch_does_not_write_through_links_left_by_the_run(self):
+        write_record(self.home)
+        subprocess.run(
+            ["git", "init", "-q", str(self.worktree)], env=self.environment, check=True
+        )
+        self.assertEqual(self.launch().returncode, 0)
+        (old,) = (self.temporary / f"rex-{os.getuid()}").iterdir()
+        victim = self.home / "victim"
+        victim.write_text("keep")
+        (old / "git-excludes").unlink()
+        (old / "git-excludes").symlink_to(victim)
+        self.assertEqual(self.launch().returncode, 0)
+        self.assertEqual(victim.read_text(), "keep")
+        (new,) = (self.temporary / f"rex-{os.getuid()}").iterdir()
+        self.assertNotEqual(new, old)
+        # The run directory itself, which the next launch would make a write root.
+        run_dir = self.home / ".local/state/egm" / TASK
+        elsewhere = self.home / "elsewhere"
+        run_dir.rename(elsewhere)
+        run_dir.symlink_to(elsewhere)
+        self.rex_log.unlink()
+        self.assert_refused(self.launch(), 13, "is a link")
+
+    def test_a_quarantined_directory_is_refused_in_every_mode(self):
+        write_record(self.home)
+        extra = self.home / "extra"
+        extra.mkdir()
+        self.assertEqual(self.launch("--add-dir", str(extra)).returncode, 0)
+        spec = self.home / "state" / f"rex-run-{TASK}.integrity.json"
+        moved = extra.rename(self.home / "moved")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(callback.run_sandbox.restore_protected(spec), [str(extra)])
+        moved.rename(extra)
+        self.rex_log.unlink()
+        for arguments in (
+            ("--add-dir", str(extra)),
+            ("--review", "--add-dir", str(extra)),
+        ):
+            with self.subTest(arguments=arguments):
+                self.assert_refused(self.launch(*arguments), 16, "then delete")
+        self.assertEqual(self.launch().returncode, 0)
 
     def test_a_scratch_directory_that_cannot_be_made_is_refused(self):
         write_record(self.home)
@@ -957,6 +1001,10 @@ class WriteRootTests(FileToolCase):
         self.assertIn(str(self.scratch), context)
         # Where the callback and the tab closer look for them.
         self.assertIn(f"DONE.md and QUESTION.md in {self.output}", context)
+        # What happens to protected files, not the sparse checkout there once was.
+        self.assertNotIn("sparse", context)
+        self.assertIn("git rebase --abort", context)
+        self.assertIn("base commit", context)
 
     def test_unusable_roots_fail_closed(self):
         for value in ("", "x", "{}", "[]", '"/"', "[1]", '["relative"]'):
@@ -1070,6 +1118,29 @@ class CallbackTicketTests(Sandbox):
         self.assertIn("protected_path_committed", body["untrusted"])
         self.assert_suggested(body, "In Progress", reason=True)
         self.assertIn("protected_path_committed", body["status_reason"])
+
+    def test_the_finish_restores_and_a_failed_restore_is_never_done(self):
+        write_record(self.home)
+        self.leave("DONE.md")
+        spec = self.home / "run.integrity.json"
+        callback.run_sandbox.write_integrity_spec(spec, [(self.worktree, None)])
+        environment = {"GROKBOT_NO_PR": "1", "GROKBOT_INTEGRITY": str(spec)}
+        planted = self.worktree / ".mcp.json"
+        with (
+            patch.dict(os.environ, environment),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            planted.write_text("planted")
+            body = self.finish(session="a")
+            self.assertFalse(planted.exists())
+            self.assert_suggested(body, "Done")
+            self.assertNotIn("protected_restore_failed", body)
+            self.worktree.rename(self.home / "moved")
+            body = self.finish(session="b")
+        self.assertEqual(len(body["protected_restore_failed"]), 1)  # Redacted.
+        self.assertIn("protected_restore_failed", body["untrusted"])
+        self.assert_suggested(body, "In Progress", reason=True)
+        self.assertIn("protected_restore_failed", body["status_reason"])
 
     def test_no_pr_brief_suggests_done_and_otherwise_in_progress(self):
         write_record(self.home)

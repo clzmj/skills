@@ -36,6 +36,12 @@ jobs:
         run: uv run --locked --only-group dev ruff check .
       - name: Test
         run: bun run test
+      - name: Test the write sandbox on each supported Python
+        run: |
+          # The standard library's handling of links and unreadable directories differs.
+          for version in 3.11 3.12 3.13; do
+            uv run --python "$version" --script skills/rex/scripts/test_run_sandbox.py
+          done
       - name: Build public installer release
         env:
           RELEASE_VERSION: ${{ github.sha }}
