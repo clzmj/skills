@@ -8,7 +8,7 @@ Question escalation is operator-controlled: `--question-escalation on` enables i
 
 After installing or updating the Rex hooks, review the resulting hooks in the host's `/hooks` menu and re-trust the project if the host asks. The installer preserves host trust settings and does not grant trust or tool permissions.
 
-No hook opens a Rex tab or inspects shell commands. `rex-run` opens one tab per Claude run, and that tab closes once its task is done (`DONE.md` plus a clean Stop, see [Closing a finished run's tab](#closing-a-finished-runs-tab)); a plain Stop never closes a tab.
+No hook opens a Rex tab or inspects shell commands. `rex-run` opens one tab (or, with `--group` or `--beside`, one pane) per Claude run, and it closes once its task is done (`DONE.md` plus a clean Stop, see [Closing a finished run's tab](#closing-a-finished-runs-tab)); a plain Stop never closes a tab.
 
 The hooks record lifecycle events in a local session registry, deliver callbacks, guard tickets and handle questions. They never launch model tasks, approve tools, or invoke Computer Use. Claude uses native Agent/SendMessage.
 
@@ -58,6 +58,11 @@ Optional: `--model` (must be in `claude_models.toml`), `--add-dir`, `--session`,
 `--no-pr` (the brief needs no PR). `--ticket` takes `PER-7` or `https://linear.app/clzmj/issue/PER-7/...`.
 It prints `{window_id, block_id, ticket}`.
 
+Every ticketed run, reviews included, gets `COMPOSE_PROJECT_NAME`: the label in
+lowercase without dashes, so `docker compose down -v` in one worktree cannot
+wipe another's volumes. A brief with a `COMPOSE_PROJECT_NAME=...` line keeps
+rex-run from setting it. A review shares its ticket run's label, so its project too.
+
 So that no dialog stops the run, `rex-run` records trust in `~/.claude.json`
 (`$CLAUDE_CONFIG_DIR/.claude.json` if that is set) before the tab opens. Claude
 Code then applies the repository's settings, hooks included, without asking, so
@@ -89,6 +94,46 @@ say) is already trusted.
 
 The brief and `--review-output` directories are granted through `--settings`,
 which asks nothing; a `--add-dir` directory Claude Code does not know still asks.
+#### Panes: `--group` and `--beside`
+
+Without these flags each run gets its own tab. With them, related runs share a
+window that Carlos can watch at once. Dinesh passes `--group <repo>-w<wave>` for
+wave runs and `--beside <block_id>` for reviews and fixes:
+
+```sh
+rex-run --ticket PER-7 --label <task id> --role normal \
+  --worktree <dir> --brief <file> --callback dinesh --group skills-w1
+rex-run --ticket PER-7 --label <task id> --role review --review \
+  --worktree <dir> --brief <file> --callback dinesh --beside <block_id>
+```
+
+- `--group NAME` (letters, digits, `.`, `_`, `-`): the first run opens a window
+  titled `NAME`. Later runs split it: columns first, then rows under them, left
+  to right. A full window is followed by `NAME (2)`, and so on.
+- `--grid CxR` sets the most columns and rows. Precedence: `--grid`, `REX_GRID`,
+  `grid = "CxR"` in `~/.config/agent-tooling/rex-layout.toml`, then `6x3`. Pass
+  the same grid to every run of a group.
+- Each split's `--ratio` leaves the old pane one grid column (or row), so panes
+  are even once a row (or column) is full. Until then the newest pane is wider.
+- `--beside BLOCK` (the `block_id` that `rex-run` printed) splits right of that
+  block, or below it when the halves would be narrower than a grid column. It is
+  honored even in a full window, and the run joins that block's group.
+- A closed anchor falls back to the group's live panes, then to a new window. A
+  `--beside` block that is gone and belongs to no group gets its own tab.
+- Splits and new windows keep the focus where it is. Group records and locks are
+  in `~/.local/state/rex-visible/groups`.
+
+#### No leftover default shells
+
+The run is the first pane of any window `rex-run` opens. After any launch, if the
+session holds nothing but the run and untouched default shells (the `zsh ~` that
+a new session starts with), `rex-run` closes them. Untouched means: still
+labelled `shell`, running nothing, in the home folder, and showing a single
+prompt. Anything unclear is kept, and so is every shell in a session that holds
+other work. A screen that was cleared looks untouched.
+
+Shells left anywhere else are the [scheduled reaper](#scheduled-reaper)'s.
+
 Refusal exit codes: 3 task id, 4 no record, 5 invalid record, 6 other task,
 7 closed status, 8 stale, 10 ticket mismatch, 11 bad `--ticket`, 12 model,
 13 path, 14 Rex.
@@ -365,10 +410,10 @@ delivery and for the transcript's `stop_hook_summary`, which Claude Code writes
 once every Stop hook has finished. After 2 more seconds it gives up if the session
 went on (a new prompt, tool use, input request or held Stop, or a newer
 conversation record or `hook_blocking_error`) or if a Stop hook stopped Claude
-with `continue: false`. It then closes the window holding `REX_BLOCK` only if that
-block is alone in it and the window is neither `home` nor the session's last,
-checking the session and files once more right before. A turn starts at most one
-closer.
+with `continue: false`. It then closes `REX_BLOCK` alone, never in a window named
+`home`, checking the session and files once more right before. Panes beside it
+stay. When that leaves the session with no block at all, detached ones included,
+the session is killed too. A turn starts at most one closer.
 
 Each decision for an opted-in root's Stop or `idle_prompt` release is a receipt,
 `autoclose_closed` or `autoclose_skipped` with a `reason`: `not_root` (shared

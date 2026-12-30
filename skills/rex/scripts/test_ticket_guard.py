@@ -284,6 +284,20 @@ class LauncherTests(Sandbox):
             self.assertNotIn(flag, arguments)
         self.assertNotIn("GROKBOT_REVIEW_OUTPUT", environment)
 
+    def test_each_ticketed_run_gets_its_own_compose_project(self):
+        write_record(self.home)
+        script = self.home / "state" / f"rex-run-{TASK}.sh"
+        for brief, exported in (
+            ("do it", True),
+            ("The COMPOSE_PROJECT_NAME variable matters.", True),
+            ("export COMPOSE_PROJECT_NAME=shared\n", False),
+        ):
+            with self.subTest(brief=brief):
+                self.brief.write_text(brief)
+                self.assertEqual(self.launch().returncode, 0)
+                line = "export COMPOSE_PROJECT_NAME=demotask\n"
+                self.assertEqual(line in script.read_text(), exported)
+
     def test_review_and_no_pr_and_model_override(self):
         write_record(self.home)
         result = self.launch("--review", "--no-pr", model="opus")
