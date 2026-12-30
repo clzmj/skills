@@ -73,6 +73,9 @@ class ReaperScheduleTests(unittest.TestCase):
             str(home / ".local/share/agent-tooling/rex/reap_blocks.py"),
         )
         self.assertIn("PATH", agent["EnvironmentVariables"])
+        errors = Path(agent["StandardErrorPath"])
+        self.assertEqual(errors, home / ".local/state/rex/reaper.err.log")
+        self.assertTrue(errors.parent.is_dir())
         self.assertIn(str(path), first)
         self.assertEqual(second, [])
 

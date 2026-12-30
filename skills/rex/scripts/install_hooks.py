@@ -43,6 +43,7 @@ RETIRED_BLOCK = "rex-visible"
 REAPER_UNIT = "rex-reaper"
 REAPER_LABEL = "com.clzmj.rex-reaper"
 REAPER_MINUTES = 10
+REAPER_ERRORS = ".local/state/rex/reaper.err.log"
 
 
 class QuestionEscalation(StrEnum):
@@ -476,6 +477,8 @@ def reaper_files(home, runtime, uv):
             "ProgramArguments": words,
             "EnvironmentVariables": {"PATH": search},
             "StartInterval": REAPER_MINUTES * 60,
+            # launchd discards stderr otherwise; the folder is made by install().
+            "StandardErrorPath": str(home / REAPER_ERRORS),
         }
         path = home / "Library/LaunchAgents" / f"{REAPER_LABEL}.plist"
         return {path: plistlib.dumps(agent).decode()}
@@ -598,6 +601,7 @@ def install(
     if "claude-code" in agents and install_launcher(home, runtime, uv):
         changed.append(str(home / ".local/bin/rex-run"))
     if "claude-code" in agents:
+        (home / REAPER_ERRORS).parent.mkdir(parents=True, exist_ok=True)
         for path, content in reaper_files(home, runtime, uv).items():
             if write(path, content):
                 changed.append(str(path))

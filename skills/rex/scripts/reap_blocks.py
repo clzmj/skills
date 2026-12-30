@@ -3,10 +3,11 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Close the Rex blocks of finished rex-run runs, and sessions left empty.
+"""Close the Rex blocks of finished rex-run runs, and sessions that empties.
 
-Only a block with a run record is ever touched, and every doubt keeps it.
-Meant for a timer; safe to run by hand. --dry-run changes nothing.
+Without a run record only an idle default zsh shell in the home folder, or a
+window with no block, is closed. Every doubt keeps. Meant for a timer; safe to
+run by hand. --dry-run changes nothing.
 """
 
 import argparse
@@ -15,7 +16,9 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -31,6 +34,12 @@ __all__ = ["RunKind", "RunRecord", "save_record"]
 
 IDLE_SECONDS = 30 * 60  # For runs that no ticket or PR can finish.
 DONE_IDLE_SECONDS = 10 * 60  # A ticket run's last reply may still be being read.
+ORPHAN_IDLE_SECONDS = 60 * 60  # No input or output on an unrecorded shell.
+SHELL_FLAVOR = "com.superlogical.terminal.shell"
+SHELL_LABEL = "shell"  # Rex's default: a renamed block is somebody's.
+# A whole line that is only a prompt: anything typed after it, a continuation
+# prompt or an unknown theme does not match, and keeps the shell.
+BARE_PROMPT = re.compile(r"[▲❯]|(?:(?:[\w.-]+@[\w.-]+ ~ |[\w.-]+)?%)")
 LINEAR_API = "https://api.linear.app/graphql"
 LINEAR_KEY_ENV = "LINEAR_API_KEY"
 LINEAR_CLOSED = ("completed", "canceled")  # Workflow state types.
@@ -75,6 +84,12 @@ class Reason(StrEnum):
     WORK_OPEN = "work_open"
     LOOKUP_FAILED = "lookup_failed"
     TOO_RECENT = "too_recent"
+    ORPHAN = "orphan_shell"
+    EMPTY_WINDOW = "empty_window"
+    NOT_DEFAULT_SHELL = "not_default_shell"
+    FOREGROUND_JOB = "foreground_job"
+    NOT_HOME = "not_home"
+    BACKGROUND_JOBS = "background_jobs"
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +138,35 @@ def decide(facts: Facts) -> Verdict:
     return keep(Reason.WORK_OPEN)
 
 
+def shell_process(process: dict[str, Any]) -> Reason:
+    """ORPHAN when the default login zsh itself holds the terminal, at home."""
+    child, foreground = process.get("child"), process.get("foreground")
+    if process.get("last_exit") or not child or not foreground:
+        return Reason.UNREADABLE
+    if child.get("name") != "zsh" or child.get("argv0") != "-zsh":
+        return Reason.NOT_DEFAULT_SHELL
+    if foreground.get("pid") != child.get("pid"):
+        return Reason.FOREGROUND_JOB
+    home = process.get("home")
+    if not home or foreground.get("cwd") != home:
+        return Reason.NOT_HOME
+    return Reason.ORPHAN
+
+
+def decide_shell(jobs: bool | None, text: str, idle_seconds: float | None) -> Verdict:
+    """For an idle default shell; jobs is None when the processes could not be read."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if jobs is None:
+        return Verdict(False, Reason.UNREADABLE)
+    if jobs:
+        return Verdict(False, Reason.BACKGROUND_JOBS)
+    if not lines or not BARE_PROMPT.fullmatch(lines[-1]):
+        return Verdict(False, Reason.UNSENT)
+    if idle_seconds is None or idle_seconds < ORPHAN_IDLE_SECONDS:
+        return Verdict(False, Reason.TOO_RECENT)
+    return Verdict(True, Reason.ORPHAN)
+
+
 # --- The pane ----------------------------------------------------------------
 
 VT = re.compile(
@@ -131,6 +175,7 @@ VT = re.compile(
 BUSY_FOOTER = re.compile(
     r"esc to interrupt|to manage|…"  # "…": a cut footer may hide a count.
     r"|\b\d+ +(?:local +|background +)?(?:shell|agent|task|monitor|workflow)"
+    r"|· *\d+ +[^\W\d]"  # A count of anything else: labels change.
 )
 RULE = "─" * 6
 
@@ -158,20 +203,25 @@ def screen_lines(screen: str) -> list[list[tuple[str, bool]]]:
         elif command == "C":
             lines[-1] += [(" ", False)] * int(parameters or 1)
         elif command == "m":
-            codes = [int(c or 0) for c in re.split("[;:]", parameters) if c != "?"]
+            codes = [c for c in parameters.split(";") if c != "?"]
             while codes:
-                code = codes.pop(0)
-                if code == 0:
+                # A colon joins a code to its own arguments, as in "4:2".
+                head, *joined = codes.pop(0).split(":")
+                code = int(head or 0)
+                if joined:
+                    if code == 38:
+                        grayed = gray([int(c) for c in joined if c])
+                elif code == 0:
                     faint = grayed = False
                 elif code == 2:
                     faint = True
                 elif code == 22:
                     faint = False
-                elif code == 38:
-                    grayed = gray(codes)
-                    del codes[: 4 if codes[:1] == [2] else 2]
-                elif code == 48:
-                    del codes[: 4 if codes[:1] == [2] else 2]
+                elif code in (38, 48, 58):  # Foreground, background, underline.
+                    size = 4 if codes[:1] == ["2"] else 2
+                    if code == 38:
+                        grayed = gray([int(c or 0) for c in codes[:size]])
+                    del codes[:size]
                 elif code == 90:
                     grayed = True
                 elif 30 <= code <= 39 or 91 <= code <= 97:
@@ -215,20 +265,93 @@ def pane_state(process: dict[str, Any], screen: str) -> PaneState:
     return input_state(screen)
 
 
-def read_pane(session: str, block: str) -> PaneState:
+def capture(session: str, block: str, *options: str) -> str:
+    """The screen and scrollback."""
     where = ["-s", session, "-b", block]
-    process = rex.rex_json(["block", "call", *where, "process"])
-    capture = subprocess.run(
-        [*rex.rex_cli(), "block", "capture", *where, "--format", "vt", "--trim"],
+    return subprocess.run(
+        [*rex.rex_cli(), "block", "capture", *where, "--trim", *options],
         capture_output=True,
         text=True,
         errors="replace",
         check=True,
+    ).stdout
+
+
+def read_process(session: str, block: str) -> dict[str, Any]:
+    return rex.rex_json(["block", "call", "-s", session, "-b", block, "process"])
+
+
+def read_pane(session: str, block: str) -> PaneState:
+    process = read_process(session, block)
+    return pane_state(process, capture(session, block, "--format", "vt"))
+
+
+def terminal(pid: int) -> tuple[bool, float] | None:
+    """Whether anything else uses the shell's terminal, and its idle seconds."""
+    table = subprocess.run(
+        ["ps", "-A", "-o", "pid=,ppid=,tty="],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=True,
     )
-    return pane_state(process, capture.stdout)
+    rows = [line.split() for line in table.stdout.splitlines()]
+    rows = [(int(row[0]), int(row[1]), row[2]) for row in rows if len(row) == 3]
+    tty = next((tty for found, _, tty in rows if found == pid), "?")
+    if tty.startswith("?"):
+        return None
+    # Children are its jobs, stopped ones too; the terminal catches disowned ones.
+    jobs = any(
+        parent == pid or (other == tty and found != pid)
+        for found, parent, other in rows
+    )
+    status = (Path("/dev") / tty).stat()  # Read and written: typed and printed.
+    return jobs, time.time() - max(status.st_atime, status.st_mtime)
+
+
+def observe_shell(session: str, block: str) -> Verdict:
+    local = rex.rex_json(["block", "ls", "-s", session, "--local", "--json"])
+    # ps only sees this host, and a custom label or flavor is not a default shell.
+    if not any(
+        found["block_id"] == block
+        and found.get("flavor") == SHELL_FLAVOR
+        and found.get("label") == SHELL_LABEL
+        for found in local["blocks"]
+    ):
+        return Verdict(False, Reason.NOT_DEFAULT_SHELL)
+    process = read_process(session, block)
+    if (reason := shell_process(process)) != Reason.ORPHAN:
+        return Verdict(False, reason)
+    found = terminal(process["child"]["pid"])
+    if not found:
+        return Verdict(False, Reason.UNREADABLE)
+    jobs, idle = found
+    return decide_shell(jobs, capture(session, block), idle)
 
 
 # --- Lookups ------------------------------------------------------------------
+
+# Host characters only: ssh config can hand the host to a shell ("Match exec %h").
+SSH_ORIGIN = re.compile(
+    r"(?:ssh://(?:[^@/]+@)?|[^@/:]+@)([A-Za-z0-9_][\w.-]*)(?=[:/]|$)"
+)
+
+
+def origin_host(origin: str) -> str:
+    """The origin URL, or for SSH the real host behind a ~/.ssh/config alias."""
+    if not (found := SSH_ORIGIN.match(origin)):
+        return origin
+    # -G prints the resolved configuration and does not connect.
+    result = subprocess.run(
+        ["ssh", "-G", found[1]],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=True,
+        stdin=subprocess.DEVNULL,
+    )
+    settings = dict(line.partition(" ")[::2] for line in result.stdout.splitlines())
+    return settings["hostname"]
 
 
 def linear_state(ticket: str) -> WorkState | None:
@@ -266,11 +389,12 @@ def pr_state(record: RunRecord) -> WorkState | None:
         )
         if branch != record.branch:
             return None
-        if "github.com" in origin:
+        host = origin_host(origin)
+        if "github.com" in host:
             command = ["gh", "pr", "list", "--head", branch, "--state", "all"]
             command += ["--json", "state,headRefOid"]
             head_key = "headRefOid"
-        elif "gitlab.com" in origin:
+        elif "gitlab.com" in host:
             command = ["glab", "mr", "list", "--all", "--source-branch", branch]
             command += ["-F", "json"]
             head_key = "sha"
@@ -330,12 +454,16 @@ def question_waiting(record: RunRecord) -> bool:
 
 def observe(record: RunRecord, session: str, work: WorkState) -> Facts:
     rows = callback.block_sessions(record.block_id)
+    pane = read_pane(session, record.block_id)
     # The block's own session has its parent, if any, elsewhere: a run can launch a run.
     keys = {row["key"] for row in rows}
-    finished = any(row["parent"] not in keys for row in rows) and all(
+    roots = [row for row in rows if row["parent"] not in keys]
+    # An exited pane runs nothing, so a child row left unfinished there is stale.
+    # On a live pane it may still be working: it keeps the block.
+    finished = bool(roots) and all(
         row["status"] in (callback.Status.COMPLETED, callback.Status.ENDED)
         and "held" not in row
-        for row in rows
+        for row in (roots if pane == PaneState.EXITED else rows)
     )
     try:
         last = max(datetime.fromisoformat(row["updated_at"]) for row in rows)
@@ -346,7 +474,7 @@ def observe(record: RunRecord, session: str, work: WorkState) -> Facts:
         record=record,
         finished=finished,
         question=question_waiting(record),
-        pane=read_pane(session, record.block_id),
+        pane=pane,
         work=work,
         idle_seconds=idle,
     )
@@ -373,26 +501,21 @@ def command(*arguments: str) -> None:
     )
 
 
-def reap(record: RunRecord, session: str, dry_run: bool) -> None:
-    name = f"{record.block_id} {record.ticket_id or record.task_id}"
-    facts = observe(record, session, WorkState.NOT_DONE)
-    # Lookups only for a block that could close: they cost network calls.
-    if decide(replace(facts, work=WorkState.DONE)).close:
-        facts = replace(facts, work=work_state(record))
-    verdict = decide(facts)
-    if verdict.close and not dry_run:
-        # Looked at again, as close to the close as it gets: lookups take a while.
-        verdict = decide(observe(record, session, facts.work))
-    if not verdict.close:
-        print(f"keep {name} {verdict.reason}")
-        return
-    if dry_run:
-        print(f"would close {name} {verdict.reason}")
-        return
-    command("block", "close", "-s", session, record.block_id)
-    log(f"closed {name} {verdict.reason}")
-    print(f"closed {name} {verdict.reason}")
-    record_path(record.block_id).unlink(missing_ok=True)
+def save_scrollback(session: str, block: str) -> None:
+    """Kept for after the close. Owner-only: a terminal may show private output."""
+    folder = Path.home() / ".local/state/rex/reaped"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder.chmod(0o700)
+    text = capture(session, block)
+    path = folder / f"{block.removeprefix('block:')}.txt"
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w") as stream:
+        os.fchmod(descriptor, 0o600)
+        stream.write(text)
+
+
+def remove_emptied(session: str, name: str) -> None:
+    """Only ever called right after our own close."""
     try:
         sessions = rex.rex_json(["ls", "--json"])["sessions"]
         if session in {s["session_id"] for s in sessions} and not block_ids(session):
@@ -403,6 +526,100 @@ def reap(record: RunRecord, session: str, dry_run: bool) -> None:
         log(f"could not remove {session} after {name}")
 
 
+def settle(
+    name: str,
+    verdict: Verdict,
+    recheck: Callable[[], Verdict],
+    close: tuple[str, ...],
+    session: str,
+    dry_run: bool,
+    block: str | None = None,
+) -> bool:
+    """Act on a verdict; whether the close happened."""
+    if verdict.close and not dry_run:
+        if block:
+            save_scrollback(session, block)
+        # Looked at again, as close to the close as it gets: lookups take a while.
+        verdict = recheck()
+    if not verdict.close:
+        print(f"keep {name} {verdict.reason}")
+        return False
+    if dry_run:
+        print(f"would close {name} {verdict.reason}")
+        return False
+    # Logged first: a close can take effect and still report failure.
+    log(f"closing {name} {verdict.reason}")
+    try:
+        command(*close)
+    except (OSError, subprocess.SubprocessError) as error:
+        log(f"could not close {name}: {type(error).__name__}")
+        raise
+    log(f"closed {name} {verdict.reason}")
+    print(f"closed {name} {verdict.reason}")
+    return True
+
+
+def reap(record: RunRecord, session: str, dry_run: bool) -> None:
+    name = f"{record.block_id} {record.ticket_id or record.task_id}"
+    facts = observe(record, session, WorkState.NOT_DONE)
+    # Lookups only for a block that could close: they cost network calls.
+    if decide(replace(facts, work=WorkState.DONE)).close:
+        facts = replace(facts, work=work_state(record))
+    if settle(
+        name,
+        decide(facts),
+        lambda: decide(observe(record, session, facts.work)),
+        ("block", "close", "-s", session, record.block_id),
+        session,
+        dry_run,
+        record.block_id,
+    ):
+        record_path(record.block_id).unlink(missing_ok=True)
+        remove_emptied(session, name)
+
+
+def reap_shell(block: str, session: str, dry_run: bool) -> None:
+    name = f"{block} orphan"
+    if settle(
+        name,
+        observe_shell(session, block),
+        lambda: observe_shell(session, block),
+        ("block", "close", "-s", session, block),
+        session,
+        dry_run,
+        block,
+    ):
+        remove_emptied(session, name)
+
+
+def empty_windows(session: str) -> list[str]:
+    """Windows that neither their layers nor the block list put anything in."""
+    windows = rex.rex_json(["window", "ls", "-s", session, "--json"])["windows"]
+    blocks = rex.rex_json(["block", "ls", "-s", session, "--json"])["blocks"]
+    used = {block.get("window_id") for block in blocks}
+    return [
+        window["window_id"]
+        for window in windows
+        if window["window_id"] not in used
+        and not any(layer["blocks"] for layer in window["layers"])
+    ]
+
+
+def reap_window(window: str, session: str, dry_run: bool) -> None:
+    def look() -> Verdict:
+        return Verdict(window in empty_windows(session), Reason.EMPTY_WINDOW)
+
+    if settle(
+        window,
+        Verdict(True, Reason.EMPTY_WINDOW),
+        look,
+        ("window", "close", "-s", session, window),
+        session,
+        dry_run,
+    ):
+        remove_emptied(session, window)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -410,8 +627,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     records = load_records()
-    if not records:
-        return 0
     failures = (OSError, RuntimeError, ValueError, KeyError, TypeError)
     failures += (subprocess.SubprocessError, callback.sqlite3.Error)
     try:
@@ -434,6 +649,21 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"keep {record.block_id} error {type(error).__name__}")
         elif complete and not args.dry_run:
             record_path(record.block_id).unlink(missing_ok=True)  # Closed by hand.
+    for session in sessions:
+        try:
+            unrecorded = [b for b in block_ids(session) if not record_path(b).exists()]
+            windows = empty_windows(session)
+        except failures as error:
+            print(f"keep {session} error {type(error).__name__}")
+            continue
+        targets: list[tuple[Callable[[str, str, bool], None], str]]
+        targets = [(reap_shell, block) for block in unrecorded]
+        targets += [(reap_window, window) for window in windows]
+        for act, target in targets:
+            try:
+                act(target, session, args.dry_run)
+            except failures as error:
+                print(f"keep {target} error {type(error).__name__}")
     return 0
 
 

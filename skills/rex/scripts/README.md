@@ -381,35 +381,69 @@ A kept tab is not retried by `retry`; the reaper below may still close it.
 
 ### Scheduled reaper
 
-`reap_blocks.py` closes the tabs the closer above leaves behind, then removes a
-Rex session once it holds no block. It runs every 10 minutes: a systemd user
-timer (`rex-reaper.timer`), or on macOS the launchd agent `com.clzmj.rex-reaper`.
-`install_hooks.py` writes and loads it when `--agents` includes `claude-code`.
+`reap_blocks.py` closes the tabs the closer above leaves behind. When one of its
+own closes leaves a Rex session with no block, it removes that session too. It
+tries once: a session whose removal failed, or that was emptied some other way,
+stays until you remove it.
+
+It runs every 10 minutes: a systemd user timer (`rex-reaper.timer`), or on macOS the launchd agent
+`com.clzmj.rex-reaper`. `install_hooks.py` writes and loads it when `--agents` includes `claude-code`.
 
 ```sh
 uv run --script ~/.local/share/agent-tooling/rex/reap_blocks.py --dry-run  # what and why
 ```
 
-It only touches blocks with a run record, which `rex-run` writes to
-`~/.local/state/rex-visible/runs/`. Tabs opened by hand, and by a `rex-run` older
-than the reaper, have none and stay. A block closes only when all of these hold:
+`rex-run` writes a run record to `~/.local/state/rex-visible/runs/`. Without one,
+only [orphan shells and empty windows](#orphan-shells-and-empty-windows) close. A
+block with a record closes only when all of these hold:
 
 - Every session the callback recorded on it is completed or ended, and no
-  `QUESTION.md` was written since launch.
+  `QUESTION.md` was written since launch. Once the pane has exited only the run's
+  own session counts. On a live pane a subagent row stuck at running, waiting or
+  failed keeps the tab, because it cannot be told from one still working: close
+  that tab by hand.
 - The pane has exited, or shows Claude Code's input box, empty or with only its
-  gray suggestion, and a one-line footer naming no running shell, agent, task or
-  monitor. Anything else, permission prompts included, is kept.
+  gray suggestion, and a one-line footer naming no running or counted work.
+  Anything else, permission prompts included, is kept.
 - A ticket run: the Linear ticket is Done or Canceled, or the PR/MR of the branch
   checked out at launch is merged or closed at the worktree's current head, with
   none open, and the run has been idle for 10 minutes. A review or unticketed
   run: idle for 30 minutes.
 
 A failed lookup keeps the block. PR/MR state comes from the host's `gh` or `glab`
-login, so a removed worktree or a run launched on the default branch has none.
-Linear is asked only when `LINEAR_API_KEY` is in the reaper's environment; no
-installer sets it, and without it a closed ticket alone closes nothing.
+login (SSH host aliases are resolved with `ssh -G`), so a removed worktree or a
+run launched on the default branch has none.
 
-Each close is logged to `~/.local/state/rex/reaper.log`. To stop the reaper:
+**PR/MR state is the signal for finished tickets.** The hosts have no
+`LINEAR_API_KEY`, by design, so a ticket that is Done with no merged or closed
+PR/MR closes nothing. The reaper asks Linear only if that variable is set.
+
+#### Orphan shells and empty windows
+
+A block with no run record closes only when it is an idle default shell, all of:
+
+- A terminal block on the server's own host, still labelled `shell`.
+- The login `zsh` itself in the foreground, in the home folder.
+- No other process is its child or uses its terminal, so no background, stopped
+  or disowned job.
+- The last line is a bare prompt (`▲`, `❯`, or a `%` prompt), so nothing is typed.
+  Other prompt themes are kept.
+- Nothing read or written on its terminal for 60 minutes.
+
+A `ctrl` window gets no special treatment: its shell goes by the same rules, so a
+running command or job keeps it. A window holding no block is closed at once. A
+session that already has no block or window is left alone.
+
+#### What is kept of a closed tab
+
+Before any block closes, its screen and scrollback are saved to
+`~/.local/state/rex/reaped/<block>.txt`, readable by the owner only because
+terminals can show private output. If saving fails the block stays. Nothing
+prunes that folder.
+
+Each close is logged to `~/.local/state/rex/reaper.log`, as `closing` before the
+attempt and `closed` after it, or `could not close` with the error. On macOS errors go to `reaper.err.log` beside it;
+on Linux to the journal (`journalctl --user -u rex-reaper`). To stop the reaper:
 `systemctl --user disable --now rex-reaper.timer`, or on macOS
 `launchctl bootout gui/$(id -u)/com.clzmj.rex-reaper` and delete the plist from
 `~/Library/LaunchAgents`. Reinstalling turns it on again. On Linux the timer only

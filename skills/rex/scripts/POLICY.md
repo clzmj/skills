@@ -20,7 +20,7 @@ Keep the ordinary sandbox and approval flow. If Rex socket access is denied, req
 
 ## Run tabs
 
-A `rex-run` tab runs one Claude session for one task. When the task is truly done, write `DONE.md` in the run directory and stop: `DONE.md` plus a clean Stop closes that run's own tab. A tab is never closed on a plain Stop, with background work or a scheduled wakeup still live, or with a `QUESTION.md` next to `DONE.md`. A scheduled reaper closes the rest, review tabs included. See "Closing a finished run's tab" and "Scheduled reaper" in [README.md](README.md).
+A `rex-run` tab runs one Claude session for one task. When the task is truly done, write `DONE.md` in the run directory and stop: `DONE.md` plus a clean Stop closes that run's own tab. A tab is never closed on a plain Stop, with background work or a scheduled wakeup still live, or with a `QUESTION.md` next to `DONE.md`. A scheduled reaper closes the rest, review tabs included, and shells left idle in the home folder. See "Closing a finished run's tab" and "Scheduled reaper" in [README.md](README.md).
 
 ## Reviewer runs
 

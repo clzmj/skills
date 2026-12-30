@@ -5,6 +5,7 @@
 # ///
 """The reaper's decision, pane reading, and its CLI against fake rex and gh."""
 
+import io
 import json
 import os
 import sqlite3
@@ -55,6 +56,15 @@ class PaneTests(unittest.TestCase):
         second_line = screen("").replace("❯\xa0", "❯\xa0\r\n  more")
         self.assertEqual(self.state(second_line), reap.PaneState.UNSENT)
 
+    def test_underline_codes_do_not_turn_typed_text_into_a_suggestion(self):
+        for style in ("\x1b[58;2;1;2;3m", "\x1b[4:2m", "\x1b[58:2::1:2:3m"):
+            with self.subTest(style=style):
+                self.assertEqual(
+                    self.state(screen(f"{style}typed")), reap.PaneState.UNSENT
+                )
+        colon_gray = "\x1b[38:2::95:95:95mTry x\x1b[0m"
+        self.assertEqual(self.state(screen(colon_gray)), reap.PaneState.IDLE)
+
     def test_running_work_is_busy(self):
         for extra in (
             "· esc to interrupt",
@@ -63,6 +73,9 @@ class PaneTests(unittest.TestCase):
             "· 1 background task",
             "· 1 monitor",
             "· 1 sh…",
+            "· 1 teammate",
+            "· 1 remote agent",
+            "· 3 crons",
         ):
             with self.subTest(extra=extra):
                 text = screen(footer=f"{FOOTER} {extra}")
@@ -102,6 +115,43 @@ CLOSABLE = reap.Facts(
     work=reap.WorkState.DONE,
     idle_seconds=600.0,
 )
+
+
+class OriginTests(unittest.TestCase):
+    def test_a_host_ssh_config_could_hand_to_a_shell_is_not_resolved(self):
+        for origin in ("git@$(id):o/r.git", "git@-oX:o/r", "ssh://git@a;b/o/r"):
+            with self.subTest(origin=origin):
+                with patch.object(reap.subprocess, "run") as run:
+                    self.assertEqual(reap.origin_host(origin), origin)
+                run.assert_not_called()
+
+
+class LinearTests(unittest.TestCase):
+    def lookup(self, answer):
+        with (
+            patch.dict(os.environ, {reap.LINEAR_KEY_ENV: "fake"}),
+            patch.object(reap.urllib.request, "urlopen", side_effect=answer),
+        ):
+            return reap.linear_state("PER-9")
+
+    def test_workflow_state_types(self):
+        for kind, expected in (
+            ("completed", reap.WorkState.DONE),
+            ("canceled", reap.WorkState.DONE),
+            ("started", reap.WorkState.NOT_DONE),
+        ):
+            body = {"data": {"issue": {"state": {"type": kind}}}}
+            with self.subTest(kind=kind):
+                answer = [io.BytesIO(json.dumps(body).encode())]
+                self.assertEqual(self.lookup(answer), expected)
+
+    def test_failures_are_unknown(self):
+        for answer in ([OSError()], [io.BytesIO(b'{"errors": []}')]):
+            self.assertEqual(self.lookup(answer), reap.WorkState.UNKNOWN)
+
+    def test_without_a_key_it_is_not_asked(self):
+        with patch.dict(os.environ, clear=True):
+            self.assertIsNone(reap.linear_state("PER-9"))
 
 
 class DecideTests(unittest.TestCase):
@@ -151,6 +201,50 @@ class DecideTests(unittest.TestCase):
             )
 
 
+def shell(cwd="/home/u", argv0="-zsh", pid=100, foreground=None, name="zsh"):
+    child = {"pid": pid, "name": name, "argv0": argv0, "cwd": cwd}
+    return {
+        "last_exit": None,
+        "child": child,
+        "foreground": foreground or child,
+        "home": "/home/u",
+    }
+
+
+class ShellTests(unittest.TestCase):
+    def test_only_an_idle_default_zsh_at_home_qualifies(self):
+        job = {"pid": 101, "name": "btm", "argv0": "btm", "cwd": "/home/u"}
+        for process, expected in (
+            (shell(), reap.Reason.ORPHAN),
+            (shell(foreground=job), reap.Reason.FOREGROUND_JOB),
+            (shell(cwd="/home/u/project"), reap.Reason.NOT_HOME),
+            (shell(name="bash", argv0="bash"), reap.Reason.NOT_DEFAULT_SHELL),
+            (shell(argv0="zsh"), reap.Reason.NOT_DEFAULT_SHELL),
+            (CLAUDE, reap.Reason.NOT_DEFAULT_SHELL),
+            (EXITED, reap.Reason.UNREADABLE),
+            ({}, reap.Reason.UNREADABLE),
+        ):
+            with self.subTest(process=process):
+                self.assertEqual(reap.shell_process(process), expected)
+
+    def test_jobs_input_and_idle_time(self):
+        def check(reason, jobs=False, text="~\n▲ \n", idle=3600.0):
+            verdict = reap.decide_shell(jobs, text, idle)
+            self.assertEqual(
+                (verdict.close, verdict.reason),
+                (reason == reap.Reason.ORPHAN, reason),
+            )
+
+        for text in ("~\n▲ \n", "❯\n", "host% \n", "u@host ~ % \n\n"):
+            check(reap.Reason.ORPHAN, text=text)
+        for text in ("▲ rm -rf x\n", "▲ echo \\\nquote>\n", "bck-i-search: _\n", ""):
+            check(reap.Reason.UNSENT, text=text)
+        check(reap.Reason.BACKGROUND_JOBS, jobs=True)
+        check(reap.Reason.UNREADABLE, jobs=None)
+        check(reap.Reason.TOO_RECENT, idle=3599.0)
+        check(reap.Reason.TOO_RECENT, idle=None)
+
+
 FAKE_REX = """
 import json, os, pathlib, sys
 root = pathlib.Path(os.environ["FAKE"])
@@ -165,7 +259,21 @@ def session():
 if args[:2] == ["ls", "--json"]:
     print(json.dumps({"sessions": [{"session_id": s} for s in world]}))
 elif args[:2] == ["block", "ls"]:
-    print(json.dumps({"blocks": [{"block_id": b} for b in world[session()]]}))
+    blocks = [
+        {
+            "block_id": b,
+            "label": pane.get("label", "shell"),
+            "flavor": "com.superlogical.terminal.shell",
+            "window_id": "window:" + b,
+        }
+        for b, pane in world[session()].items()
+        if not ("--local" in args and pane.get("remote"))
+    ]
+    print(json.dumps({"blocks": blocks}))
+elif args[:2] == ["window", "ls"]:
+    path = root / "windows.json"
+    windows = json.loads(path.read_text()) if path.exists() else {}
+    print(json.dumps({"windows": windows.get(session(), [])}))
 elif args[:2] == ["block", "call"]:
     print(json.dumps(world[session()][args[args.index("-b") + 1]]["process"]))
 elif args[:2] == ["block", "capture"]:
@@ -173,11 +281,28 @@ elif args[:2] == ["block", "capture"]:
 else:
     with (root / "calls").open("a") as calls:
         calls.write(" ".join(args) + "\\n")
+    if args[:2] == ["block", "close"] and (root / "close-fails").exists():
+        del world[session()][args[-1]]
+        save()
+        sys.exit("timed out")
     if args[:2] == ["block", "close"]:
         del world[session()][args[-1]]
     elif args[:2] == ["session", "kill"]:
         del world[args[2]]
+    elif args[:2] == ["window", "close"]:
+        path = root / "windows.json"
+        windows = json.loads(path.read_text())
+        windows[session()] = [
+            w for w in windows[session()] if w["window_id"] != args[-1]
+        ]
+        path.write_text(json.dumps(windows))
     save()
+"""
+
+FAKE_PS = """
+import os, pathlib
+path = pathlib.Path(os.environ["FAKE"]) / "ps.txt"
+print(path.read_text() if path.exists() else "")
 """
 
 FAKE_GH = """
@@ -189,12 +314,32 @@ print(answer.read_text())
 """
 
 
+FAKE_GLAB = """
+import os, pathlib
+print((pathlib.Path(os.environ["FAKE"]) / "glab.json").read_text())
+"""
+
+# `ssh -G <host>` prints the resolved configuration without connecting.
+FAKE_SSH = """
+import sys
+aliases = {"hub-work": "github.com", "lab-work": "gitlab.com"}
+host = sys.argv[-1]
+print(f"user git\\nhostname {aliases.get(host, host)}\\nport 22")
+"""
+
+
 class CliTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
-        for name, source in (("rex", FAKE_REX), ("gh", FAKE_GH)):
+        for name, source in (
+            ("rex", FAKE_REX),
+            ("gh", FAKE_GH),
+            ("glab", FAKE_GLAB),
+            ("ssh", FAKE_SSH),
+            ("ps", FAKE_PS),
+        ):
             fake = self.root / "bin" / name
             fake.parent.mkdir(exist_ok=True)
             fake.write_text(f"#!{sys.executable}\n{textwrap.dedent(source)}")
@@ -326,7 +471,7 @@ class CliTests(unittest.TestCase):
         output = self.run_reaper("--dry-run")
         self.assertIn("would close block:done PER-9 work_done", output)
         self.assertIn("keep block:typing PER-9 unsent_text", output)
-        self.assertNotIn("block:shell", output)
+        self.assertIn("keep block:shell orphan not_default_shell", output)
         self.assertEqual(self.calls(), [])
         self.assertFalse(self.log.exists())
 
@@ -345,7 +490,7 @@ class CliTests(unittest.TestCase):
             ],
         )
         self.assertIn("block:alone PER-9 work_done", self.log.read_text())
-        self.calls_file = (self.root / "calls").unlink()
+        (self.root / "calls").unlink()
         self.world = json.loads((self.root / "world.json").read_text())
         self.run_reaper()  # Idempotent.
         self.assertEqual(self.calls(), [])
@@ -364,6 +509,139 @@ class CliTests(unittest.TestCase):
         self.pr("MERGED", head="0" * 40)  # An older PR of a reused branch name.
         self.assertIn("work_open", self.run_reaper())
         self.assertEqual(self.calls(), [])
+
+    def test_a_close_that_errors_is_still_logged(self):
+        self.pr("MERGED")
+        self.block("done")
+        (self.root / "close-fails").touch()
+        self.assertIn("keep block:done error", self.run_reaper())
+        self.assertIn("closing block:done PER-9 work_done", self.log.read_text())
+        self.assertIn("could not close block:done PER-9", self.log.read_text())
+
+    def test_scrollback_is_saved_privately_before_a_close(self):
+        self.pr("MERGED")
+        self.block("done")
+        self.run_reaper()
+        saved = self.root / ".local/state/rex/reaped/done.txt"
+        self.assertIn("● done", saved.read_text())
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(saved.parent.stat().st_mode & 0o777, 0o700)
+
+    def test_a_block_whose_scrollback_cannot_be_saved_is_kept(self):
+        self.pr("MERGED")
+        self.block("done")
+        folder = self.root / ".local/state/rex"
+        folder.mkdir(parents=True)
+        (folder / "reaped").write_text("in the way")
+        self.assertIn("keep block:done error", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+
+    def orphan(self, name, session="s1", *, idle=7200, jobs="", **pane):
+        """An unrecorded shell block with its own fake terminal."""
+        pid = 100 + len(self.world.get(session, {})) + 10 * len(self.world)
+        tty = self.root / f"tty-{name}"
+        tty.touch()
+        then = time.time() - idle
+        os.utime(tty, (then, then))
+        self.world.setdefault(session, {})[f"block:{name}"] = {
+            "process": shell(pid=pid),
+            "screen": "~\n▲ \n",
+            **pane,
+        }
+        with (self.root / "ps.txt").open("a") as table:
+            table.write(f"{pid} 1 {tty}\n{jobs.format(pid=pid, tty=tty)}")
+
+    def test_idle_orphan_shells_are_reaped_and_others_kept(self):
+        self.orphan("idle")
+        self.orphan("typing", "s2", screen="▲ deploy\n")
+        self.orphan("background", "s2", jobs="900 {pid} {tty}\n")
+        self.orphan("disowned", "s2", jobs="901 1 {tty}\n")
+        self.orphan("recent", "s2", idle=60)
+        self.orphan("remote", "s2", remote=True)
+        self.orphan("renamed", "s2", label="admin")
+        dry = self.run_reaper("--dry-run")
+        self.assertIn("would close block:idle orphan orphan_shell", dry)
+        self.assertEqual(self.calls(), [])
+        output = self.run_reaper()
+        self.assertEqual(
+            self.calls(), ["block close -s s1 block:idle", "session kill s1"]
+        )
+        for name, reason in (
+            ("typing", "unsent_text"),
+            ("background", "background_jobs"),
+            ("disowned", "background_jobs"),
+            ("recent", "too_recent"),
+            ("remote", "not_default_shell"),
+            ("renamed", "not_default_shell"),
+        ):
+            self.assertIn(f"keep block:{name} orphan {reason}", output)
+        self.assertIn("closed block:idle orphan orphan_shell", self.log.read_text())
+        self.assertTrue((self.root / ".local/state/rex/reaped/idle.txt").exists())
+
+    def test_a_shell_missing_from_the_process_table_is_kept(self):
+        self.orphan("idle")
+        (self.root / "ps.txt").write_text("")
+        self.assertIn("keep block:idle orphan unreadable", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+
+    def test_a_block_with_an_unreadable_record_is_not_an_orphan(self):
+        self.orphan("idle")
+        (self.state / "runs").mkdir(parents=True)
+        (self.state / "runs/idle.json").write_text("{")
+        self.assertNotIn("block:idle", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+
+    def test_empty_windows_are_closed(self):
+        self.orphan("busy", idle=60)
+        empty = {"window_id": "window:empty", "layers": [{"blocks": []}]}
+        used = {"window_id": "window:block:busy", "layers": [{"blocks": []}]}
+        (self.root / "windows.json").write_text(json.dumps({"s1": [empty, used]}))
+        self.assertIn("would close window:empty", self.run_reaper("--dry-run"))
+        self.run_reaper()
+        self.assertEqual(self.calls(), ["window close -s s1 window:empty"])
+        self.assertIn("closed window:empty", self.log.read_text())
+
+    def test_a_session_already_empty_is_left_alone(self):
+        self.world["gone"] = {}
+        self.run_reaper()
+        self.assertEqual(self.calls(), [])
+
+    def test_ssh_host_aliases(self):
+        self.git("remote", "set-url", "origin", "git@hub-work:o/r.git")
+        self.pr("MERGED")
+        self.block("done")
+        self.assertIn("would close block:done", self.run_reaper("--dry-run"))
+
+    def test_gitlab_merge_requests(self):
+        self.block("done")
+        for origin in ("https://gitlab.com/o/r.git", "ssh://git@lab-work/o/r.git"):
+            self.git("remote", "set-url", "origin", origin)
+            for state, expected in (("merged", "work_done"), ("opened", "work_open")):
+                with self.subTest(origin=origin, state=state):
+                    (self.root / "glab.json").write_text(
+                        json.dumps([{"state": state, "sha": self.head}])
+                    )
+                    self.assertIn(expected, self.run_reaper("--dry-run"))
+
+    def test_an_exited_pane_ignores_rows_its_children_left_behind(self):
+        self.pr("MERGED")
+        for name, pane in (
+            ("exited", {"process": EXITED, "screen": ""}),
+            ("live", None),
+        ):
+            self.block(name, pane=pane)
+            self.rows.append(
+                {
+                    **self.rows[-1],
+                    "key": f"{name}-child",
+                    "id": f"{name}-child",
+                    "parent": name,
+                    "status": "running",
+                }
+            )
+        output = self.run_reaper("--dry-run")
+        self.assertIn("would close block:exited PER-9 work_done", output)
+        self.assertIn("keep block:live PER-9 not_finished", output)
 
     def test_review_run_closes_once_idle_without_lookups(self):
         self.block("old", kind=reap.RunKind.REVIEW)
