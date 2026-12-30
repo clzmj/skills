@@ -531,11 +531,13 @@ class Outcome(StrEnum):
     REMOVED = "removed"
     FAILED = "protected_restore_failed"
     COMMITTED = "protected_path_committed"
+    REVERTED = "protected_path_reverted"
+    ORIGIN_MOVED = "origin_main_moved"
 
 
 @dataclass(frozen=True, slots=True)
 class Recorded:
-    """A protected file as it must be after the run."""
+    """A protected file as it was at launch: HEAD's, or one git does not track."""
 
     mode: str  # A GitMode.
     content: str  # Base64, copied at launch: the run can write the object store.
@@ -555,7 +557,16 @@ class Checkout:
     prefix: str  # See GitDirs.
     base: str  # The commit; empty without one.
     tree: Tree  # What the base commit has at protected paths.
+    head: Tree  # And what HEAD had.
+    origin: str  # The commit of origin/main; empty without one.
     files: dict[str, Recorded]  # By path in the directory.
+
+    def git(self) -> GitDirs | None:
+        if not self.git_dir:
+            return None
+        return GitDirs(
+            Path(self.git_dir), Path(self.common_dir), None, prefix=self.prefix
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -612,22 +623,39 @@ def _tree(git: GitDirs, commit: str) -> Tree:
     return found
 
 
-def _head(git: GitDirs) -> str:
-    """The commit of HEAD, empty without one."""
+ORIGIN_MAIN = "refs/remotes/origin/main"
+
+
+def _commit(git: GitDirs, name: str) -> str:
+    """The commit that `name` is, empty without one."""
     try:
-        head = _read_git(git, "rev-parse", "--verify", "-q", "HEAD^{commit}")
+        commit = _read_git(git, "rev-parse", "--verify", "-q", f"{name}^{{commit}}")
     except subprocess.CalledProcessError:
         return ""
-    return head.decode().strip()
+    return commit.decode().strip()
 
 
 def _base_commit(git: GitDirs) -> str:
     """Where the branch left origin/main; the launch HEAD without one."""
     try:
-        base = _read_git(git, "merge-base", "HEAD", "refs/remotes/origin/main")
+        base = _read_git(git, "merge-base", "HEAD", ORIGIN_MAIN)
     except subprocess.CalledProcessError:
-        return _head(git)
+        return _commit(git, "HEAD")
     return base.decode().strip()
+
+
+def _blob(git: GitDirs, entry: str) -> Recorded:
+    mode, sha = entry.split()
+    content = _read_git(git, "cat-file", "blob", sha)
+    return Recorded(mode, b64encode(content).decode())
+
+
+def _is_materialized(name: str, entry: str) -> bool:
+    """Whether a tree entry is a file to write. Raises for one that leads elsewhere."""
+    # git checkout refuses these names, but a run can commit them.
+    if {"", ".", "..", ".git"} & set(name.casefold().split("/")):
+        raise OSError(f"unsafe path in a commit: {name}")
+    return entry.split()[0] != GitMode.SUBMODULE and _is_protected(name)
 
 
 def _mode(parent: int | None, name: str) -> int | None:
@@ -742,6 +770,35 @@ class _Restore:
         self.shown = "" if main else f"{checkout.root}/"
         self.lines: list[str] = []
         self.failed: list[str] = []
+        self.reverted: list[str] = []
+
+    def _wanted(self) -> dict[str, Recorded]:
+        """What the branch's HEAD has now, and your files that git did not track.
+
+        The launch state when HEAD cannot be read or is unsafe to write out.
+        """
+        checkout = self.checkout
+        git = checkout.git()
+        if not git:
+            return checkout.files
+        own = {n: f for n, f in checkout.files.items() if n not in checkout.head}
+        try:
+            # Only a repository that had no commit at launch may still have none.
+            born = checkout.base or _commit(git, "HEAD")
+            head = _tree(git, "HEAD") if born else {}
+            committed = {}
+            for name, entry in head.items():
+                if name in own or not _is_materialized(name, entry):
+                    continue
+                # Unchanged ones come from the launch: the run can write the objects.
+                unchanged = checkout.head.get(name) == entry
+                committed[name] = (
+                    checkout.files[name] if unchanged else _blob(git, entry)
+                )
+        except (*SPEC_ERRORS, subprocess.SubprocessError) as error:
+            self.lines.append(f"{self.shown}HEAD not applied: {error}")
+            return checkout.files
+        return committed | own
 
     def run(self) -> None:
         try:
@@ -758,7 +815,7 @@ class _Restore:
     def _put_all(self, top: int) -> None:
         recorded = {
             name: Entry(GitMode(file.mode), b64decode(file.content))
-            for name, file in self.checkout.files.items()
+            for name, file in self._wanted().items()
         }
         present: set[str] = set()
         for name in PROTECTED:
@@ -784,6 +841,7 @@ class _Restore:
 
     def _log(self, outcome: Outcome, path: str, note: str) -> None:
         self.lines.append(f"{outcome} {self.shown}{path}{note}")
+        self.reverted.append(self.shown + path)
 
     def _take(self, parent: int, name: str, path: str) -> str:
         """Remove what is not a directory, saving it: it may be an uncommitted edit."""
@@ -832,26 +890,23 @@ class _Restore:
 
 def _record(root: Path, git: GitDirs | None) -> Checkout:
     """A checkout as it is now. Refuses one whose files could not be protected."""
-    base, tree, tracked = "", Tree(), Tree()
-    if git and (base := _base_commit(git)):
-        tree, tracked = _tree(git, base), _tree(git, "HEAD")
+    base, origin, tree, head = "", "", Tree(), Tree()
+    if git:
+        origin = _commit(git, ORIGIN_MAIN)
+        if base := _base_commit(git):
+            tree, head = _tree(git, base), _tree(git, "HEAD")
     files: dict[str, Recorded] = {}
     with _directory(None, str(root)) as top:
         present = set().union(*(_present(top, name) for name in PROTECTED))
         # What a link points at would stay writable.
-        for name in PROTECTED_PARENTS & (tree.keys() | present):
+        for name in PROTECTED_PARENTS & (tree.keys() | head.keys() | present):
             raise TicketError(Refusal.BAD_PATH, f"{root / name} is not a directory")
-        for name, entry in tree.items():
-            mode, sha = entry.split()
-            if ".." in name.split("/"):
-                # git checkout refuses these names, but a run can commit them.
-                raise OSError(f"unsafe path in {base}: {name}")
-            if mode != GitMode.SUBMODULE and _is_protected(name):
+        for name, entry in head.items():
+            if _is_materialized(name, entry):
                 assert git
-                content = _read_git(git, "cat-file", "blob", sha)
-                files[name] = Recorded(mode, b64encode(content).decode())
+                files[name] = _blob(git, entry)
         # Files git does not track, such as your settings.local.json, stay as they are.
-        for name in present - files.keys() - tracked.keys():
+        for name in present - head.keys():
             if found := _on_disk(top, name):
                 files[name] = Recorded(found.mode, b64encode(found.content).decode())
     return Checkout(
@@ -861,6 +916,8 @@ def _record(root: Path, git: GitDirs | None) -> Checkout:
         git.prefix if git else "",
         base,
         tree,
+        head,
+        origin,
         files,
     )
 
@@ -873,7 +930,40 @@ def write_integrity_spec(
     Call at launch; `path` must be out of the run's reach.
     """
     checkouts = [asdict(_record(root, git)) for root, git in directories]
+    # Those of the last launch with this tab label.
+    _reverted_file(path).unlink(missing_ok=True)
     return write_private(path, json.dumps(checkouts).encode())
+
+
+def _reverted_file(spec: Path) -> Path:
+    return spec.with_suffix(".reverted.json")
+
+
+def reverted_protected_paths(path: Path) -> list[str]:
+    """For the callback: everything any restore of this launch put back or removed."""
+    try:
+        return [str(name) for name in json.loads(_reverted_file(path).read_text())]
+    except FileNotFoundError:
+        return []
+    except SPEC_ERRORS:
+        return [CHECK_FAILED]
+
+
+def moved_origin_main(path: Path) -> list[str]:
+    """For the callback: the checkouts whose origin/main changed since launch."""
+    try:
+        checkouts = _load_spec(path)
+    except SPEC_ERRORS:
+        return [CHECK_FAILED]
+    moved = []
+    for checkout in checkouts:
+        try:
+            git = checkout.git()
+            if git and _commit(git, ORIGIN_MAIN) != checkout.origin:
+                moved.append(checkout.root)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            moved.append(checkout.root)
+    return moved
 
 
 def _load_spec(path: Path) -> list[Checkout]:
@@ -885,24 +975,29 @@ def _load_spec(path: Path) -> list[Checkout]:
 
 
 def _committed(checkout: Checkout) -> list[str]:
-    """The protected paths where HEAD differs from the base commit.
+    """The protected paths where HEAD differs from the base commit or the launch HEAD.
 
     Adds, deletes, renames, and changes of content or mode, as git diff would list. The
-    base side is the copy from launch, as the run can rewrite the objects of the base.
+    other sides are copies from launch, as the run can rewrite the objects.
     """
-    if not checkout.git_dir:
+    git = checkout.git()
+    if not git:
         return []
-    git = GitDirs(
-        Path(checkout.git_dir), Path(checkout.common_dir), None, checkout.prefix
-    )
-    base, head = checkout.tree, Tree()
+    head = Tree()
     try:
         # A repository may still have no commit.
-        if checkout.base or _head(git):
+        if checkout.base or _commit(git, "HEAD"):
             head = _tree(git, "HEAD")
     except (OSError, ValueError, subprocess.SubprocessError):
         return [CHECK_FAILED]
-    return sorted(n for n in base.keys() | head.keys() if base.get(n) != head.get(n))
+    return sorted(
+        {
+            name
+            for before in (checkout.tree, checkout.head)
+            for name in before.keys() | head.keys()
+            if before.get(name) != head.get(name)
+        }
+    )
 
 
 def committed_protected_paths(path: Path) -> list[str]:
@@ -940,15 +1035,15 @@ def quarantined(state: Path, directories: Sequence[Path]) -> Path | None:
 
 
 def restore_protected(path: Path) -> list[str]:
-    """After a run, outside the sandbox: PROTECTED files go back to the base commit.
+    """After a run, outside the sandbox: PROTECTED files are made to match HEAD.
 
-    A commit of the run never applies one on disk. Returns the paths that could not be
-    restored; their checkout is then quarantined. Logs beside `path`, the spec.
+    A committed change stays; what was not committed is saved and undone, and kept for
+    reverted_protected_paths. Returns the paths that could not be restored; their
+    checkout is then quarantined. Logs beside `path`, the spec.
     """
     saved = path.with_suffix(".saved") / str(time.time_ns())
     lines = [
-        f"{Outcome.COMMITTED} {name}: the review must accept or reject it; "
-        "it is not applied on disk"
+        f"{Outcome.COMMITTED} {name}: the review must accept or reject it"
         for name in committed_protected_paths(path)
     ]
     failed: list[str] = []
@@ -964,6 +1059,12 @@ def restore_protected(path: Path) -> list[str]:
                 restore.run()
                 lines += restore.lines
                 failed += restore.failed
+            if reverted := [name for r in restores for name in r.reverted]:
+                before = reverted_protected_paths(path)
+                write_private(
+                    _reverted_file(path),
+                    json.dumps(sorted({*before, *reverted})).encode(),
+                )
             for restore in restores:
                 if restore.failed:
                     _quarantine(path.parent, restore.checkout.root, restore.failed)

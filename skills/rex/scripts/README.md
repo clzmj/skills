@@ -168,14 +168,23 @@ your global one copied in) in the run's environment only, and `git add -A` works
 rebase, merge or checkout that changes a protected file fails in the run, or stops
 half way.
 
-**A run cannot change a protected file for later sessions.** For the worktree and each
-`--add-dir`, `rex-run` records at launch the base commit, `git merge-base HEAD
-origin/main` (the launch `HEAD` without an `origin/main`), and copies its protected
-files, plus any that are on disk but not tracked. After the run, outside the sandbox, it
-puts those back and removes any other protected file. A commit never applies one on
-disk. This happens when the finish is reported, when Claude Code exits or the tab hangs
-up, and before the tab closes itself. A tab that is killed (`SIGKILL`, a reboot) before
-its finish is reported skips it.
+**Only a commit changes a protected file for later sessions.** For the worktree and each
+`--add-dir`, `rex-run` records at launch the base commit (`git merge-base HEAD
+origin/main`, or the launch `HEAD` without an `origin/main`), the protected files of
+`HEAD`, any that are on disk but not tracked, and the commit of `origin/main`. After the
+run, outside the sandbox, it makes the tracked files match the branch's `HEAD`, puts the
+untracked ones back and removes any other protected file. A committed change is never
+reverted: a run's own commit of one is on disk for later sessions there before anyone
+has reviewed it. If `HEAD` cannot be read or holds an unsafe path, the launch state is
+put back instead. This happens when the finish is reported, when Claude Code exits or
+the tab hangs up, and before the tab closes itself. A tab that is killed (`SIGKILL`, a
+reboot) before its finish is reported skips it.
+
+Uncommitted edits are undone in an `--add-dir` too, including ones you made before the
+launch. That is intended: a ticketed run never gets to change another repository's
+hooks or settings. Each is saved first, logged, and listed by `run_finished` in
+`protected_path_reverted`, which adds that to `status_reason` and does not suggest
+`Done`.
 
 The restore follows no link: one in place of `.claude` or of a protected path is
 removed, and the recorded files are put there. It gives back permissions that the run
@@ -190,18 +199,24 @@ took away. If a path still cannot be restored, the others are, and:
 A commit that changes a protected path (adds, deletes, renames, content or mode, in any
 letter case, or a link in place of `.claude`) is logged, and `run_finished` lists it in
 `protected_path_committed`, adds that to `status_reason` and does not suggest `Done`:
-the review accepts or rejects it. The same applies to a change the branch had before the
-launch, or got from a newer `origin/main` during the run, also in an `--add-dir`.
+the review accepts or rejects it. This compares the final `HEAD` with the base, so it
+covers changes the branch had before the launch or got from a newer `origin/main`, and
+with the launch `HEAD`, so it covers a commit that undoes one.
 
-The check also undoes an edit that nobody committed, so it saves what was there first.
+`origin/main` is the local ref, which a run can move, and a later launch takes its base
+from it. Runs do not push or merge `main`, so this is accepted. If the ref changed during
+a run, `run_finished` lists the checkout in `origin_main_moved` and `status_reason`. An
+ordinary `git fetch` moves it too, so this alone does not hold back `Done`.
+
 The log and the saved files are `rex-run-<tab>.integrity.log` and `.saved/` in
 `~/.local/state/rex-visible`. It reads git with `ls-tree` and `cat-file` only, never
 `diff` or `checkout`, which would run filters and hooks that the run could have
-planted. `origin/main` is the local ref, which a run can move; a later launch trusts it.
+planted.
 A protected path that is itself a link, such as `.claude/skills`, is kept as a link, but
 what it points at in the worktree is not protected.
 
 A launch does not trust what an earlier run could change. `rex-run` refuses (exit 13) a
+`--worktree` or `--add-dir` that is itself a link, a
 `.claude` that is not a directory, a run directory or shared git directory that is a
 link, a `.git` that git cannot read, and a worktree whose git directory is outside it
 and does not point back to it. That includes submodules.

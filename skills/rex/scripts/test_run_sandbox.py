@@ -552,6 +552,9 @@ class ProtectedFileTests(Folder):
     def flagged(self):
         return run_sandbox.committed_protected_paths(self.spec)
 
+    def reverted(self):
+        return run_sandbox.reverted_protected_paths(self.spec)
+
     def quarantine(self, *directories):
         return run_sandbox.quarantined(self.home, directories or [self.worktree])
 
@@ -687,43 +690,78 @@ class ProtectedFileTests(Folder):
         self.assertEqual(
             self.flagged(), [str(added / ".mcp.json"), str(added / ".zshrc")]
         )
+        (added / ".mcp.json").write_text("not committed")
         log = self.restore()
         self.assertEqual((plain / ".mcp.json").read_text(), "mine")
-        self.assertEqual((added / ".mcp.json").read_text(), "servers")
-        for directory in (plain, added):
-            self.assertFalse((directory / ".zshrc").exists())
-            self.assertIn(f"removed {directory}/.zshrc", log)
+        self.assertFalse((plain / ".zshrc").exists())
+        self.assertIn(f"removed {plain}/.zshrc", log)
+        # The commit stays; only what was not committed goes.
+        self.assertEqual((added / ".mcp.json").read_text(), "planted")
+        self.assertEqual((added / ".zshrc").read_text(), "planted")
+        changed = (plain / ".mcp.json", plain / ".zshrc", added / ".mcp.json")
+        self.assertEqual(self.reverted(), sorted(map(str, changed)))
 
     def test_a_checkout_git_cannot_read_is_refused(self):
         (self.worktree / ".git").write_text("gitdir: /nowhere\n")
         with self.assertRaisesRegex(TicketError, "git cannot read"):
             self.relaunch()
 
-    def test_a_committed_change_is_restored_to_the_base_and_flagged(self):
+    def test_a_committed_change_is_never_reverted_and_is_flagged(self):
         settings = self.worktree / ".claude/settings.json"
-        settings.write_text('{"granted": true}')
         self.commit(".claude/settings.json", '{"granted": true}')
         self.commit(".claude/commands/new.md", "do anything")
-        (self.worktree / ".claude/commands").mkdir()
-        (self.worktree / ".claude/commands/new.md").write_text("do anything")
         flagged = [".claude/commands/new.md", ".claude/settings.json"]
-        self.assertEqual(run_sandbox.committed_protected_paths(self.spec), flagged)
+        self.assertEqual(self.flagged(), flagged)
+        # The files on disk are still the old ones: they follow HEAD.
         log = self.restore()
-        self.assertEqual(settings.read_text(), "{}")
-        self.assertFalse((self.worktree / ".claude/commands/new.md").exists())
+        self.assertEqual(settings.read_text(), '{"granted": true}')
+        self.assertEqual(
+            (self.worktree / ".claude/commands/new.md").read_text(), "do anything"
+        )
         for name in flagged:
             self.assertIn(f"protected_path_committed {name}", log)
+        git(self.worktree, "diff", "--quiet", "HEAD")
 
     def test_the_base_is_where_the_branch_left_origin_main(self):
         git(self.worktree, "update-ref", "refs/remotes/origin/main", "HEAD")
-        self.commit(".mcp.json", "planted by an earlier run")
-        (self.worktree / ".mcp.json").write_text("planted by an earlier run")
+        self.commit(".mcp.json", "committed earlier")
+        (self.worktree / ".mcp.json").write_text("committed earlier")
         self.relaunch()
         self.restore()
-        self.assertEqual((self.worktree / ".mcp.json").read_text(), "servers")
-        self.assertEqual(
-            run_sandbox.committed_protected_paths(self.spec), [".mcp.json"]
-        )
+        self.assertEqual((self.worktree / ".mcp.json").read_text(), "committed earlier")
+        self.assertEqual(self.flagged(), [".mcp.json"])
+        self.assertEqual(self.reverted(), [])
+
+    def test_a_commit_that_undoes_the_launch_head_is_flagged(self):
+        git(self.worktree, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit(".mcp.json", "made by a person")
+        self.relaunch()
+        self.commit(".mcp.json", "servers")
+        self.assertEqual(self.flagged(), [".mcp.json"])
+
+    def test_an_uncommitted_edit_made_before_launch_is_reverted_and_reported(self):
+        edited = self.worktree / ".mcp.json"
+        edited.write_text("a person's edit")
+        self.relaunch()
+        self.restore()
+        self.assertEqual(edited.read_text(), "servers")
+        # A later check, with nothing left to do, still reports it.
+        self.restore()
+        self.assertEqual(self.reverted(), [".mcp.json"])
+        (saved,) = self.spec.with_suffix(".saved").rglob(".mcp.json")
+        self.assertEqual(saved.read_text(), "a person's edit")
+        self.relaunch()
+        self.assertEqual(self.reverted(), [])
+
+    def test_a_moved_origin_main_is_reported(self):
+        git(self.worktree, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.relaunch()
+        self.assertEqual(run_sandbox.moved_origin_main(self.spec), [])
+        self.commit(".mcp.json", "planted")
+        git(self.worktree, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual(run_sandbox.moved_origin_main(self.spec), [str(self.worktree)])
+        # The base is still the one of the launch.
+        self.assertEqual(self.flagged(), [".mcp.json"])
 
     def test_rewritten_base_objects_are_not_read_again(self):
         shutil.rmtree(self.main / ".git/objects")

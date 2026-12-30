@@ -52,8 +52,12 @@ def model_for(role: str, override: str | None) -> claude_models.ClaudeModel:
     return claude_models.ClaudeModel(override)
 
 
-def directory(value: str, name: str) -> Path:
-    path = Path(value).expanduser().resolve()
+def directory(value: str, name: str, *, links: bool = True) -> Path:
+    given = Path(value).expanduser()
+    # An earlier run could have put it there, and what it points at would be granted.
+    if not links and given.is_symlink():
+        raise TicketError(Refusal.BAD_PATH, f"{name} is a link: {given}")
+    path = given.resolve()
     if not path.is_dir():
         raise TicketError(Refusal.BAD_PATH, f"{name} is not a directory: {path}")
     return path
@@ -267,11 +271,11 @@ def tab_label(args: argparse.Namespace) -> str:
 def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) -> str:
     """A None ticket is an unticketed run."""
     model = model_for(args.role, args.model)
-    worktree = directory(args.worktree, "worktree")
+    worktree = directory(args.worktree, "worktree", links=False)
     brief = Path(args.brief).expanduser().resolve()
     if not brief.is_file():
         raise TicketError(Refusal.BAD_PATH, f"brief is not a file: {brief}")
-    add_dirs = [directory(value, "add-dir") for value in args.add_dir]
+    add_dirs = [directory(value, "add-dir", links=False) for value in args.add_dir]
     output = None
     if args.review_output is not None:
         output = directory(args.review_output, "review-output")

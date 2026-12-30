@@ -387,6 +387,13 @@ class LauncherTests(Sandbox):
         words = shlex.split(script.splitlines()[-1])
         self.assertTrue(Path(words[words.index("--settings") + 1]).is_absolute())
 
+    def test_a_worktree_or_added_directory_that_is_a_link_is_refused(self):
+        write_record(self.home)
+        link = self.home / "link"
+        link.symlink_to(self.worktree)
+        self.assert_refused(self.launch("--add-dir", str(link)), 13, "is a link")
+        self.assert_refused(self.launch("--worktree", f"{link}/"), 13, "is a link")
+
     def test_an_added_directory_is_a_write_root(self):
         write_record(self.home)
         extra = self.home / "extra"
@@ -1004,7 +1011,7 @@ class WriteRootTests(FileToolCase):
         # What happens to protected files, not the sparse checkout there once was.
         self.assertNotIn("sparse", context)
         self.assertIn("git rebase --abort", context)
-        self.assertIn("base commit", context)
+        self.assertIn("branch HEAD", context)
 
     def test_unusable_roots_fail_closed(self):
         for value in ("", "x", "{}", "[]", '"/"', "[1]", '["relative"]'):
@@ -1119,6 +1126,45 @@ class CallbackTicketTests(Sandbox):
         self.assert_suggested(body, "In Progress", reason=True)
         self.assertIn("protected_path_committed", body["status_reason"])
 
+    def test_a_reverted_protected_path_is_flagged_and_never_done(self):
+        write_record(self.home)
+        self.leave("DONE.md")
+        spec = self.home / "run.integrity.json"
+        callback.run_sandbox.write_integrity_spec(spec, [(self.worktree, None)])
+        (self.worktree / ".mcp.json").write_text("planted")
+        environment = {"GROKBOT_NO_PR": "1", "GROKBOT_INTEGRITY": str(spec)}
+        with (
+            patch.dict(os.environ, environment),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            body = self.finish()
+        self.assertEqual(body["protected_path_reverted"], [".mcp.json"])
+        self.assertIn("protected_path_reverted", body["untrusted"])
+        self.assert_suggested(body, "In Progress", reason=True)
+        self.assertIn("protected_path_reverted", body["status_reason"])
+        self.assertNotIn("origin_main_moved", body)
+
+    def test_a_moved_origin_main_is_flagged(self):
+        write_record(self.home)
+        self.leave("DONE.md")
+        environment = {"GROKBOT_NO_PR": "1", "GROKBOT_INTEGRITY": "/spec.json"}
+        with (
+            patch.dict(os.environ, environment),
+            patch.object(
+                callback.run_sandbox, "moved_origin_main", return_value=["/work"]
+            ),
+            patch.object(
+                callback.run_sandbox, "committed_protected_paths", return_value=[]
+            ),
+            patch.object(callback.run_sandbox, "restore_protected", return_value=[]),
+        ):
+            body = self.finish()
+        self.assertEqual(body["origin_main_moved"], ["/work"])
+        self.assertIn("origin_main_moved", body["untrusted"])
+        self.assertIn("origin_main_moved", body["status_reason"])
+        # An ordinary fetch moves it, so this alone does not hold Done back.
+        self.assertEqual(body["suggested_status"], "Done")
+
     def test_the_finish_restores_and_a_failed_restore_is_never_done(self):
         write_record(self.home)
         self.leave("DONE.md")
@@ -1133,7 +1179,7 @@ class CallbackTicketTests(Sandbox):
             planted.write_text("planted")
             body = self.finish(session="a")
             self.assertFalse(planted.exists())
-            self.assert_suggested(body, "Done")
+            self.assert_suggested(body, "In Progress", reason=True)
             self.assertNotIn("protected_restore_failed", body)
             self.worktree.rename(self.home / "moved")
             body = self.finish(session="b")

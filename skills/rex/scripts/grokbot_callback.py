@@ -183,6 +183,10 @@ class Payload(GitMetadata):
     protected_path_committed: NotRequired[list[str]]
     # Those that could not be put back. rex-run refuses the directory until a person acts.
     protected_restore_failed: NotRequired[list[str]]
+    # Uncommitted protected changes that were saved and undone.
+    protected_path_reverted: NotRequired[list[str]]
+    # Checkouts whose local origin/main changed during the run.
+    origin_main_moved: NotRequired[list[str]]
 
 
 class TestPayload(TypedDict):
@@ -225,6 +229,8 @@ class Envelope(TypedDict):
     status_reason: NotRequired[str]  # Why the run was rejected, or its host error code.
     protected_path_committed: NotRequired[list[str]]
     protected_restore_failed: NotRequired[list[str]]
+    protected_path_reverted: NotRequired[list[str]]
+    origin_main_moved: NotRequired[list[str]]
 
 
 class HeldStop(TypedDict):
@@ -365,6 +371,13 @@ UNTRUSTED_FIELDS = (
     "task_id",
 )
 UNTICKETED_UNTRUSTED_FIELD = "no_ticket_reason"  # Only unticketed events carry it.
+# What a finished run did to protected files. The paths are the run's own words.
+PROTECTED_FIELDS = (
+    run_sandbox.Outcome.COMMITTED,
+    run_sandbox.Outcome.FAILED,
+    run_sandbox.Outcome.REVERTED,
+    run_sandbox.Outcome.ORIGIN_MOVED,
+)
 
 
 def private_fd(path: Path, flags: int) -> int:
@@ -1398,6 +1411,15 @@ def _notify(agent, data, members):
                 envelope["protected_restore_failed"] = [
                     redact(path[:200]).text for path in failed[:20]
                 ]
+            # After the restore, which adds to it.
+            if reverted := run_sandbox.reverted_protected_paths(Path(spec)):
+                envelope["protected_path_reverted"] = [
+                    redact(path[:200]).text for path in reverted[:20]
+                ]
+            if moved := run_sandbox.moved_origin_main(Path(spec)):
+                envelope["origin_main_moved"] = [
+                    redact(path[:200]).text for path in moved[:20]
+                ]
         # Inside the transaction: a failed spool write must roll back finished_turn so a later Stop can retry.
         # Cost: BEGIN IMMEDIATE holds the write lock across the fsync and Popen for every webhook event,
         # and concurrent hooks wait on it up to the 5 s sqlite timeout.
@@ -1658,12 +1680,16 @@ def payload(envelope) -> Payload:
             body["status_reason"] = "; ".join(
                 filter(None, (body.get("status_reason"), unverified))
             )
-    for outcome in (run_sandbox.Outcome.COMMITTED, run_sandbox.Outcome.FAILED):
+    for outcome in PROTECTED_FIELDS:
         if paths := envelope.get(outcome.value):
             body[outcome.value] = paths
             body["untrusted"].append(outcome.value)
             # Also in the fields a receiver already reads; never Done before a review.
-            if body.get("suggested_status") == TicketStatus.DONE:
+            # A moved origin/main is only reported: an ordinary fetch moves it.
+            if (
+                outcome != run_sandbox.Outcome.ORIGIN_MOVED
+                and body.get("suggested_status") == TicketStatus.DONE
+            ):
                 body["suggested_status"] = TicketStatus.IN_PROGRESS
             body["status_reason"] = "; ".join(
                 filter(None, (body.get("status_reason"), outcome.value))
@@ -1684,7 +1710,11 @@ def post(body):
     fields = (
         DIGEST_UNTRUSTED_FIELDS
         if body.get("schema") == DIGEST_SCHEMA
-        else (*UNTRUSTED_FIELDS, UNTICKETED_UNTRUSTED_FIELD)
+        else (
+            *UNTRUSTED_FIELDS,
+            UNTICKETED_UNTRUSTED_FIELD,
+            *(field.value for field in PROTECTED_FIELDS),
+        )
     )
     outgoing["untrusted"] = [field for field in fields if field in body]
     encoded = json.dumps(outgoing).encode()

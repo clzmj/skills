@@ -368,10 +368,10 @@ PROTECTED_LIMITS = (
     "similar) are protected. Bash cannot write them, so a merge, rebase or checkout that "
     "changes one fails or stops half way: undo it with git merge --abort or git rebase "
     "--abort, and say in DONE.md that a person has to do it. After the run they are put "
-    "back on disk as in the base commit, where the branch left origin/main, and new ones "
-    "are removed: that undoes your Edit or Write too. A commit that changes one is kept, "
-    "but reported for the review to accept or reject, so make one only if the ticket "
-    "asks for it."
+    "back on disk as in the branch HEAD, and new ones are removed: that undoes your Edit "
+    "or Write too, and is reported. A commit that changes one is kept, on disk too, but "
+    "reported for the review to accept or reject, so make one only if the ticket asks "
+    "for it."
 )
 MACOS_LIMITS = (
     " gh pr, gh api, gh run list|view|watch, glab mr, glab api and glab ci "
