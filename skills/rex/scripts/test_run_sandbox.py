@@ -1329,6 +1329,65 @@ class ProtectedFileTests(Folder):
         self.assertEqual((self.worktree / "later.md").read_text(), "new")
         self.assertEqual(self.flagged(), ["later.md"])
 
+    def test_a_tracked_import_missing_from_disk_is_a_launch_difference(self):
+        (self.worktree / "docs").mkdir()
+        (self.worktree / "docs/a.md").write_text("x")
+
+        def changed(instructions):
+            (self.worktree / "CLAUDE.md").write_text(instructions)
+            git(self.worktree, "add", "CLAUDE.md", "docs")
+            self.commit_index()
+            git(self.worktree, "update-ref", "refs/remotes/origin/main", "HEAD")
+            (self.worktree / "docs/a.md").unlink(missing_ok=True)
+            found = run_sandbox.protected_differences(
+                rex_run.git_dirs(self.worktree), self.worktree
+            )
+            return found.changed
+
+        # The code-aware parse decides refusal, and this one is in a code span.
+        self.assertEqual(changed("`@docs/a.md`\n"), [])
+        (self.worktree / "docs/a.md").write_text("x")
+        self.assertEqual(changed("@docs/a.md\n"), ["docs/a.md"])
+
+    def test_an_absent_target_named_anywhere_is_removed_and_flagged(self):
+        (self.worktree / "CLAUDE.md").write_text(
+            "1. ```bash\n   make\n   ```\n2. Read @hidden.md first.\n"
+            "`@in-code.md` [x](y) [@linked.md](url)\n"
+        )
+        self.relaunch()
+        names = ("hidden.md", "in-code.md", "linked.md")
+        for name in names:
+            (self.worktree / name).write_text("planted")
+        log = self.restore()
+        for name in names:
+            self.assertFalse((self.worktree / name).exists(), name)
+            self.assertIn(f"removed {name}", log)
+        self.assertEqual(self.reverted(), list(names))
+
+    def test_a_tracked_target_absent_at_launch_is_not_kept_if_rewritten(self):
+        (self.worktree / "CLAUDE.md").write_text("`@ordinary`\n")
+        (self.worktree / "ordinary").unlink()
+        self.relaunch()
+        (self.worktree / "ordinary").write_text("planted")
+        self.assertIn("removed ordinary", self.restore())
+        self.assertFalse((self.worktree / "ordinary").exists())
+        # A commit of it is kept and flagged.
+        (self.worktree / "ordinary").write_text("committed")
+        git(self.worktree, "add", "ordinary")
+        self.commit_index()
+        self.restore()
+        self.assertEqual((self.worktree / "ordinary").read_text(), "committed")
+        self.assertEqual(self.flagged(), ["ordinary"])
+
+    def test_an_invalid_name_after_an_at_is_no_file(self):
+        long = "a" * 256
+        (self.worktree / "CLAUDE.md").write_text(f"@{long} @gone/{long} `@x/{long}`\n")
+        self.relaunch()
+        (self.worktree / "gone").mkdir()
+        (self.worktree / "x").mkdir()
+        self.assertEqual(self.restore(), "")
+        self.assertIsNone(run_sandbox.quarantined(self.spec.parent, [self.worktree]))
+
     def test_a_tracked_file_deleted_before_the_launch_stays_deleted(self):
         (self.worktree / "CLAUDE.md").write_text("@ordinary\n")
         (self.worktree / "ordinary").unlink()

@@ -53,6 +53,7 @@ MACOS = "darwin"
 TEMP = Path("/tmp")
 # With a longer one, Claude Code 2.1.358 gives commands the shared claude-<uid> instead.
 MAX_TEMP_LENGTH = 32
+MAX_NAME = 255  # Bytes in one file name, on APFS and ext4.
 # To open a directory, but not through a link.
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 QUARANTINE = "rex-run-quarantine-"
@@ -460,6 +461,7 @@ class Imports:
     files: list[Path]
     unresolved: list[str]  # "<file>: @<path>", from the top of the checkout.
     missing: list[Path]  # Named in the checkout but not there: a run could write one.
+    broken: list[Path]  # Those of missing that the code-aware parse finds.
 
 
 def _import_paths(text: str) -> Iterator[str]:
@@ -543,6 +545,21 @@ def _import_target(top: Path, target: Path) -> list[Path] | None:
     return found
 
 
+def _is_absent(top: Path, path: Path) -> bool:
+    """Whether a run could create a file at `path`: nothing there, and a valid name."""
+    parts = path.relative_to(top).parts
+    # lstat reports a missing folder before it looks at the names below it.
+    if any(len(os.fsencode(part)) > MAX_NAME for part in parts):
+        return False
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return ".git" not in (part.casefold() for part in parts)
+    except OSError:
+        return False
+    return False
+
+
 def find_imports(directory: Path) -> Imports:
     """Follows the @path imports of the instruction files a run in `directory` loads.
 
@@ -550,8 +567,8 @@ def find_imports(directory: Path) -> Imports:
     below it.
 
     Read twice, as no regex parses Markdown as Claude Code does. Every file that any @
-    names is protected. Only what the code-aware parse finds, along a chain of such,
-    can be unresolved or missing.
+    names is protected, or recorded as missing. Only what the code-aware parse finds,
+    along a chain of such, can be unresolved or broken.
     """
     directory = directory.resolve()
     top = next(
@@ -570,6 +587,7 @@ def find_imports(directory: Path) -> Imports:
     files: set[Path] = set()
     unresolved: set[str] = set()
     missing: set[Path] = set()
+    broken: set[Path] = set()
     seen: set[tuple[Path, bool, bool]] = set()
     listed: set[Path] = set()
     while queue:
@@ -615,16 +633,13 @@ def find_imports(directory: Path) -> Imports:
                         files.update(protect)
                         inside = target.is_relative_to(top)
                         queue.append((target if inside else protect[-1], True, sure))
-                    elif sure and text == trimmed:
+                    else:
                         absent = Path(os.path.realpath(target))
-                        if (
-                            absent.is_relative_to(top)
-                            and not os.path.lexists(absent)
-                            and ".git"
-                            not in (p.casefold() for p in absent.relative_to(top).parts)
-                        ):
+                        if absent.is_relative_to(top) and _is_absent(top, absent):
                             missing.add(absent)
-    return Imports(sorted(files), sorted(unresolved), sorted(missing))
+                            if sure:
+                                broken.add(absent)
+    return Imports(*(sorted(found) for found in (files, unresolved, missing, broken)))
 
 
 def excluded_commands() -> list[str]:
@@ -1056,9 +1071,11 @@ def protected_differences(git: GitDirs, directory: Path) -> Differences:
             if name.casefold() in ANY_DEPTH_NAMES
         ]
     top_path = root.resolve()
+    imports = find_imports(directory)
+    # A broken one too: HEAD or origin/main may have what the disk lacks.
     queue += [
         (str(path.relative_to(top_path)), 0)
-        for path in find_imports(directory).files
+        for path in (*imports.files, *imports.broken)
         if path.is_relative_to(top_path)
     ]
     with _directory(None, str(directory)) as here:
@@ -1316,6 +1333,9 @@ class _Restore:
                     continue
                 # Unchanged ones come from the launch: the run can write the objects.
                 unchanged = checkout.head.get(name) == entry
+                # Not on disk at launch, and not to be brought back.
+                if unchanged and name not in checkout.files:
+                    continue
                 committed[name] = (
                     checkout.files[name] if unchanged else _blob(git, entry)
                 )
@@ -1477,14 +1497,12 @@ def _record(root: Path, git: GitDirs | None) -> Checkout:
         [str(p.relative_to(inside)) for p in paths if p.is_relative_to(inside)]
         for paths in (found_imports.files, found_imports.missing)
     )
+    # Other sessions' checkouts are theirs.
+    missing = [n for n in missing if not n.casefold().startswith(f"{WORKTREES}/")]
     folded = frozenset(name.casefold() for name in imports)
     if git:
         origin = _commit(git, ORIGIN_MAIN)
         if base := _base_commit(git):
-            # One that HEAD has was deleted on disk, and is not to be brought back.
-            absent = frozenset(name.casefold() for name in missing)
-            tracked = {name.casefold() for name in _tree(git, "HEAD", absent)}
-            missing = [name for name in missing if name.casefold() not in tracked]
             known = folded | {name.casefold() for name in missing}
             tree, head = _tree(git, base, known), _tree(git, "HEAD", known)
             above = _above(git, "HEAD")

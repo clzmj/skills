@@ -39,7 +39,8 @@ directories, its run directory (`~/.local/state/egm/<label>`, for `DONE.md` and
 only a person decides to pass `--accept-protected <sha>`. A run cannot change any
 `.claude`, `.codex` or `.agents` directory, instruction file, or file that the
 instructions name with `@path`, even in code; an import of a file outside the checkout,
-or one that cannot be read, refuses the launch. `git push`,
+or one that cannot be read, refuses the launch. A file that an `@path` names but that is
+not there is removed if the run creates it without committing it. `git push`,
 `git fetch`, `docker compose` and, on macOS, some `gh` and `glab` subcommands run
 outside the sandbox. See [scripts/README.md](scripts/README.md#write-limits-of-a-ticketed-run)
 for the allowed paths, the reasons and the gaps.

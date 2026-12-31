@@ -362,10 +362,15 @@ names no file and is ignored.
 
 A second, code-aware parse (outside code spans and fences) decides the rest. An import it
 finds of a file outside the checkout, under `.git` or unreadable is refused with reason
-`protected_import_unresolved`, and no sha accepts it. A file it imports that is not there
-at launch is not denied, but if the run creates it, it is saved, removed and listed in
-`protected_path_reverted` (a committed one is kept and flagged). Neither parse is a
-Markdown parser: imports are followed past Claude Code's depth limit, and a commit to an
+`protected_import_unresolved`, and no sha accepts it. A file it imports that `HEAD` or
+`origin/main` has but the disk lacks (deleted, or left out by sparse checkout) counts as
+a difference from `origin/main` and refuses the launch.
+
+**Absent targets.** Every `@` that names nothing in the checkout, in prose or code, is
+recorded at launch. It is not denied, but if the run creates that file, it is saved,
+removed and listed in `protected_path_reverted` (a committed one is kept and flagged).
+A name part over 255 bytes, or an otherwise invalid one, is not a file and is ignored.
+Neither parse is a Markdown parser: imports are followed past Claude Code's depth limit, and a commit to an
 imported file above a subdirectory `--worktree` is not flagged (the next launch compares
 it).
 
