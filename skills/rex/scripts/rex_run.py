@@ -35,6 +35,7 @@ import rex_autoclose
 import rex_client as rex
 import rex_layout
 import run_records
+import runtime_policy
 import ticket_guard
 from ticket_guard import Refusal, TicketError
 
@@ -486,17 +487,24 @@ def main(argv: list[str] | None = None) -> int:
         "--provider",
         type=guard_profiles.Provider.parse,
         choices=list(guard_profiles.Provider),
-        default=guard_profiles.Provider.CLAUDE,
+        default=None,
         help="Codex routes refuse until their native guard transport is qualified",
     )
     parser.add_argument(
         "--guard-profile",
         type=guard_profiles.Profile.parse,
         choices=list(guard_profiles.Profile),
-        default=guard_profiles.Profile.LEGACY,
+        default=None,
         help="strict profiles require qualified binding and independent containment",
     )
-    mode = parser.add_mutually_exclusive_group(required=True)
+    parser.add_argument("--mode", choices=sorted(runtime_policy.MODES))
+    parser.add_argument("--tier", choices=("mechanical", "default", "deep"))
+    parser.add_argument(
+        "--effort",
+        choices=("low", "medium", "high", "xhigh", "max", "ultra", "persistent"),
+    )
+    parser.add_argument("ticket_arg", nargs="?", help="Linear identifier or issue URL")
+    mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--ticket", help="Linear identifier or issue URL")
     mode.add_argument(
         "--no-ticket",
@@ -507,7 +515,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--label", required=True, help="tab label and GROKBOT_TASK_ID")
     parser.add_argument(
         "--role",
-        required=True,
+        required=False,
         choices=[role.value for role in claude_models.ClaudeRole],
     )
     parser.add_argument("--worktree", required=True)
@@ -545,6 +553,49 @@ def main(argv: list[str] | None = None) -> int:
         "settings allow rules still apply, and Bash is not restricted",
     )
     args = parser.parse_args(argv)
+    if args.ticket_arg and args.ticket:
+        parser.error("positional ticket and --ticket cannot both be supplied")
+    if args.ticket_arg:
+        args.ticket = args.ticket_arg
+    if args.mode:
+        if args.role or args.review or args.no_ticket:
+            parser.error(
+                "--mode cannot be combined with legacy --role, --review or --no-ticket"
+            )
+        try:
+            selected = runtime_policy.resolve(
+                args.mode,
+                provider=args.provider.value if args.provider else None,
+                tier=args.tier,
+                effort=args.effort,
+                model=args.model,
+            )
+        except runtime_policy.RuntimePolicyError as error:
+            parser.error(str(error))
+        args.provider = guard_profiles.Provider.parse(selected.provider)
+        if (
+            args.guard_profile is not None
+            and args.guard_profile
+            != guard_profiles.Profile.parse(selected.admission_profile)
+        ):
+            parser.error("--guard-profile conflicts with the selected --mode")
+        args.guard_profile = guard_profiles.Profile.parse(selected.admission_profile)
+        args.role = selected.role
+        args.model = selected.requested_model
+        args.effort = selected.effort
+        args.tier = selected.tier
+        args.mode_selection = selected
+        if not args.ticket and not args.no_ticket:
+            parser.error("--mode requires a positional ticket or --ticket")
+    else:
+        if args.tier is not None or args.effort is not None:
+            parser.error("--tier and --effort require --mode")
+        if args.role is None:
+            parser.error("--role is required without --mode")
+        args.provider = args.provider or guard_profiles.Provider.CLAUDE
+        args.guard_profile = args.guard_profile or guard_profiles.Profile.LEGACY
+        if bool(args.ticket) == bool(args.no_ticket):
+            parser.error("provide exactly one ticket or --no-ticket")
     if args.review_output is not None and not args.review:
         parser.error("--review-output requires --review")
     if args.no_ticket and not args.reason.strip():
@@ -592,6 +643,24 @@ def main(argv: list[str] | None = None) -> int:
         window, block = open_tab(args, script)
         record_run(args, ticket, block)
     except guard_profiles.AdmissionRefused as error:
+        selected = getattr(args, "mode_selection", None)
+        if selected:
+            print(
+                "rex-run selection: "
+                + json.dumps(
+                    {
+                        "mode": selected.mode,
+                        "provider": selected.provider,
+                        "model": selected.requested_model,
+                        "effort": selected.effort,
+                        "reason": selected.reason,
+                        "runtime_digest": selected.runtime_digest,
+                        "mapping_digest": selected.mapping_digest,
+                    },
+                    sort_keys=True,
+                ),
+                file=sys.stderr,
+            )
         print(f"rex-run refused: {error}", file=sys.stderr)
         return Refusal.UNSUPPORTED_PROFILE
     except TicketError as error:

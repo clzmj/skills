@@ -1,5 +1,10 @@
 # Rex runtime
 
+[PER-62 controller foundation](../../../docs/agents/run-controller.md) documents
+versioned mode selection, the lease supervisor, offline lifecycle evidence and
+the native qualification work still required. New strict modes remain refused;
+the existing Claude launch forms below retain their compatibility behavior.
+
 Independent uv-managed helpers for the installed Rex CLI. They cover Claude Code runs in Rex tabs (`rex-run`), the Grok Bot callback and closing finished runs' tabs. [POLICY.md](POLICY.md) covers other machines and run tabs; [COORDINATION.md](COORDINATION.md) covers delegation, model roles and the session registry.
 
 Install from this skill with `uv run --script scripts/install_hooks.py` (optionally `--agents claude-code`). It manages Rex hooks, their coordination instruction block and, for `claude-code`, the Rex Claude subagents. Codex is dropped: a Codex host gets only the question hooks and the coordination block. Every install also removes the `rex_visible.py` and `codex_sessions.py` hooks and the "Visible terminal work" block that older installs added, after backing up each changed file. Files an older install copied into the runtime directory are left in place. The runtime runs from `~/.local/share/agent-tooling/rex`. Mutable state lives in `~/.local/state/rex-visible` (override with `REX_VISIBLE_STATE_DIR`) so skill updates preserve session bindings, receipts, and the local coordination database. Neither state nor transcripts belong in Git.

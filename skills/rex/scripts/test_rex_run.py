@@ -374,6 +374,51 @@ class PreTrustTests(Home):
 
 
 class LaunchRecordTests(Home):
+    def mode_args(self, *extra):
+        worktree = self.directory("repo")
+        brief = self.home / "brief.md"
+        brief.write_text("brief")
+        return [
+            "--mode",
+            "review",
+            "--label",
+            "PER-62",
+            "--worktree",
+            str(worktree),
+            "--brief",
+            str(brief),
+            "--callback",
+            "bot",
+            *extra,
+        ]
+
+    def test_mode_positional_ticket_defaults_and_refuses_before_effects(self):
+        argv = self.mode_args("PER-62-1")
+        with (
+            patch.object(
+                rex_run.ticket_guard, "load", side_effect=AssertionError("ticket read")
+            ),
+            patch.object(rex_run, "pre_trust", side_effect=AssertionError("trust")),
+            patch.object(rex_run, "open_tab", side_effect=AssertionError("pane")),
+        ):
+            self.assertEqual(rex_run.main(argv), rex_run.Refusal.UNSUPPORTED_PROFILE)
+
+    def test_mode_rejects_model_effort_and_guard_profile_conflicts(self):
+        base = self.mode_args("PER-62-1")
+        for option in (
+            ("--model", "sonnet"),
+            ("--effort", "low"),
+            ("--guard-profile", "implement"),
+        ):
+            with self.subTest(option=option), self.assertRaises(SystemExit):
+                rex_run.main([*base, *option])
+
+    def test_mode_accepts_explicit_matching_tier_and_effort(self):
+        selected = rex_run.runtime_policy.resolve(
+            "review", tier="default", effort="medium"
+        )
+        self.assertEqual((selected.tier, selected.effort), ("default", "medium"))
+
     def test_a_launch_records_the_run_for_the_reaper(self):
         worktree = self.directory("repo")
         subprocess.run(["git", "init", "-q", "-b", "topic", worktree], check=True)
