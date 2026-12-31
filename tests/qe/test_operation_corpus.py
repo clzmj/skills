@@ -1,9 +1,13 @@
 """Independent static expectations and intentional mutations for both adapters."""
 
 from dataclasses import asdict
+import ast
+import inspect
 import json
 from pathlib import Path
 import subprocess
+import textwrap
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -36,6 +40,129 @@ REQUIRED = {
 
 
 class CorpusTests(unittest.TestCase):
+    def test_each_named_guard_mutation_fails_both_provider_suites(self):
+        import ticket_guard
+
+        def remove_read_check(kind):
+            tree = ast.parse(
+                textwrap.dedent(inspect.getsource(replay.guard_broker.read_approved))
+            )
+
+            class Disable(ast.NodeTransformer):
+                count = 0
+
+                def visit_If(self, node):
+                    self.generic_visit(node)
+                    if (
+                        kind == "allowlist"
+                        and ast.unparse(node.test) == "name not in approved"
+                    ):
+                        node.test = ast.Constant(False)
+                        self.count += 1
+                    return node
+
+                def visit_Compare(self, node):
+                    if kind == "hardlink" and ast.unparse(node) == "info.st_nlink != 1":
+                        self.count += 1
+                        return ast.Constant(False)
+                    return self.generic_visit(node)
+
+            transform = Disable()
+            changed = ast.fix_missing_locations(transform.visit(tree))
+            self.assertEqual(
+                transform.count, 1, "mutation must disable exactly one real guard"
+            )
+            namespace = dict(vars(replay.guard_broker))
+            exec(compile(changed, "<single-guard-mutation>", "exec"), namespace)
+            return namespace["read_approved"]
+
+        mutations = {
+            "compose-project": lambda: patch.object(
+                ticket_guard, "leaves_compose_project", return_value=False
+            ),
+            "compose-overrides": lambda: patch.object(
+                ticket_guard, "_overrides", return_value=False
+            ),
+            "compose-redirections": lambda: patch.object(
+                ticket_guard, "_without_redirects", side_effect=lambda value: value
+            ),
+            "review-read-only": lambda: patch.object(
+                ticket_guard, "review_refusal", return_value=None
+            ),
+            "review-protected-output": lambda: patch.object(
+                ticket_guard, "unsafe_review_output", return_value=False
+            ),
+            "shell-escalation-options": lambda: patch.object(
+                ticket_guard, "safe_shell_options", return_value=True
+            ),
+            "read-allowlist": lambda: patch.object(
+                replay.guard_broker, "read_approved", remove_read_check("allowlist")
+            ),
+            "symlink-protection": lambda: patch.object(
+                replay.guard_broker.os, "O_NOFOLLOW", 0
+            ),
+            "hardlink-protection": lambda: patch.object(
+                replay.guard_broker, "read_approved", remove_read_check("hardlink")
+            ),
+            "protected-paths": lambda: patch.object(
+                replay.guard_broker, "_PROTECTED", frozenset()
+            ),
+            "pending-save": lambda: patch.object(
+                replay.BindingRegistry, "enqueue_question", return_value=None
+            ),
+            "secret-authorization": lambda: patch.object(
+                replay.guard_broker,
+                "redact",
+                return_value=SimpleNamespace(secret_present=False),
+            ),
+            "single-use-approval": lambda: patch.object(
+                replay.BindingRegistry, "consume_approval", return_value=None
+            ),
+        }
+        cases = replay.load_cases()
+        # This proof also works in isolation: unrelated baseline failures must
+        # never count as successful mutation detection.
+        for provider in ("claude", "codex"):
+            for row in cases:
+                replay.assert_result(row, replay.replay(row, provider))
+        table = {}
+        for name, mutation in mutations.items():
+            table[name] = {}
+            with mutation():
+                for provider in ("claude", "codex"):
+                    failures = []
+                    for row in cases:
+                        try:
+                            replay.assert_result(row, replay.replay(row, provider))
+                        except AssertionError:
+                            failures.append(f"{row.id}/{row.variant}")
+                    table[name][provider] = failures
+                    with self.subTest(rule=name, provider=provider):
+                        self.assertTrue(
+                            failures,
+                            "disabling a real guard left this provider suite green",
+                        )
+        print("GUARD_MUTATION_EVIDENCE=" + json.dumps(table, sort_keys=True))
+
+    def test_saved_question_payload_and_outbox_are_compared_not_just_pending_count(
+        self,
+    ):
+        row = self.case("M2-03", "strict-ask-persists-pending-then-denies")
+        original = replay.BindingRegistry.enqueue_question
+
+        def tamper(registry, identity, turn, request, payload):
+            return original(
+                registry, identity, turn, request, {**payload, "kind": "tampered"}
+            )
+
+        with patch.object(replay.BindingRegistry, "enqueue_question", new=tamper):
+            for provider in ("claude", "codex"):
+                with (
+                    self.subTest(provider=provider),
+                    self.assertRaisesRegex(AssertionError, "saved question/outbox"),
+                ):
+                    replay.assert_result(row, replay.replay(row, provider))
+
     def test_schema_stable_ids_and_explicit_provider_outcomes(self):
         cases = replay.load_cases()
         ids = {row["id"] for row in cases}
@@ -48,7 +175,8 @@ class CorpusTests(unittest.TestCase):
         for row in cases:
             with self.subTest(case=row["id"], variant=row["variant"]):
                 self.assertIn(row["classification"], {"E", "S", "U"})
-                self.assertIn(row["route"], {"offline-broker", "native-admission"})
+                self.assertIsInstance(row, replay.schema.OperationCase)
+                self.assertIn(row["route"], set(replay.schema.Route))
                 self.assertEqual(set(row["native_admission"]), {"claude", "codex"})
                 self.assertIn("synthetic", row["provenance"])
                 if row["route"] == "native-admission":
@@ -144,6 +272,13 @@ class CorpusTests(unittest.TestCase):
                     "reads": 0,
                     "writes": 0,
                     "remote_effects": 0,
+                    "pending": 0,
+                    "question_case": "",
+                    "expected_rule": {
+                        "crash": "policy-crash",
+                        "timeout": "policy-timeout",
+                        "malformed": "malformed-policy",
+                    }[fault],
                 }
                 for provider in ("claude", "codex"):
                     with self.subTest(provider=provider, case=row["id"], fault=fault):
@@ -162,7 +297,15 @@ class CorpusTests(unittest.TestCase):
             ("shell", {"command": ["cat", "../private"]}),
         ]
         for tool, arguments in calls:
-            row = {**control, "tool": tool, "arguments": arguments, "policy": "deny"}
+            row = {
+                **control,
+                "tool": tool,
+                "arguments": arguments,
+                "policy": "deny",
+                "expected_rule": "policy:M2-08"
+                if tool.startswith("mcp__")
+                else "policy:M2-05",
+            }
             for provider in ("claude", "codex"):
                 with self.subTest(provider=provider, tool=tool):
                     replay.assert_result(row, replay.replay(row, provider))

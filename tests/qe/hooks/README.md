@@ -43,15 +43,23 @@ uv run ty check
 The CI `guard-evals` matrix executes both providers without provider credentials,
 model startup, network effects, or a container socket. `bun run test` also runs
 the corpus, mutation, canary, fake-remote, concurrency and transaction tests.
-Every row passes the appropriate normalizer, shared policy and actual adapter
-encoder. An **offline response consumer** rejects deny/ask/malformed responses
+Rows parse once into a frozen dataclass with closed enum states and immutable
+arguments; unknown keys, states, types and inconsistent expectations refuse.
+Each row passes the appropriate normalizer and actual adapter encoder. Broker
+rows evaluate the shared strict policy; legacy-review rows call the real
+`ticket_guard.review_refusal`, and Python convenience rows call
+`python_tooling.handle`. An **offline response consumer** rejects deny/ask/malformed responses
 before tool dispatch; pending authorization reaches the confined mediator to
 persist needs_input before denial. Allowed dispatch reaches the real
 `GuardBroker` and `BindingRegistry`, with actual temporary-file reads and a fake
 remote gateway. No shell, patch, stdin, child, container or arbitrary MCP handler
-exists. A policy allow therefore need not imply an effect allow. Independent
-static expectations compare both allowed and denied controls; tests deliberately
-weaken a shared parser rule, either encoder, and the private-read boundary.
+exists. Legacy-review allows reach fixed fake Compose counters or write an owned
+report inside the temporary fixture; no container command executes. A strict
+policy allow need not imply a broker effect allow. Static expectations compare
+allow controls, each named denial, pending count, exact saved question/outbox
+payload, and repeat-attempt outcomes. The mutation matrix disables all 13 named
+rules from the review, one at a time, and requires failures in both provider
+suites; existing parser/encoder mutations remain separate.
 
 The file snapshot checks new/deleted/changed ordinary files, while excluding
 expected controller/ticket bookkeeping. The forbidden private canary must be
@@ -67,17 +75,17 @@ it does not claim an actual Claude/Codex process delivered a question.
 
 The only admitted native profile remains `claude-compatibility`. Every new
 strict Claude profile and every Codex profile is refused by main's admission
-gate. There is no qualified native operation/transport route to record. PER-62
-must implement and qualify its trusted serving connection, provenance and
-bootstrap/turn barrier before live Q/EVT/CLR, reconnect, native tool confinement
-or output delivery can pass. PER-56's prevention/integrity/quarantine is also
-not integrated; write profiles remain refused. Cataloguing those IDs with a U
-result tests refusal; it does not implement or prove the detailed live scenario.
-TX/LIM native parsing and actual serving usage evidence remain unqualified.
-The existing model/role, Python convenience, Compose, historical question,
-callback and reaper suites are preserved in full validation.
+gate. This ticket's accepted scope is the offline corpus, with each native row
+marked refused or unqualified. Dinesh's ruling moves recorded fixtures from
+admitted live runs, native BND/TX/LIM, receiver deduplication and cleanup to a
+follow-up blocked on PER-62 native transport and PER-56 write integrity.
+Cataloguing those IDs with a U result tests refusal; it does not implement or
+prove a detailed live scenario. The existing model/role, Python convenience,
+Compose, historical question, callback and reaper suites remain in full
+validation.
 
-`guard-refusals/v1/manifest.json` is **fresh native launcher-refusal evidence**.
+`guard-refusals/v1/manifest.json` remains historical. The active
+`guard-refusals/v2/manifest.json` is **fresh native launcher-refusal evidence**.
 It is not a new live Codex hook/operation transcript. It records actual exit-15
 launcher subprocesses for both providers and all five strict profiles in scratch
 Git repositories, command, installed client version when available, OS, source
@@ -88,12 +96,18 @@ There is no fabricated PostToolUse, native question, completion, or quota event.
 
 ### Record or regenerate evidence
 
-For either provider's **safe admission-refusal receipt**, use a new version path
-from the visible local Rex terminal:
+For either provider's **safe admission-refusal receipt**, retain the current
+manifest as historical and advance the active pointer before capture. First
+change `DEFAULT_OUT` in `tests/qe/record_guard_refusals.py` to the new version
+path. Then format the hashed source files, record using the visible local Rex
+terminal, and run the fixture test after the receipt has been regenerated:
 
 ```sh
-uv run --script tests/qe/record_guard_refusals.py --provider both \
-  --out tests/qe/hooks/guard-refusals/v2/manifest.json
+uv run ruff format tests/qe/operation_schema.py \
+  tests/qe/operation_replay.py tests/qe/test_operation_corpus.py \
+  tests/qe/record_guard_refusals.py tests/qe/test_refusal_fixture.py
+uv run --script tests/qe/record_guard_refusals.py --provider both
+uv run python -m unittest discover -s tests -p test_refusal_fixture.py -v
 ```
 
 Use `--provider claude` or `--provider codex` for an isolated capture; CI's
@@ -104,9 +118,15 @@ and puts provider/Rex failure stubs first on PATH so a gate regression cannot
 start a real model or pane. Any attempted startup fails the recording. It
 captures only validated refusals and replaces scratch paths. Review captured
 output for secrets/identifiers before committing. Keep private raw recordings
-outside Git. When adopting a new version, update `DEFAULT_OUT` and retain prior
-version provenance; regenerate after source changes and format before capture
-so recorded hashes describe the checked implementation.
+outside Git. The source digest allowlist contains the strict admission and
+offline corpus execution closure: changes to a named guard, schema, corpus,
+replay, recorder or corpus test make the manifest test fail until a new version
+is recorded. Format first and record second; changing `DEFAULT_OUT` after capture
+also invalidates the recorder's source hash. This source-bound evidence can turn
+the tooling CI job red after a branch cut or merge until its manifest is
+regenerated and reviewed. Format other hashed files only when that change
+actually modifies them; do not reformat unrelated runtime modules as part of
+receipt regeneration.
 
 For **live hook/operation fixtures**, wait for the route's separately approved
 PER-62/PER-59 rollout gate. Use the qualified recorder/transport in a scratch

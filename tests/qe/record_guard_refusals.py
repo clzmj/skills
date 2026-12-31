@@ -29,25 +29,30 @@ PROFILES = (
 )
 PROVIDERS = ("claude", "codex")
 SOURCE_ARTIFACTS = (
+    # Strict preflight closure: rex_run reaches guard_profiles before it can
+    # inspect a ticket, trust a checkout, allocate a pane, or start a provider.
     "skills/rex/scripts/rex_run.py",
-    "skills/rex/scripts/ticket_guard.py",
-    "skills/rex/scripts/question_hooks.py",
-    "skills/rex/scripts/install_hooks.py",
     "skills/rex/scripts/guard_profiles.py",
+    # Offline corpus execution closure: normalized calls, decisions, binding,
+    # and the only confined effect handlers used by replay.
+    "skills/rex/scripts/ticket_guard.py",
     "skills/rex/scripts/guard_policy.py",
     "skills/rex/scripts/guard_adapters.py",
     "skills/rex/scripts/guard_binding.py",
     "skills/rex/scripts/guard_broker.py",
-    "skills/rex/scripts/config/roles.toml",
-    "skills/rex/scripts/config/models.toml",
+    "skills/rex/scripts/agent_types.py",
+    "skills/rex/scripts/question_redact.py",
+    "skills/rex/scripts/question_model.py",
+    # PY-01 is exercised as an offline policy/convenience rule.
+    "skills/python-tooling/scripts/python_tooling.py",
+    # Corpus, parser/schema and versioned replay entry points.
     "tests/qe/operation_corpus.toml",
+    "tests/qe/operation_schema.py",
     "tests/qe/operation_replay.py",
     "tests/qe/record_guard_refusals.py",
     "tests/qe/test_operation_corpus.py",
-    "tests/qe/test_binding_scenarios.py",
-    "tests/qe/test_refusal_fixture.py",
 )
-DEFAULT_OUT = ROOT / "tests/qe/hooks/guard-refusals/v1/manifest.json"
+DEFAULT_OUT = ROOT / "tests/qe/hooks/guard-refusals/v2/manifest.json"
 
 
 def digest(data: bytes) -> str:
