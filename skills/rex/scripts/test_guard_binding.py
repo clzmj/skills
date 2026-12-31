@@ -629,10 +629,6 @@ class BindingRegistryTests(unittest.TestCase):
         native = self.ready(run)
         self.registry.enqueue_question(native, "turn-1", "request-1", {"ask": "choose"})
         self.now += 301
-        with self.assertRaises(BindingError):
-            self.registry.answer_question(
-                native, "turn-1", "request-1", {"selection": "yes"}
-            )
         calls = []
         renewed = self.registry.renew(
             native,
@@ -659,6 +655,169 @@ class BindingRegistryTests(unittest.TestCase):
             ).current_turn,
             "turn-2",
         )
+
+    def test_answer_question_refreshes_lease_and_late_answer_is_accepted(self) -> None:
+        run = spec("answer-refresh")
+        native = self.ready(run)
+        self.registry.enqueue_question(native, "turn-1", "request-1", {"ask": "choose"})
+        self.now += 301
+        self.registry.answer_question(
+            native, "turn-1", "request-1", {"selection": "yes"}
+        )
+        self.assertEqual(self.registry.pending_questions(run.run_id), ())
+        # The answer's state transition recovers the waiting lease. Admission
+        # still performs fresh ticket/config checks before the next turn.
+        admitted = self.registry.admit_turn(
+            native,
+            "turn-2",
+            validate_ticket=lambda _: True,
+            validate_config=lambda _: True,
+        )
+        self.assertEqual(
+            (admitted.state, admitted.current_turn), ("admitted", "turn-2")
+        )
+
+    def test_answer_before_expiry_refreshes_the_following_turn_lease(self) -> None:
+        run = spec("answer-near-expiry")
+        native = self.ready(run)
+        self.registry.enqueue_question(native, "turn-1", "request-1", {"ask": "choose"})
+        self.now += 299
+        self.registry.answer_question(
+            native, "turn-1", "request-1", {"selection": "yes"}
+        )
+        self.now += 2
+        self.assertEqual(
+            self.registry.admit_turn(
+                native,
+                "turn-2",
+                validate_ticket=lambda _: True,
+                validate_config=lambda _: True,
+            ).current_turn,
+            "turn-2",
+        )
+
+    def test_enqueue_near_expiry_refreshes_waiting_lease_for_late_answer(self) -> None:
+        run = spec("enqueue-refresh")
+        native = self.ready(run)
+        self.now += 299
+        self.registry.enqueue_question(native, "turn-1", "request-1", {"ask": "choose"})
+        self.now += 2
+        self.registry.answer_question(
+            native, "turn-1", "request-1", {"selection": "yes"}
+        )
+        self.assertEqual(self.registry.pending_questions(run.run_id), ())
+        self.registry.admit_turn(
+            native,
+            "turn-2",
+            validate_ticket=lambda _: True,
+            validate_config=lambda _: True,
+        )
+
+    def test_identical_pending_retry_refreshes_but_conflicting_retry_does_not(
+        self,
+    ) -> None:
+        run = spec("enqueue-retry-refresh")
+        native = self.ready(run)
+        payload = {"tool_name": "Bash", "command": "git push"}
+        self.now += 299
+        self.registry.enqueue_question(native, "turn-1", "request-1", payload)
+        first_lease = self.registry.resolve(
+            native, "turn-1", allow_waiting=True
+        ).lease_until
+        self.now += 200
+        self.registry.enqueue_question(native, "turn-1", "request-1", payload)
+        renewed = self.registry.resolve(
+            native, "turn-1", allow_waiting=True
+        ).lease_until
+        self.assertGreater(renewed, first_lease)
+        self.now += 301
+        with self.assertRaises(BindingError):
+            self.registry.enqueue_question(
+                native,
+                "turn-1",
+                "request-1",
+                {"tool_name": "Bash", "command": "git push other"},
+            )
+        current = self.registry.resolve(native, "turn-1", allow_waiting=True)
+        self.assertLessEqual(current.lease_until, self.now)
+        self.assertEqual(len(self.registry.pending_questions(run.run_id)), 1)
+
+    def test_finish_turn_refreshes_lease_for_delayed_next_turn(self) -> None:
+        run = spec("finish-refresh")
+        native = self.ready(run)
+        self.now += 299
+        self.registry.finish_turn(native, "turn-1")
+        self.now += 2
+        admitted = self.registry.admit_turn(
+            native,
+            "turn-2",
+            validate_ticket=lambda _: True,
+            validate_config=lambda _: True,
+        )
+        self.assertEqual(
+            (admitted.state, admitted.current_turn), ("admitted", "turn-2")
+        )
+
+    def test_invalid_answer_and_finish_do_not_renew_or_finish_expired_active_work(
+        self,
+    ) -> None:
+        waiting = spec("invalid-answer-refresh")
+        waiting_identity = self.ready(waiting)
+        self.registry.enqueue_question(
+            waiting_identity, "turn-1", "request-1", {"ask": "choose"}
+        )
+        self.now += 301
+        with self.assertRaises(BindingError):
+            self.registry.answer_question(
+                waiting_identity, "turn-1", "wrong-request", {"selection": "yes"}
+            )
+        with self.assertRaises(BindingError):
+            self.registry.answer_question(
+                waiting_identity, "turn-1", "request-1", {"accepted": True}
+            )
+        observed = self.registry.resolve(waiting_identity, "turn-1", allow_waiting=True)
+        self.assertEqual(observed.state, "waiting")
+        self.assertLessEqual(observed.lease_until, self.now)
+        self.assertEqual(len(self.registry.pending_questions(waiting.run_id)), 1)
+        with self.assertRaises(BindingError):
+            self.registry.guarded_effect(
+                waiting_identity,
+                "turn-1",
+                lambda _: self.fail("expired waiting effect ran"),
+            )
+
+        active = spec("expired-finish")
+        active_identity = self.ready(active)
+        self.now += 301
+        with self.assertRaises(BindingError):
+            self.registry.finish_turn(active_identity, "turn-1")
+        with self.assertRaises(BindingError):
+            self.registry.resolve(active_identity, "turn-1")
+
+    def test_approval_replay_has_a_distinct_typed_failure(self) -> None:
+        from guard_binding import ApprovalConsumed
+
+        run = spec("approval-typed-replay")
+        native = self.ready(run)
+        digest = "f" * 64
+        self.registry.consume_approval(native, "turn-1", "grant", digest, digest)
+        with self.assertRaises(ApprovalConsumed):
+            self.registry.consume_approval(native, "turn-1", "grant", digest, digest)
+        with self.assertRaises(BindingError) as mismatch:
+            self.registry.consume_approval(
+                native, "turn-1", "other-grant", digest, "e" * 64
+            )
+        self.assertNotIsInstance(mismatch.exception, ApprovalConsumed)
+
+        # Only a byte-for-byte same-payload replay is classified as consumed.
+        # Reusing the ID for another payload is an authorization mismatch that
+        # the broker must not skip in favor of a later grant.
+        different = "e" * 64
+        with self.assertRaises(BindingError) as altered:
+            self.registry.consume_approval(
+                native, "turn-1", "grant", different, different
+            )
+        self.assertNotIsInstance(altered.exception, ApprovalConsumed)
 
     def test_expired_waiting_question_can_be_inspected_but_not_effected(self) -> None:
         run = spec("lease-inspect")
@@ -690,9 +849,16 @@ class BindingRegistryTests(unittest.TestCase):
             }
             with self.subTest(validator=validator), self.assertRaises(BindingError):
                 self.registry.renew(native, **checks)
+            # A human answer only resolves the question. It does not bypass the
+            # fresh ticket/config barrier for the next admitted turn.
+            self.registry.answer_question(
+                native, "turn-1", "request-1", {"selection": "yes"}
+            )
             with self.assertRaises(BindingError):
-                self.registry.answer_question(
-                    native, "turn-1", "request-1", {"selection": "yes"}
+                self.registry.admit_turn(native, "turn-2", **checks)
+            with self.assertRaises(BindingError):
+                self.registry.guarded_effect(
+                    native, "turn-2", lambda _: self.fail("unvalidated work ran")
                 )
 
     def test_remote_approval_is_single_use_bound_to_payload_and_persisted_before_effect(

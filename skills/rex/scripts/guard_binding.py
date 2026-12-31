@@ -42,6 +42,10 @@ class BindingError(RuntimeError):
     """A run binding is absent, stale, conflicting, or not admitted."""
 
 
+class ApprovalConsumed(BindingError):
+    """One exact controller-issued approval has already been attempted."""
+
+
 @dataclass(frozen=True, slots=True)
 class RunSpec:
     run_id: str
@@ -405,11 +409,11 @@ class BindingRegistry:
                 raise BindingError("ticket is stale or no longer valid")
             if not validate_config(spec):
                 raise BindingError("effective provider configuration changed")
+            lease = self.clock() + 300
             if row["state"] == "admitted" and row["current_turn"] == turn_id:
+                self._renew_rows(db, spec.run_id, spec.generation, lease)
                 db.execute("COMMIT")
-                return BoundRun(
-                    spec, identity, "admitted", row["binding_lease"], turn_id
-                )
+                return BoundRun(spec, identity, "admitted", lease, turn_id)
             if row["state"] != "bound" or row["current_turn"] is not None:
                 raise BindingError(
                     "a prior turn or pending question must finish before admission"
@@ -424,11 +428,26 @@ class BindingRegistry:
                 (spec.run_id, spec.generation, turn_id, self.clock()),
             )
             db.execute(
-                "UPDATE runs SET state='admitted', current_turn=? WHERE run_id=?",
-                (turn_id, spec.run_id),
+                "UPDATE runs SET state='admitted', current_turn=?, lease_until=? WHERE run_id=?",
+                (turn_id, lease, spec.run_id),
+            )
+            db.execute(
+                "UPDATE bindings SET lease_until=? WHERE run_id=? AND generation=?",
+                (lease, spec.run_id, spec.generation),
             )
             db.execute("COMMIT")
-        return BoundRun(spec, identity, "admitted", row["binding_lease"], turn_id)
+        return BoundRun(spec, identity, "admitted", lease, turn_id)
+
+    @staticmethod
+    def _renew_rows(
+        db: sqlite3.Connection, run_id: str, generation: int, lease: float
+    ) -> None:
+        """Refresh run and binding expiry in the caller's transaction."""
+        db.execute(
+            "UPDATE bindings SET lease_until=? WHERE run_id=? AND generation=?",
+            (lease, run_id, generation),
+        )
+        db.execute("UPDATE runs SET lease_until=? WHERE run_id=?", (lease, run_id))
 
     def resolve(
         self, identity: NativeIdentity, turn_id: str, *, allow_waiting: bool = False
@@ -523,6 +542,17 @@ class BindingRegistry:
             ).fetchone()
             if not known:
                 raise BindingError("approval turn was not admitted by the controller")
+            prior = db.execute(
+                "SELECT payload_digest FROM consumed_approvals "
+                "WHERE run_id=? AND generation=? AND approval_id=?",
+                (row["run_id"], row["generation"], approval_id),
+            ).fetchone()
+            if prior is not None:
+                if prior["payload_digest"] != payload_digest:
+                    raise BindingError(
+                        "approval id was consumed for a different payload"
+                    )
+                raise ApprovalConsumed("approval was already consumed")
             try:
                 db.execute(
                     "INSERT INTO consumed_approvals VALUES (?, ?, ?, ?, ?)",
@@ -535,7 +565,7 @@ class BindingRegistry:
                     ),
                 )
             except sqlite3.IntegrityError as exc:
-                raise BindingError("approval was already consumed") from exc
+                raise BindingError("approval could not be recorded") from exc
             db.execute("COMMIT")
 
     def guarded_effect(
@@ -702,6 +732,10 @@ class BindingRegistry:
             if existing and existing["delivery_state"] != "pending":
                 db.execute("COMMIT")
                 return key
+            # Persisting/replaying the exact pending question is a waiting-state
+            # write, so refresh both leases only after its payload is validated.
+            lease = self.clock() + 300
+            self._renew_rows(db, bound.spec.run_id, bound.spec.generation, lease)
             db.execute(
                 "INSERT OR IGNORE INTO questions VALUES (?, ?, ?, ?, ?, 'pending', NULL)",
                 (
@@ -717,7 +751,8 @@ class BindingRegistry:
                 (key, bound.spec.run_id, bound.spec.generation, encoded),
             )
             db.execute(
-                "UPDATE runs SET state='waiting' WHERE run_id=?", (bound.spec.run_id,)
+                "UPDATE runs SET state='waiting', lease_until=? WHERE run_id=?",
+                (lease, bound.spec.run_id),
             )
             db.execute("COMMIT")
         return key
@@ -738,7 +773,9 @@ class BindingRegistry:
             raise BindingError("delivery acknowledgement is not a user answer")
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
-            row = self._lookup(db, identity)
+            # An exact pending human answer can recover an expired waiting
+            # lease. Other expired state still fails in _lookup.
+            row = self._lookup(db, identity, allow_expired_waiting=True)
             if row["state"] != "waiting" or row["current_turn"] != turn_id:
                 raise BindingError("no pending question on this current turn")
             changed = db.execute(
@@ -754,6 +791,8 @@ class BindingRegistry:
                 "AND delivery_state='pending' LIMIT 1",
                 (row["run_id"], row["generation"]),
             ).fetchone()
+            lease = self.clock() + 300
+            self._renew_rows(db, row["run_id"], row["generation"], lease)
             db.execute(
                 "UPDATE runs SET state=?, current_turn=? WHERE run_id=?",
                 (
@@ -812,6 +851,8 @@ class BindingRegistry:
             ).fetchone()
             if pending:
                 raise BindingError("pending question prevents turn completion")
+            lease = self.clock() + 300
+            self._renew_rows(db, row["run_id"], row["generation"], lease)
             db.execute(
                 "UPDATE runs SET state='bound', current_turn=NULL WHERE run_id=?",
                 (row["run_id"],),
