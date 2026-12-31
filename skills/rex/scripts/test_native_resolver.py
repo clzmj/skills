@@ -3,6 +3,8 @@
 from dataclasses import asdict, replace
 import os
 from pathlib import Path
+import socket
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -48,8 +50,57 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(attempts[0], attempts[1])
         self.assertEqual(self.store.pending_outbox(), ())
 
+    def test_dispatch_loop_survives_transient_sqlite_busy(self):
+        native, _ = self.ready()
+        self.store.event(
+            native,
+            Event(Kind.RESULT, "turn-1", completed=True, success=True, result="final"),
+        )
+        original = self.store.dispatch
+        attempts = []
+
+        def flaky(send):
+            attempts.append(None)
+            if len(attempts) == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return original(send)
+
+        stopped = threading.Event()
+
+        def send(_key, _body):
+            stopped.set()
+            return True
+
+        with patch.object(self.store, "dispatch", side_effect=flaky):
+            thread = threading.Thread(
+                target=dispatch_loop, args=(self.store, stopped, send)
+            )
+            thread.start()
+            thread.join(3)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(self.store.pending_outbox(), ())
+
+    def test_client_retries_only_explicit_sqlite_busy(self):
+        with patch.object(
+            self.client,
+            "_call_once",
+            side_effect=[sqlite3.OperationalError("database is locked"), {"ok": True}],
+        ) as call_once:
+            self.assertEqual(self.client.call("channel", op="resolve"), {"ok": True})
+        self.assertEqual(call_once.call_count, 2)
+
+        with patch.object(
+            self.client, "_call_once", side_effect=BindingError("refused")
+        ) as call_once:
+            with self.assertRaises(BindingError):
+                self.client.call("channel", op="event", event={})
+        self.assertEqual(call_once.call_count, 1)
+
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir="/private/tmp")
+        self.temp = tempfile.TemporaryDirectory(
+            dir=str(Path("/tmp").resolve()), prefix="r"
+        )
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name)
         self.store = ControllerStore(root / "state/bindings.sqlite")
@@ -61,6 +112,7 @@ class ResolverTests(unittest.TestCase):
             root / "requester.key",
             "requester-one",
         )
+        self.assertLess(len(os.fsencode(self.config.socket_path)), 100)
         for path, value in (
             (self.config.control_key_file, self.control),
             (self.config.requester_key_file, self.requester),
@@ -215,6 +267,62 @@ class ResolverTests(unittest.TestCase):
             self.client.call(newer, op="resolve")
         with self.assertRaises(BindingError):
             self.client.mount(replace(native, connection_id="new-unproven"), "turn-1")
+
+    def test_stale_socket_is_removed_and_server_restarts(self):
+        native, _ = self.ready()
+        self.server.shutdown()
+        self.server.server_close()
+        stale = socket.socket(socket.AF_UNIX)
+        stale.bind(str(self.config.socket_path))
+        stale.close()
+
+        restarted = ResolverServer(self.config.socket_path, self.service)
+        self.addCleanup(restarted.server_close)
+        restarted_thread = threading.Thread(
+            target=restarted.serve_forever,
+            kwargs={"poll_interval": 0.01},
+            daemon=True,
+        )
+        restarted_thread.start()
+        self.addCleanup(restarted.shutdown)
+        channel = self.client.mount(native, "turn-1")
+        self.assertEqual(self.client.call(channel, op="resolve")["run_id"], "one")
+
+    def test_second_server_does_not_fence_active_runs(self):
+        native, _ = self.ready()
+        self.assertEqual(
+            self.store.resolve(native, "turn-1", allow_waiting=True).state, "admitted"
+        )
+
+        # Exercise the same construction path as main: the lifetime lock and bind
+        # fail before the fence operation can run.
+        config = self.config
+        with (
+            patch("native_resolver.ResolverConfig.load", return_value=config),
+            patch(
+                "native_resolver.private_read",
+                side_effect=[self.control.encode(), self.requester.encode()],
+            ),
+            self.assertRaises(OSError),
+        ):
+            from native_resolver import main
+
+            main(["--config", str(config.registry)])
+        self.assertEqual(
+            self.store.resolve(native, "turn-1", allow_waiting=True).state, "admitted"
+        )
+
+    def test_close_does_not_unlink_replacement_socket_inode(self):
+        path = self.config.socket_path
+        path.unlink()
+        replacement = socket.socket(socket.AF_UNIX)
+        replacement.bind(str(path))
+        replacement.close()
+        replacement_inode = path.lstat().st_ino
+
+        self.server.server_close()
+        self.assertTrue(path.exists())
+        self.assertEqual(path.lstat().st_ino, replacement_inode)
 
     def test_malformed_event_cannot_assert_success_or_route_recipient(self):
         _, channel = self.ready()

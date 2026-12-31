@@ -15,7 +15,11 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sqlite3
+import threading
+import queue
 import time
+from datetime import UTC
 from typing import Any, Callable
 
 import codex_sessions
@@ -26,6 +30,7 @@ from native_resolver import ResolverClient, ResolverConfig, private_read
 from provider_events import Event, Kind
 from question_redact import redact
 from run_controller import ControllerStore, LaunchPlan, RunController
+from sqlite_retry import retry_busy, is_busy
 import runtime_policy
 import role_models
 import ticket_guard
@@ -78,9 +83,60 @@ def read_request(path: Path) -> tuple[LaunchPlan, str]:
     return LaunchPlan(**data), value["profile"]
 
 
-def validate_ticket(spec: RunSpec) -> bool:
+def registered_request(path: Path, config: ResolverConfig) -> LaunchPlan | None:
+    """Recover an exact controller-registered reference for rejection/cleanup only."""
+    if (
+        path.name != "request.json"
+        or path.parent.resolve() != path.parent.absolute()
+        or not config.registry.is_file()
+    ):
+        return None
+    from contextlib import closing
+
+    store = ControllerStore(config.registry)
+    with closing(store._connect()) as db:
+        rows = db.execute(
+            "SELECT r.spec_json,e.payload FROM runs r JOIN runtime_evidence e ON e.run_id=r.run_id"
+        ).fetchall()
+    matches = []
+    for row in rows:
+        spec = RunSpec(**json.loads(row["spec_json"]))
+        if (
+            spec.artifact_roots
+            and Path(spec.artifact_roots[0]) / "request.json" == path.absolute()
+        ):
+            matches.append(LaunchPlan(spec=spec, **json.loads(row["payload"])))
+    return matches[0] if len(matches) == 1 else None
+
+
+def reject_early_launch(args, reason: str) -> None:
+    config = ResolverConfig.load()
+    plan = registered_request(args.request, config)
+    if plan is None or plan.spec.provider.value != args.provider:
+        return  # No registered authority: no guessed recipient or block.
+    store = ControllerStore(config.registry)
     try:
-        ticket = ticket_guard.load(spec.task_id, {})
+        retry_busy(lambda: store.abort_bootstrap(plan.spec, reason))
+    except BindingError:
+        pass  # Released/finished/already rejected state cannot be overwritten.
+
+
+def ticket_observation(spec: RunSpec, *, fresh: bool = True):
+    """Admission needs freshness; a live waiting run only needs valid identity/status."""
+    ticket = ticket_guard.load(spec.task_id, {}, current=fresh)
+    now = ticket_guard.datetime.now(UTC)
+    age = now - ticket.verified_at
+    if (
+        ticket.id != spec.ticket_id
+        or ticket.status in ticket_guard.CLOSED
+        or age < -ticket_guard.CLOCK_SKEW
+    ):
+        raise BindingError("ticket is missing, closed or invalid for this run")
+    return ticket, age >= ticket_guard.max_age({})
+
+
+def _review_head_matches(spec: RunSpec) -> bool:
+    try:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         head = subprocess.run(
             [
@@ -98,8 +154,29 @@ def validate_ticket(spec: RunSpec) -> bool:
             timeout=10,
             check=True,
         ).stdout.strip()
-        return ticket.id == spec.ticket_id and head == spec.reviewed_head
-    except (OSError, subprocess.SubprocessError, ticket_guard.TicketError):
+        return head == spec.reviewed_head
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        ticket_guard.TicketError,
+        BindingError,
+    ):
+        return False
+
+
+def validate_ticket(spec: RunSpec) -> bool:
+    try:
+        ticket_observation(spec)
+        return spec.mode != "review" or _review_head_matches(spec)
+    except (OSError, ValueError, ticket_guard.TicketError, BindingError):
+        return False
+
+
+def validate_live_ticket(spec: RunSpec) -> bool:
+    try:
+        ticket_observation(spec, fresh=False)
+        return True
+    except (OSError, ValueError, ticket_guard.TicketError, BindingError):
         return False
 
 
@@ -108,16 +185,21 @@ def validate_config(spec: RunSpec) -> bool:
         selected = runtime_policy.resolve(
             spec.mode, provider=spec.provider.value, tier=spec.tier
         )
-        return spec.policy_digest == policy_digest(selected) and (
-            selected.runtime_digest,
-            selected.mapping_digest,
-            selected.requested_model,
-            selected.effort,
-        ) == (
-            spec.config_digest,
-            spec.mapping_digest,
-            spec.model_request,
-            spec.model_effort,
+        return (
+            (spec.mode != "review" or _review_head_matches(spec))
+            and spec.policy_digest == policy_digest(selected)
+            and (
+                selected.runtime_digest,
+                selected.mapping_digest,
+                selected.requested_model,
+                selected.effort,
+            )
+            == (
+                spec.config_digest,
+                spec.mapping_digest,
+                spec.model_request,
+                spec.model_effort,
+            )
         )
     except (OSError, ValueError):
         return False
@@ -200,6 +282,62 @@ class OutputCapture:
         self.stream.close()
 
 
+class CallbackPump:
+    """One bounded wake-up queue; network delivery never runs on native I/O."""
+
+    def __init__(self, store: ControllerStore, send, run_id: str):
+        self.store, self.send, self.run_id = store, send, run_id
+        self.queue: queue.Queue[bool] = queue.Queue(maxsize=1)
+        self.stopped = threading.Event()
+        self.thread = threading.Thread(
+            target=self._run, name="rex-callback-pump", daemon=True
+        )
+
+    def wake(self):
+        try:
+            self.queue.put_nowait(True)
+        except queue.Full:
+            pass
+
+    def start(self):
+        self.thread.start()
+        self.wake()
+
+    def _run(self):
+        while not self.stopped.is_set():
+            try:
+                self.queue.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            try:
+                self.store.dispatch(self.send, run_id=self.run_id)
+            except (OSError, ValueError, RuntimeError, sqlite3.Error):
+                pass  # Resolver retries from the durable DB after wrapper exit.
+            finally:
+                self.queue.task_done()
+            self.stopped.wait(0.1)
+
+    def flush(self, timeout=1.0):
+        self.wake()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                pending = [
+                    row
+                    for row in self.store.pending_outbox()
+                    if json.loads(row[2]).get("run_id") == self.run_id
+                ]
+            except sqlite3.Error:
+                return
+            if not pending:
+                return
+            self.stopped.wait(0.01)
+
+    def stop(self):
+        self.stopped.set()
+        self.thread.join(timeout=0.2)
+
+
 class NativeRuntime:
     """Admitted process -> fixed resolver -> durable outbox -> receipt receiver."""
 
@@ -215,6 +353,7 @@ class NativeRuntime:
             [str, dict[str, object]], bool
         ] = grokbot_callback.send_bound_callback,
         resume: bool = False,
+        renew_ticket_check: Callable[[RunSpec], bool] | None = None,
     ):
         self.plan, self.adapter, self.resolver, self.send = (
             plan,
@@ -223,6 +362,10 @@ class NativeRuntime:
             send,
         )
         self.store = ControllerStore(resolver.config.registry)
+        self.delivery = CallbackPump(self.store, send, plan.spec.run_id)
+        self.live_ticket_check = renew_ticket_check or (
+            validate_live_ticket if ticket_check is validate_ticket else ticket_check
+        )
         self.channel: str | None = None
         self.identity: NativeIdentity | None = None
         self.turn: str | None = None
@@ -246,7 +389,21 @@ class NativeRuntime:
             validate_ticket=ticket_check,
             validate_config=config_check,
             before_release=self._mount,
+            renew_ticket=self._renew_ticket,
         )
+
+    def _renew_ticket(self, spec):
+        if not self.live_ticket_check(spec):
+            return False
+        if self.live_ticket_check is validate_live_ticket:
+            ticket, stale = ticket_observation(spec, fresh=False)
+            if stale:
+                retry_busy(
+                    lambda: self.store.ticket_needs_reverification(
+                        spec, ticket.verified_at.isoformat()
+                    )
+                )
+        return True
 
     def _mount(self, bound) -> None:
         self.identity, self.turn = bound.identity, bound.current_turn
@@ -282,15 +439,35 @@ class NativeRuntime:
             os.fsync(stream.fileno())
 
     def _dispatch(self) -> None:
-        try:
-            self.store.dispatch(self.send)
-        except (OSError, ValueError, RuntimeError):
-            pass  # Durable outbox remains pending; delivery is not authority.
+        self.delivery.wake()
+
+    def _database(self, operation):
+        while True:
+            try:
+                return retry_busy(operation)
+            except sqlite3.Error as error:
+                heartbeat = self.controller.heartbeats.get(self.identity)
+                if (
+                    not is_busy(error)
+                    or heartbeat is None
+                    or heartbeat.stopped.is_set()
+                    or heartbeat.lease_until is None
+                    or self.store.clock() >= heartbeat.lease_until
+                ):
+                    raise
+                time.sleep(0.05)
 
     def _answers(self) -> None:
         assert self.channel is not None
+        channel = self.channel
+        if not self.controller.validate_ticket(self.plan.spec):
+            if self._renew_ticket(self.plan.spec):
+                return  # Await bot reverification, keep native input unclaimed.
+            raise BindingError("native ticket is missing, closed or invalid")
         try:
-            answers = self.resolver.call(self.channel, op="answers")["answers"]
+            answers = self._database(lambda: self.resolver.call(channel, op="answers"))[
+                "answers"
+            ]
         except BindingError:
             return  # WAITING is not native input authorization.
         for request, answer in answers:
@@ -326,6 +503,7 @@ class NativeRuntime:
     ) -> str | None:
         started = time.monotonic()
         completion = None
+        self.delivery.start()
         try:
             if recover_identity is None:
                 self.controller.start(self.plan)
@@ -336,6 +514,7 @@ class NativeRuntime:
                 and self.identity is not None
                 and self.turn is not None
             )
+            channel = self.channel
             while timeout is None or time.monotonic() - started < timeout:
                 self._dispatch()
                 self._answers()
@@ -383,11 +562,13 @@ class NativeRuntime:
                     os.replace(temporary, self.request_map)
                 self.capture.append(event)
                 if self.identity.provider.value == "codex":
-                    key = codex_sessions.bound_event(
-                        self.resolver, self.channel, self.identity, event
+                    key = self._database(
+                        lambda: codex_sessions.bound_event(
+                            self.resolver, self.channel, self.identity, event
+                        )
                     )
                 else:
-                    key = self.resolver.event(self.channel, event)
+                    key = self._database(lambda: self.resolver.event(channel, event))
                 self._dispatch()
                 if key and event.kind is Kind.RESULT and event.completed:
                     completion = key
@@ -400,19 +581,25 @@ class NativeRuntime:
                         self.plan.spec, self.turn, type(error).__name__
                     )
                     self._dispatch()
-                except (OSError, ValueError, RuntimeError):
+                except (OSError, ValueError, RuntimeError, sqlite3.Error):
                     pass  # Never fabricate a completion if authority/storage failed.
             raise
         finally:
             try:
-                self.capture.close()
+                try:
+                    self.delivery.flush()
+                finally:
+                    self.delivery.stop()
             finally:
                 try:
-                    self.controller.stop(preserve_completed=completion is not None)
+                    self.capture.close()
                 finally:
-                    process = getattr(self.adapter, "process", None)
-                    if process is not None:
-                        process.close()
+                    try:
+                        self.controller.stop(preserve_completed=completion is not None)
+                    finally:
+                        process = getattr(self.adapter, "process", None)
+                        if process is not None:
+                            process.close()
 
 
 def close_owned_rex(spec: RunSpec) -> bool:
@@ -468,9 +655,22 @@ def main(argv: list[str] | None = None) -> int:
         # Rex allocates the pane before the immutable plan can name it. The
         # process holds here; no native process or model starts during bootstrap.
         deadline = time.monotonic() + 10
-        while not args.request.exists() and time.monotonic() < deadline:
+        while (
+            not args.cleanup
+            and not args.request.exists()
+            and time.monotonic() < deadline
+        ):
             time.sleep(0.05)
-        plan, profile = read_request(args.request)
+        if args.cleanup and not args.request.exists():
+            config = ResolverConfig.load()
+            plan = registered_request(args.request, config)
+            if plan is None:
+                raise BindingError("unknown immutable cleanup reference")
+            profile = runtime_policy.resolve(
+                plan.spec.mode, provider=plan.spec.provider.value, tier=plan.spec.tier
+            ).admission_profile
+        else:
+            plan, profile = read_request(args.request)
         if plan.spec.provider.value != args.provider or profile != args.guard_profile:
             raise BindingError("launcher and immutable request disagree")
         if args.cleanup:
@@ -510,9 +710,17 @@ def main(argv: list[str] | None = None) -> int:
         runtime.run()
         return 0
     except guard_profiles.AdmissionRefused as error:
+        try:
+            reject_early_launch(args, "native route refused before release")
+        except (OSError, ValueError, RuntimeError, sqlite3.Error):
+            pass
         print(f"native-runner refused: {error}")
         return ticket_guard.Refusal.UNSUPPORTED_PROFILE
-    except (OSError, ValueError, RuntimeError, TimeoutError):
+    except (OSError, ValueError, RuntimeError, TimeoutError, sqlite3.Error):
+        try:
+            reject_early_launch(args, "runner preflight/bootstrap failed")
+        except (OSError, ValueError, RuntimeError, sqlite3.Error):
+            pass
         print(
             "native-runner stopped: native binding, transport or configuration failure"
         )

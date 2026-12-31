@@ -10,6 +10,8 @@ from __future__ import annotations
 import argparse
 import ctypes
 from dataclasses import asdict, dataclass, fields
+import errno
+import fcntl
 import hmac
 import json
 import os
@@ -17,6 +19,7 @@ from pathlib import Path
 import secrets
 import socket
 import socketserver
+import sqlite3
 import stat
 import struct
 import sys
@@ -26,6 +29,7 @@ from typing import Any, cast
 from guard_binding import BindingError, NativeIdentity
 from provider_events import Event, Kind, UsageEvidence
 from run_controller import ControllerStore
+from sqlite_retry import is_busy, retry_busy
 
 CONFIG = Path.home() / ".config/agent-tooling/rex/resolver.json"
 MAX_MESSAGE = 2 * 1024 * 1024
@@ -299,17 +303,96 @@ class ResolverServer(socketserver.ThreadingUnixStreamServer):
         self.service = service
         self.socket_path = path
         self.socket_inode: int | None = None
-        super().__init__(str(path), ResolverHandler)
-        path.chmod(0o600)
-        self.socket_inode = path.lstat().st_ino
+        self.socket_device: int | None = None
+        self._lock_fd: int | None = None
+        try:
+            self._acquire_instance_lock()
+            self._remove_stale_socket()
+            super().__init__(str(path), ResolverHandler)
+            path.chmod(0o600)
+            socket_info = path.lstat()
+            self.socket_inode = socket_info.st_ino
+            self.socket_device = socket_info.st_dev
+        except BaseException:
+            self._release_instance_lock()
+            raise
+
+    def _acquire_instance_lock(self) -> None:
+        lock_path = self.socket_path.with_name(self.socket_path.name + ".lock")
+        fd = os.open(
+            lock_path,
+            os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
+            0o600,
+        )
+        try:
+            info = os.fstat(fd)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o077
+            ):
+                raise PermissionError("resolver lock must be an owned private file")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise OSError(
+                    errno.EADDRINUSE, "resolver already has an owner"
+                ) from error
+        except BaseException:
+            os.close(fd)
+            raise
+        self._lock_fd = fd
+
+    def _remove_stale_socket(self) -> None:
+        try:
+            original = self.socket_path.lstat()
+        except FileNotFoundError:
+            return
+        if not stat.S_ISSOCK(original.st_mode) or original.st_uid != os.getuid():
+            raise PermissionError("resolver path is not an owned socket")
+        probe = socket.socket(socket.AF_UNIX)
+        try:
+            probe.settimeout(0.2)
+            probe.connect(str(self.socket_path))
+        except OSError as error:
+            if error.errno not in (errno.ECONNREFUSED, errno.ENOENT):
+                raise OSError(
+                    errno.EADDRINUSE, "resolver socket could not be proven stale"
+                ) from error
+        else:
+            raise OSError(errno.EADDRINUSE, "resolver socket has an active listener")
+        finally:
+            probe.close()
+        try:
+            current = self.socket_path.lstat()
+        except FileNotFoundError:
+            return
+        if current.st_ino != original.st_ino or current.st_dev != original.st_dev:
+            raise OSError(
+                errno.EADDRINUSE, "resolver socket changed during stale check"
+            )
+        self.socket_path.unlink()
+
+    def _release_instance_lock(self) -> None:
+        if self._lock_fd is not None:
+            os.close(self._lock_fd)
+            self._lock_fd = None
 
     def server_close(self) -> None:
-        super().server_close()
-        if (
-            self.socket_path.exists()
-            and self.socket_path.lstat().st_ino == self.socket_inode
-        ):
-            self.socket_path.unlink()
+        try:
+            super().server_close()
+            try:
+                current = self.socket_path.lstat()
+            except FileNotFoundError:
+                return
+            if (
+                self.socket_inode is not None
+                and current.st_dev == self.socket_device
+                and current.st_ino == self.socket_inode
+            ):
+                self.socket_path.unlink()
+        finally:
+            self._release_instance_lock()
 
 
 class ResolverHandler(socketserver.StreamRequestHandler):
@@ -331,6 +414,12 @@ class ResolverHandler(socketserver.StreamRequestHandler):
             }
         except (OSError, ValueError, TypeError, KeyError, BindingError) as error:
             response = {"ok": False, "error": type(error).__name__}
+        except sqlite3.Error as error:
+            response = {
+                "ok": False,
+                "error": "database_busy" if is_busy(error) else "database_error",
+                "retryable": is_busy(error),
+            }
         try:
             self.wfile.write(json.dumps(response).encode() + b"\n")
         except OSError:
@@ -341,7 +430,7 @@ class ResolverClient:
     def __init__(self, config: ResolverConfig):
         self.config = config
 
-    def call(self, auth: str, **request: Any) -> dict[str, Any]:
+    def _call_once(self, auth: str, request: dict[str, Any]) -> dict[str, Any]:
         path = self.config.socket_path
         info = path.lstat()
         if (
@@ -365,8 +454,16 @@ class ResolverClient:
             raise BindingError("incomplete resolver response")
         response = json.loads(raw)
         if response.get("ok") is not True:
+            if (
+                response.get("error") == "database_busy"
+                and response.get("retryable") is True
+            ):
+                raise sqlite3.OperationalError("database is locked")
             raise BindingError("resolver refused request")
         return response
+
+    def call(self, auth: str, **request: Any) -> dict[str, Any]:
+        return retry_busy(lambda: self._call_once(auth, request))
 
     def mount(self, identity: NativeIdentity, turn: str) -> str:
         key = private_read(self.config.control_key_file).decode().strip()
@@ -397,7 +494,7 @@ def dispatch_loop(store: ControllerStore, stopped: threading.Event, send) -> Non
     while not stopped.is_set():
         try:
             store.dispatch(send)
-        except (OSError, ValueError, RuntimeError):
+        except (OSError, ValueError, RuntimeError, sqlite3.Error):
             pass
         stopped.wait(1)
 
@@ -408,7 +505,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     config = ResolverConfig.load(args.config)
     store = ControllerStore(config.registry)
-    store.fence_all()
     service = ResolverService(
         store,
         private_read(config.control_key_file).decode().strip(),
@@ -416,6 +512,8 @@ def main(argv: list[str] | None = None) -> int:
         config.requester,
     )
     with ResolverServer(config.socket_path, service) as server:
+        # A failed second start must never fence the live resolver's runs.
+        store.fence_all()
         from grokbot_callback import send_bound_callback
 
         stopped = threading.Event()

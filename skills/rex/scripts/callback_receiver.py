@@ -28,6 +28,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from sqlite_retry import retry_busy, BUSY_TIMEOUT_MS
+
 MAX_BODY_BYTES = 1024 * 1024
 KEY_RE = re.compile(r"^(needs_input:)?[0-9a-f]{64}$")
 
@@ -91,12 +93,19 @@ class ReceiverStore:
                     state TEXT NOT NULL DEFAULT 'pending'
                         CHECK (state IN ('pending', 'delivered'))
                 );
+                CREATE TABLE IF NOT EXISTS dispatch_state (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    cursor_key TEXT
+                );
+                INSERT OR IGNORE INTO dispatch_state(singleton, cursor_key)
+                    VALUES (1, NULL);
                 """
             )
         os.chmod(path, 0o600)
 
     def _connect(self) -> sqlite3.Connection:
-        db = sqlite3.connect(self.path, timeout=10)
+        db = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_MS / 1000)
+        db.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA synchronous=FULL")
@@ -183,6 +192,41 @@ class ReceiverStore:
                 "UPDATE pending_notifications SET state='delivered' WHERE event_key=?",
                 (key,),
             )
+            db.commit()
+
+    def dispatch_batch(self, limit: int = 100) -> list[tuple[str, dict[str, Any]]]:
+        """Return a bounded round-robin slice, including poison rows fairly."""
+        bounded_limit = max(1, min(limit, 1000))
+        with closing(self._connect()) as db:
+            state = db.execute(
+                "SELECT cursor_key FROM dispatch_state WHERE singleton=1"
+            ).fetchone()
+            cursor = state["cursor_key"]
+            base = (
+                "SELECT i.event_key, i.payload FROM pending_notifications p "
+                "JOIN inbox i USING(event_key) WHERE p.state='pending' "
+            )
+            if cursor is None:
+                rows = db.execute(
+                    base + "ORDER BY i.event_key LIMIT ?", (bounded_limit,)
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    base + "AND i.event_key > ? ORDER BY i.event_key LIMIT ?",
+                    (cursor, bounded_limit),
+                ).fetchall()
+                if not rows:
+                    rows = db.execute(
+                        base + "ORDER BY i.event_key LIMIT ?", (bounded_limit,)
+                    ).fetchall()
+        return [(row["event_key"], json.loads(row["payload"])) for row in rows]
+
+    def advance_dispatch_cursor(self, key: str) -> None:
+        with closing(self._connect()) as db:
+            db.execute(
+                "UPDATE dispatch_state SET cursor_key=? WHERE singleton=1", (key,)
+            )
+            db.commit()
 
 
 def read_secret(path: Path) -> bytes:
@@ -210,10 +254,14 @@ def dispatch_pending(
         or not url.hostname
         or url.username
         or url.password
+        or (
+            url.scheme == "http"
+            and url.hostname not in ("127.0.0.1", "::1", "localhost")
+        )
     ):
         raise ValueError("Invalid downstream URL")
     delivered = 0
-    for key, body in store.pending():
+    for key, body in retry_busy(store.dispatch_batch):
         encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
         connection_type = (
             http.client.HTTPSConnection
@@ -241,12 +289,13 @@ def dispatch_pending(
                 and receipt.get("accepted") is True
                 and receipt.get("key") == key
             ):
-                store.mark_delivered(key)
+                retry_busy(lambda: store.mark_delivered(key))
                 delivered += 1
         except (OSError, ValueError, http.client.HTTPException):
             continue
         finally:
             connection.close()
+            retry_busy(lambda: store.advance_dispatch_cursor(key))
     return delivered
 
 
@@ -319,9 +368,16 @@ def main() -> int:
 
         def dispatcher():
             while True:
-                dispatch_pending(
-                    store, args.dispatch_url, args.dispatch_auth_header, dispatch_secret
-                )
+                try:
+                    dispatch_pending(
+                        store,
+                        args.dispatch_url,
+                        args.dispatch_auth_header,
+                        dispatch_secret,
+                    )
+                except sqlite3.Error:
+                    # A locked database must not permanently terminate this daemon.
+                    pass
                 threading.Event().wait(1)
 
         threading.Thread(target=dispatcher, daemon=True).start()

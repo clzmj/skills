@@ -206,9 +206,7 @@ def capture_daemon_readonly() -> dict[str, Any]:
         for key, value in metadata.items()
         if "version" in key.lower() and isinstance(value, (str, type(None)))
     }
-    with tempfile.TemporaryDirectory(
-        prefix="per62-daemon-readonly-", dir="/private/tmp"
-    ) as directory:
+    with tempfile.TemporaryDirectory(prefix="per62-daemon-readonly-") as directory:
         socket_path = metadata.get("socketPath")
         if not isinstance(socket_path, str) or not Path(socket_path).is_absolute():
             raise ValueError("existing daemon endpoint unavailable")
@@ -367,9 +365,7 @@ def capture(*, include_schema: bool = True) -> dict[str, Any]:
     schema: dict[str, Any] = {"captured": False, "reason": "not requested"}
     codex = tools.get("codex", {})
     if include_schema and codex.get("available"):
-        with tempfile.TemporaryDirectory(
-            prefix="rex-per62-schema-", dir="/private/tmp"
-        ) as temp:
+        with tempfile.TemporaryDirectory(prefix="rex-per62-schema-") as temp:
             output = Path(temp) / "schema"
             _, status = run_metadata(
                 ["codex", "app-server", "generate-json-schema", "--out", str(output)],
@@ -382,7 +378,7 @@ def capture(*, include_schema: bool = True) -> dict[str, Any]:
                     "source_sha256": digest,
                     "file_count": file_count,
                     "protocol_generations": schema_generations(output),
-                    "output_location": "temporary directory under /private/tmp",
+                    "output_location": "temporary system directory (tempfile/TMPDIR)",
                 }
             else:
                 schema = {"captured": False, "reason": "schema generation unavailable"}
