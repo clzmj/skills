@@ -48,6 +48,7 @@ describe("public distribution", () => {
     const runtimeSources = new Set([
       "skills/rex/scripts/config/runtime.toml",
       "skills/rex/scripts/runtime_policy.py",
+      "skills/rex/scripts/qualify_runtime.py",
     ]);
     expect(
       paths.some(

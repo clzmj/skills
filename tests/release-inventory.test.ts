@@ -95,6 +95,7 @@ test("release --list returns the filtered tracked inventory", () => {
     "skills/rex/scripts/native_runner.py",
     "skills/rex/scripts/native_websocket.py",
     "skills/rex/scripts/provider_events.py",
+    "skills/rex/scripts/qualify_runtime.py",
     "skills/rex/scripts/question_answerers.py",
     "skills/rex/scripts/question_broker.py",
     "skills/rex/scripts/question_delivery.py",

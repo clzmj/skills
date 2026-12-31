@@ -66,6 +66,45 @@ def _str(obj: object, *keys: str) -> str | None:
 def usage_evidence(obj: object) -> UsageEvidence:
     """Parse the v1 contract; the trusted adapter must qualify its provenance."""
     if isinstance(obj, Mapping):
+        limits = obj.get("rateLimits")
+        if isinstance(limits, Mapping) and limits.get("limitId") == "codex":
+            reached = limits.get("rateLimitReachedType")
+            known = (
+                "rate_limit_reached",
+                "workspace_owner_credits_depleted",
+                "workspace_member_credits_depleted",
+                "workspace_owner_usage_limit_reached",
+                "workspace_member_usage_limit_reached",
+            )
+            if reached in known:
+                return UsageEvidence(
+                    True,
+                    "native Codex account pool explicitly limited",
+                    f"account/rateLimits/read:{reached}",
+                )
+            primary = limits.get("primary")
+            secondary = limits.get("secondary")
+
+            def remaining(window):
+                return (
+                    isinstance(window, Mapping)
+                    and type(window.get("usedPercent")) in (int, float)
+                    and 0 <= window["usedPercent"] < 100
+                    and type(window.get("windowDurationMins")) in (int, float)
+                    and window["windowDurationMins"] > 0
+                )
+
+            if (
+                "rateLimitReachedType" in limits
+                and reached is None
+                and remaining(primary)
+                and (secondary is None or remaining(secondary))
+            ):
+                return UsageEvidence(
+                    False,
+                    "native Codex account pool has measured allowance; model route remains unqualified",
+                    "account/rateLimits/read:codex",
+                )
         error, usage = obj.get("error"), obj.get("usage")
         if isinstance(error, Mapping) and "usage_limit_reached" in (
             error.get("code"),

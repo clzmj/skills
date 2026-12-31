@@ -1,6 +1,7 @@
 """Synthetic parser contracts; preserve the historical native question corpus."""
 
 import json
+import hashlib
 import unittest
 from pathlib import Path
 
@@ -21,6 +22,37 @@ def hook(**changes):
 
 
 class ProviderEventTests(unittest.TestCase):
+    def test_recorded_envelopes_preserve_historical_provenance_and_uncertainty(self):
+        root = Path(__file__).parents[3]
+        fixture = json.loads(
+            (root / "tests/qe/hooks/recorded-native-envelopes-v1.json").read_text()
+        )
+        self.assertFalse(fixture["current_serving_qualification"])
+        for source in fixture["sources"]:
+            self.assertEqual(
+                hashlib.sha256((root / source["source"]).read_bytes()).hexdigest(),
+                source["source_sha256"],
+            )
+            self.assertTrue(source["events"])
+            for raw in source["events"]:
+                self.assertLessEqual(
+                    set(raw), {"hook_event_name", "tool_name", "tool_response"}
+                )
+                # Correlation/input below are the offline harness, not fields
+                # claimed to have been recorded in the sanitized projection.
+                event = p.parse_event(
+                    {
+                        "session_id": "offline",
+                        "turn_id": "t",
+                        "tool_use_id": "q",
+                        "tool_input": {"questions": [{"question": "fixture"}]},
+                        **raw,
+                    },
+                    source["provider"],
+                )
+                self.assertFalse(event.completed)
+                self.assertIsNone(event.usage.value)
+
     def test_existing_native_question_adapters_preserve_ack_vs_answer(self):
         for provider, tool in (
             ("codex", "request_user_input"),
@@ -64,9 +96,17 @@ class ProviderEventTests(unittest.TestCase):
         self.assertEqual(fixture["schema"], "rex.provider-usage-fixture/1")
         for case in fixture["cases"]:
             with self.subTest(case=case["id"]):
-                self.assertEqual(
-                    p.usage_evidence(case["input"]).value, case["expected"]
-                )
+                value = case.get("input")
+                if "recorded_source" in case:
+                    record = json.loads(
+                        (
+                            Path(__file__).parents[3] / case["recorded_source"]
+                        ).read_text()
+                    )
+                    self.assertTrue(record["no_threads_or_turns_created"])
+                    self.assertEqual(record["qualification"], "not established")
+                    value = record["result"]
+                self.assertEqual(p.usage_evidence(value).value, case["expected"])
         self.assertIsNone(p.usage_evidence({"usage": {"remaining_tokens": 4}}).value)
         self.assertTrue(
             p.usage_evidence(
