@@ -573,6 +573,37 @@ class ProtectedFileTests(Folder):
     def reverted(self):
         return run_sandbox.reverted_protected_paths(self.spec)
 
+    def test_ds_store_files_are_neither_removed_nor_flagged(self):
+        tracked = self.worktree / ".vscode/.DS_Store"
+        tracked.write_text("launch")
+        git(self.worktree, "add", "-f", ".vscode/.DS_Store")
+        self.commit_index()
+        (self.worktree / ".claude/.DS_Store").write_text("yours")
+        self.relaunch()
+
+        # The run changes, adds and commits them.
+        tracked.write_text("finder")
+        (self.worktree / ".claude/.DS_Store").unlink()
+        deep = self.worktree / ".claude/skills/a/b/.DS_Store"
+        deep.parent.mkdir(parents=True)
+        deep.write_text("finder")
+        self.commit(".idea/.DS_Store", "finder")
+        self.assertEqual(run_sandbox.restore_protected(self.spec), [])
+
+        self.assertEqual(tracked.read_text(), "finder")
+        self.assertEqual(deep.read_text(), "finder")
+        self.assertFalse((self.worktree / ".claude/.DS_Store").exists())
+        self.assertFalse((self.worktree / ".idea/.DS_Store").exists())
+        self.assertEqual(self.reverted(), [])
+        self.assertEqual(self.flagged(), [])
+
+        # A link by that name is still undone.
+        deep.unlink()
+        deep.symlink_to(self.home)
+        run_sandbox.restore_protected(self.spec)
+        self.assertFalse(deep.is_symlink())
+        self.assertEqual(self.reverted(), [".claude/skills/a/b/.DS_Store"])
+
     def quarantine(self, *directories):
         return run_sandbox.quarantined(self.home, directories or [self.worktree])
 

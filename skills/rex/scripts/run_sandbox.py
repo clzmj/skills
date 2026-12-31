@@ -646,7 +646,7 @@ def _above(git: GitDirs, commit: str) -> Tree:
 
 
 ORIGIN_MAIN = "refs/remotes/origin/main"
-# Casefolded; the launch check ignores files of this name.
+# Casefolded; neither the launch check nor the restore minds files of this name.
 FINDER_FILE = ".ds_store"
 # More in a row than this cannot be followed.
 MAX_LINKS = 40
@@ -670,9 +670,23 @@ def _base_commit(git: GitDirs) -> str:
     return base.decode().strip()
 
 
+def _is_finder_file(path: str, *kinds: str | None) -> bool:
+    """Whether to leave `path` alone: Finder writes such files anywhere.
+
+    `kinds` are the modes or tree entries it has; a link by the name is still one.
+    """
+    return os.path.basename(path).casefold() == FINDER_FILE and not any(
+        kind and _is_link(kind) for kind in kinds
+    )
+
+
 def _differing(first: Tree, second: Tree) -> set[str]:
-    names = first.keys() | second.keys()
-    return {name for name in names if first.get(name) != second.get(name)}
+    return {
+        name
+        for name in first.keys() | second.keys()
+        if first.get(name) != second.get(name)
+        and not _is_finder_file(name, first.get(name), second.get(name))
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -707,8 +721,7 @@ def _changed(first: Tree, second: Tree) -> set[str]:
     sides: list[dict[str, list[str]]] = [{}, {}]
     for side, tree in zip(sides, (first, second), strict=True):
         for path, entry in sorted(tree.items()):
-            # Finder leaves them anywhere. A link by the name is still one.
-            if os.path.basename(path).casefold() == FINDER_FILE and not _is_link(entry):
+            if _is_finder_file(path, entry):
                 continue
             names[path.casefold()] = path
             side.setdefault(path.casefold(), []).append(entry)
@@ -1012,10 +1025,19 @@ class _Restore:
         # First, so that a link or file is gone where a directory has to be.
         for name in sorted(present - recorded.keys()):
             with self._noting(name):
-                self._put(top, name, None)
+                if not self._left_alone(top, name, present, None):
+                    self._put(top, name, None)
         for name, entry in sorted(recorded.items()):
             with self._noting(name):
-                self._put(top, name, entry)
+                if not self._left_alone(top, name, present, entry):
+                    self._put(top, name, entry)
+
+    def _left_alone(
+        self, top: int, name: str, present: set[str], wanted: Entry | None
+    ) -> bool:
+        found = _on_disk(top, name) if name in present else None
+        modes = (entry.mode for entry in (found, wanted) if entry)
+        return _is_finder_file(name, *modes)
 
     @contextlib.contextmanager
     def _noting(self, name: str) -> Generator[None]:

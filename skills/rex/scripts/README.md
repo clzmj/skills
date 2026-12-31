@@ -245,7 +245,8 @@ Without an `origin/main`, every protected file needs accepting. A branch behind 
   accepts it.
 - **Refused until accepted.** `__pycache__` under a protected folder, a populated
   submodule there, and files that git's line-ending or LFS filters change. Files named
-  `.DS_Store` are ignored at any depth.
+  `.DS_Store` are ignored at any depth, here and by the restore after a run, which
+  neither removes nor flags them. A link by that name is treated like any other.
 - A directory outside git has nothing to compare with and is not checked. So a run is
   denied writes to the `.git` file of a linked worktree; a `.git` that it plants in a
   subdirectory is not detected.
