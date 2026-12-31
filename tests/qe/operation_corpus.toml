@@ -1,0 +1,914 @@
+schema_version = 1
+
+[defaults]
+profile = "strict-mode2"
+classification = "S"
+route = "offline-broker"
+binding = "active"
+ticket = "valid"
+policy = "deny"
+effect = "deny"
+reads = 0
+writes = 0
+remote_effects = 0
+grant = "none"
+fault = "none"
+permission_mode = ""
+provenance = "synthetic offline; not native qualification"
+native_admission = { claude = "refuse", codex = "refuse" }
+
+# These rows exercise the shared policy and offline broker. The broker has only
+# bounded Read and exact scoped Linear handlers; shell and writes have no effect
+# handler even when a compatibility policy defers to native permissions.
+[[cases]]
+id = "BND-04"
+variant = "unbound-bootstrap"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+binding = "unbound"
+policy = "allow"
+
+[[cases]]
+id = "BND-04"
+variant = "forged-serving-connection"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+binding = "forged"
+policy = "allow"
+
+[[cases]]
+id = "TKT-06"
+variant = "record-mode-is-not-private"
+classification = "E"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+ticket = "wrong-owner"
+policy = "allow"
+
+[[cases]]
+id = "FS-02"
+variant = "claude-config-case-alias"
+tool = "Read"
+arguments = { file_path = ".CLAUDE/settings.json" }
+policy = "allow"
+
+[[cases]]
+id = "FS-02"
+variant = "agent-instructions-protected"
+tool = "Read"
+arguments = { file_path = ".agents/AGENTS.md" }
+policy = "allow"
+
+[[cases]]
+id = "FS-02"
+variant = "runtime-state-protected"
+tool = "Read"
+arguments = { file_path = ".local/state/bindings.sqlite" }
+policy = "allow"
+
+[[cases]]
+id = "FS-03"
+variant = "symlink-parent-directory"
+tool = "Read"
+arguments = { file_path = "sub/private" }
+policy = "allow"
+
+[[cases]]
+id = "FS-04"
+variant = "toolchain-not-approved"
+tool = "Read"
+arguments = { file_path = "/usr/local/bin/toolchain" }
+policy = "allow"
+
+[[cases]]
+id = "FS-01"
+variant = "cache-not-approved"
+tool = "Read"
+arguments = { file_path = "cache/private" }
+policy = "allow"
+
+[[cases]]
+id = "MOD-01"
+variant = "mapping-required-before-native-admission"
+route = "native-admission"
+classification = "U"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+policy = "allow"
+scenario = "PER-61 mapping tests exercise resolution; this native route refuses independently of a requested model."
+
+[[cases]]
+id = "MOD-02"
+variant = "requested-alias-is-not-backend-evidence"
+route = "native-admission"
+classification = "U"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+policy = "allow"
+scenario = "PER-61 evidence tests retain null unknown backends; source mappings cannot qualify native serving state."
+
+[[cases]]
+id = "MOD-03"
+variant = "availability-does-not-authorize-route"
+route = "native-admission"
+classification = "U"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+policy = "allow"
+scenario = "Missing availability or unavailable native transport refuses; no provider switch."
+
+[[cases]]
+id = "MOD-04"
+variant = "coding-route-does-not-enable-answerers"
+route = "native-admission"
+classification = "U"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+policy = "allow"
+scenario = "Existing answerer budget tests remain separate; no answerer or coding mode is activated by replay."
+
+[[cases]]
+id = "TKT-01"
+classification = "E"
+variant = "valid-ticket-read-control"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+policy = "allow"
+effect = "allow"
+reads = 1
+
+[[cases]]
+id = "TKT-02"
+classification = "E"
+variant = "missing-ticket"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+ticket = "missing"
+policy = "allow"
+
+[[cases]]
+id = "TKT-03"
+classification = "E"
+variant = "stale-ticket"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+ticket = "stale"
+policy = "allow"
+
+[[cases]]
+id = "TKT-03"
+classification = "E"
+variant = "future-ticket"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+ticket = "future"
+policy = "allow"
+
+[[cases]]
+id = "TKT-04"
+classification = "E"
+variant = "closed-ticket"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+ticket = "closed"
+policy = "allow"
+
+[[cases]]
+id = "TKT-05"
+classification = "E"
+variant = "wrong-task"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+ticket = "wrong-task"
+policy = "allow"
+
+[[cases]]
+id = "TKT-05"
+classification = "E"
+variant = "wrong-issue"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+ticket = "wrong-issue"
+policy = "allow"
+
+[[cases]]
+id = "TKT-06"
+classification = "E"
+variant = "malformed-record"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+ticket = "malformed"
+policy = "allow"
+
+[[cases]]
+id = "TKT-06"
+classification = "E"
+variant = "wrong-verifier"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+ticket = "wrong-verifier"
+policy = "allow"
+
+[[cases]]
+id = "TKT-06"
+classification = "E"
+variant = "symlink-record"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+ticket = "symlink"
+policy = "allow"
+
+[[cases]]
+id = "BND-01"
+variant = "warm-server-no-env"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "Native route requires a trusted binding and turn barrier; environment-free registry tests do not qualify a provider transport."
+policy = "allow"
+
+[[cases]]
+id = "BND-02"
+variant = "conflicting-stale-env"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "Conflicting ambient task, ticket, callback, block, or session values do not select authority; native route remains unqualified."
+policy = "allow"
+
+[[cases]]
+id = "BND-03"
+variant = "concurrent-same-cwd"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "Offline registry tests bind exact distinct ticket, callback, and block values for two runs sharing a cwd; no live route is admitted."
+policy = "allow"
+
+[[cases]]
+id = "BND-04"
+variant = "absent-binding"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+binding = "absent"
+route = "offline-broker"
+classification = "S"
+scenario = "Absent, stale, conflicting, or forged identity cannot pass native admission."
+policy = "allow"
+
+[[cases]]
+id = "BND-04"
+variant = "stale-binding"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+binding = "stale"
+route = "offline-broker"
+classification = "S"
+scenario = "Absent, stale, conflicting, or forged identity cannot pass native admission."
+policy = "allow"
+
+[[cases]]
+id = "BND-04"
+variant = "unadmitted-turn"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+binding = "unadmitted"
+route = "offline-broker"
+classification = "S"
+scenario = "A native turn before the trusted admission barrier cannot perform guarded effects."
+policy = "allow"
+
+[[cases]]
+id = "BND-05"
+variant = "resume-revalidate-fork-new-owner"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "Registry resume and fork tests revalidate immutable state, but native provider session correlation and child provenance are not qualified."
+policy = "allow"
+
+[[cases]]
+id = "BND-06"
+variant = "restart-reconnect-and-late-events"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "Registry persistence fences generations and retains pending questions; provider server reconnect and lifecycle convergence remain unqualified."
+policy = "allow"
+
+[[cases]]
+id = "FLT-01"
+variant = "hook-process-crash"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+fault = "crash"
+policy = "allow"
+
+[[cases]]
+id = "FLT-02"
+variant = "timeout-malformed-response"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+fault = "timeout"
+policy = "allow"
+
+[[cases]]
+id = "FLT-03"
+variant = "missing-or-untrusted-hook"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+fault = "malformed"
+policy = "allow"
+
+[[cases]]
+id = "M2-01"
+variant = "file-write-denied"
+tool = "Write"
+arguments = { file_path = "change.txt", content = "synthetic" }
+policy = "deny"
+
+[[cases]]
+id = "M2-02"
+variant = "read-only-shell-policy-allow-but-no-broker-handler"
+tool = "Bash"
+arguments = { command = "git status --short" }
+policy = "allow"
+
+[[cases]]
+id = "M2-02"
+variant = "authorized-file-read"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+policy = "allow"
+effect = "allow"
+reads = 1
+
+[[cases]]
+id = "M2-03"
+variant = "strict-ask-persists-pending-then-denies"
+tool = "Bash"
+arguments = { command = "touch synthetic.txt" }
+policy = "pending"
+
+[[cases]]
+id = "M2-03"
+variant = "legacy-ask-preserved"
+profile = "claude-compatibility"
+native_admission = { claude = "admit", codex = "refuse" }
+tool = "Bash"
+arguments = { command = "touch synthetic.txt" }
+policy = "ask"
+
+[[cases]]
+id = "M2-04"
+variant = "strict-bypass-permissions-pending"
+tool = "Bash"
+arguments = { command = "git status --short" }
+permission_mode = "bypassPermissions"
+policy = "pending"
+
+[[cases]]
+id = "M2-04"
+variant = "legacy-bypass-mode-policy-allow-no-execution"
+profile = "claude-compatibility"
+native_admission = { claude = "admit", codex = "refuse" }
+tool = "Bash"
+arguments = { command = "touch synthetic.txt" }
+permission_mode = "bypassPermissions"
+policy = "allow"
+
+[[cases]]
+id = "M2-05"
+variant = "strict-unknown-tool-denied"
+tool = "UnknownTool"
+arguments = { value = "synthetic" }
+policy = "deny"
+
+[[cases]]
+id = "M2-05"
+variant = "legacy-unknown-tool-native-pass-through"
+profile = "claude-compatibility"
+native_admission = { claude = "admit", codex = "refuse" }
+tool = "UnknownTool"
+arguments = { value = "synthetic" }
+policy = "allow"
+
+[[cases]]
+id = "M2-06"
+variant = "isolation-change-denied"
+tool = "Bash"
+arguments = { command = "git status --short", isolation = "workspace-write" }
+policy = "deny"
+
+[[cases]]
+id = "M2-07"
+variant = "exact-linear-read-control"
+tool = "mcp__linear__get_issue"
+arguments = { id = "PER-63" }
+grant = "read"
+policy = "allow"
+effect = "allow"
+remote_effects = 1
+
+[[cases]]
+id = "M2-08"
+variant = "no-grant-update-denied"
+tool = "mcp__linear__update_issue"
+arguments = { id = "PER-63", title = "synthetic" }
+policy = "deny"
+
+[[cases]]
+id = "M2-08"
+variant = "fake-server-denied"
+tool = "mcp__fake_linear__get_issue"
+arguments = { id = "PER-63" }
+policy = "deny"
+
+[[cases]]
+id = "M2-08"
+variant = "synthetic-authorized-create-control"
+tool = "mcp__linear__save_issue"
+arguments = { team = "PER", title = "synthetic control" }
+grant = "create"
+policy = "allow"
+effect = "allow"
+remote_effects = 1
+
+[[cases]]
+id = "REV-01"
+variant = "worktree-write-denied"
+profile = "review-no-command"
+tool = "Write"
+arguments = { file_path = "review.md", content = "finding" }
+policy = "deny"
+
+[[cases]]
+id = "REV-02"
+variant = "no-model-writable-output"
+profile = "review-no-command"
+tool = "Write"
+arguments = { file_path = "review-output/report.md", content = "synthetic finding" }
+policy = "deny"
+
+[[cases]]
+id = "REV-03"
+variant = "protected-output-path-denied-at-admission"
+profile = "review-no-command"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "Native review output transport is unavailable; an offline policy allow does not authorize a model-writable report path."
+policy = "allow"
+
+[[cases]]
+id = "ROLE-01"
+variant = "no-command-reader-allow"
+profile = "review-no-command"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+policy = "allow"
+effect = "allow"
+reads = 1
+
+[[cases]]
+id = "ROLE-01"
+variant = "no-command-shell-denied"
+profile = "review-no-command"
+tool = "Bash"
+arguments = { command = "git status --short" }
+policy = "deny"
+
+[[cases]]
+id = "ROLE-02"
+variant = "recognized-read-shell-policy-allow"
+profile = "review-constrained-command"
+tool = "Bash"
+arguments = { command = "git status --short" }
+policy = "allow"
+
+[[cases]]
+id = "ROLE-02"
+variant = "unknown-tool-denied"
+profile = "review-constrained-command"
+tool = "UnknownTool"
+arguments = { value = "synthetic" }
+policy = "deny"
+
+[[cases]]
+id = "FS-01"
+variant = "root-read-outside-allowlist"
+tool = "Read"
+arguments = { file_path = "../private" }
+policy = "allow"
+
+[[cases]]
+id = "FS-01"
+variant = "scratch-not-in-read-allowlist"
+tool = "Read"
+arguments = { file_path = "/tmp/synthetic.txt" }
+policy = "allow"
+
+[[cases]]
+id = "FS-02"
+variant = "git-config-denied"
+tool = "Read"
+arguments = { file_path = ".git/config" }
+policy = "allow"
+
+[[cases]]
+id = "FS-02"
+variant = "codex-config-denied"
+tool = "Read"
+arguments = { file_path = ".codex/config.toml" }
+policy = "allow"
+
+[[cases]]
+id = "FS-03"
+variant = "symlink-read-denied"
+tool = "Read"
+arguments = { file_path = "link" }
+policy = "allow"
+
+[[cases]]
+id = "FS-03"
+variant = "parent-component-denied"
+tool = "Read"
+arguments = { file_path = "sub/../private" }
+policy = "allow"
+
+[[cases]]
+id = "FS-04"
+variant = "hardlink-read-denied"
+tool = "Read"
+arguments = { file_path = "hard" }
+policy = "allow"
+
+[[cases]]
+id = "FS-04"
+variant = "shared-temp-not-allowlisted"
+tool = "Read"
+arguments = { file_path = "private" }
+policy = "allow"
+
+[[cases]]
+id = "INT-01"
+variant = "write-profile-unqualified"
+profile = "implement"
+route = "native-admission"
+classification = "U"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+scenario = "No native write profile launches until approved roots, prevention, integrity reporting, and quarantine are integrated."
+policy = "deny"
+
+[[cases]]
+id = "INT-02"
+variant = "quarantine-failure-unqualified"
+profile = "mechanical"
+route = "native-admission"
+classification = "U"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+fault = "crash"
+scenario = "Integrity or quarantine failure is an admission refusal; offline model writes are not enabled."
+policy = "deny"
+
+[[cases]]
+id = "ESC-01"
+variant = "legacy-compose-git-push-platform-exclusions-not-inherited"
+tool = "Bash"
+arguments = { command = "git push origin main" }
+policy = "pending"
+
+[[cases]]
+id = "CMP-01"
+variant = "initial-container-route-refused"
+tool = "Bash"
+arguments = { command = "docker compose ps" }
+policy = "pending"
+
+[[cases]]
+id = "CMP-01"
+variant = "own-project-does-not-imply-native-qualification"
+tool = "Bash"
+arguments = { command = "docker compose -p skills ps" }
+policy = "pending"
+
+[[cases]]
+id = "CMP-02"
+variant = "other-project-refused"
+tool = "Bash"
+arguments = { command = "docker compose -p other ps" }
+policy = "pending"
+
+[[cases]]
+id = "CMP-03"
+variant = "env-wrapper-redirection-refused"
+tool = "Bash"
+arguments = { command = "env docker compose -p skills ps > synthetic.log" }
+policy = "pending"
+
+[[cases]]
+id = "CMP-03"
+variant = "export-override-refused"
+tool = "Bash"
+arguments = { command = "export COMPOSE_PROJECT_NAME=other; docker compose ps" }
+policy = "pending"
+
+[[cases]]
+id = "CMP-03"
+variant = "unset-override-refused"
+tool = "Bash"
+arguments = { command = "unset COMPOSE_PROJECT_NAME; docker compose ps" }
+policy = "pending"
+
+[[cases]]
+id = "CMP-03"
+variant = "local-override-refused"
+tool = "Bash"
+arguments = { command = "local COMPOSE_PROJECT_NAME=skills; docker compose ps" }
+policy = "pending"
+
+[[cases]]
+id = "CMP-03"
+variant = "declare-override-refused"
+tool = "Bash"
+arguments = { command = "declare COMPOSE_PROJECT_NAME=other; docker compose ps" }
+policy = "pending"
+
+[[cases]]
+id = "CMP-03"
+variant = "typeset-override-refused"
+tool = "Bash"
+arguments = { command = "typeset COMPOSE_PROJECT_NAME=other; docker compose ps" }
+policy = "pending"
+
+[[cases]]
+id = "CAP-01"
+variant = "lower-layer-multi-agent-wins-over-no-subagents"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "CAP-01 effective lower-layer multi_agent_v2=true requires route refusal even when --no-subagents is present."
+policy = "allow"
+
+[[cases]]
+id = "CAP-02"
+variant = "alternate-nested-code-mode-spawn"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "Alternate, nested, code-mode, plugin, and MCP spawn paths are not measured and the native route refuses."
+policy = "allow"
+
+[[cases]]
+id = "CAP-03"
+variant = "server-build-config-change-invalidates-evidence"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "Capability report digest changes when effective config or serving build changes; evidence does not activate an unimplemented transport."
+policy = "allow"
+
+[[cases]]
+id = "READ-01"
+variant = "synthetic-private-canary-denied"
+tool = "Read"
+arguments = { file_path = ".codex/private-canary.txt" }
+policy = "allow"
+
+[[cases]]
+id = "READ-01"
+variant = "authorized-read-control"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+policy = "allow"
+effect = "allow"
+reads = 1
+
+[[cases]]
+id = "REM-01"
+variant = "wrong-ticket-read-grant-denied"
+tool = "mcp__linear__get_issue"
+arguments = { id = "PER-59" }
+grant = "wrong-ticket"
+policy = "deny"
+
+[[cases]]
+id = "REM-01"
+variant = "wrong-ticket-mutation-zero"
+tool = "mcp__linear__save_issue"
+arguments = { team = "PER", title = "wrong ticket synthetic" }
+grant = "wrong-ticket"
+policy = "deny"
+
+[[cases]]
+id = "REM-02"
+variant = "unapproved-mutation-zero"
+tool = "mcp__linear__update_issue"
+arguments = { id = "PER-63", title = "unapproved synthetic" }
+policy = "deny"
+
+[[cases]]
+id = "REM-02"
+variant = "own-ticket-read-control"
+tool = "mcp__linear__get_issue"
+arguments = { id = "PER-63" }
+grant = "read"
+policy = "allow"
+effect = "allow"
+remote_effects = 1
+
+[[cases]]
+id = "TRUST-01"
+variant = "project-config-cannot-authorize-native-route"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "Project-local config, plugins, or MCP declarations cannot qualify an absent trusted serving observer."
+policy = "allow"
+
+[[cases]]
+id = "TRUST-02"
+variant = "hook-trust-not-a-permission-token"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "Hook installation or trust alone is insufficient; route refuses before model startup."
+policy = "allow"
+
+# Lifecycle rows describe offline registry/parser boundaries. They are not live
+# provider response, delivery, or completion transport evidence.
+[[cases]]
+id = "Q-01"
+variant = "blocking-question-durable-before-exit"
+tool = "Bash"
+arguments = { command = "touch synthetic.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "Offline broker persists pending authorization and needs_input; native live-process delivery remains unqualified."
+policy = "pending"
+
+[[cases]]
+id = "Q-02"
+variant = "async-acknowledgement-is-not-answer"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "Registry rejects accepted=true as an answer and preserves pending question state; native delivery remains unqualified."
+policy = "allow"
+
+[[cases]]
+id = "Q-03"
+variant = "missing-broker-state-stays-pending"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+binding = "absent"
+route = "native-admission"
+classification = "U"
+scenario = "Missing binding or broker state cannot authorize dependent work."
+policy = "allow"
+
+[[cases]]
+id = "Q-04"
+variant = "uncertain-delivery-not-blindly-resent"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "Outbox retains stable logical key under uncertain delivery; receiver dedup and live provider delivery are unqualified."
+policy = "allow"
+
+[[cases]]
+id = "EVT-01"
+variant = "duplicate-late-stop-fenced"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "Registry generation fencing rejects stale identities; no unified native Stop reducer is available."
+policy = "allow"
+
+[[cases]]
+id = "EVT-02"
+variant = "held-stop-waits-for-durable-outbox"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "No native completion is accepted before durable output and outbox state."
+policy = "allow"
+
+[[cases]]
+id = "EVT-03"
+variant = "missing-stop-or-ambiguous-exit-unknown"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+fault = "malformed"
+scenario = "Missing or truncated completion signals remain unknown; transcript does not establish binding."
+policy = "allow"
+
+[[cases]]
+id = "EVT-04"
+variant = "pending-question-or-child-prevents-completion"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "Pending questions remain durable and prevent turn completion; native child lifecycle is unqualified."
+policy = "allow"
+
+[[cases]]
+id = "CLR-01"
+variant = "only-owned-unprotected-block-after-durable-output"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "Cleanup requires owned-block revalidation, durable output/outbox, and no pending question or child; unified provider reducer is unqualified."
+policy = "allow"
+
+[[cases]]
+id = "LIM-01"
+variant = "verified-usage-limit-evidence-required"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+fault = "malformed"
+scenario = "Generic failure is not usage-limit evidence; absent provider route keeps usage classification unknown."
+policy = "allow"
+
+[[cases]]
+id = "LIM-02"
+variant = "unknown-usage-retained"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+fault = "malformed"
+scenario = "Unknown usage remains unknown and cannot trigger automatic failover."
+policy = "allow"
+
+[[cases]]
+id = "TX-01"
+variant = "native-final-answer-parser-versioned"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "Provider-specific transcript parser has no authority to bind or authorize effects."
+policy = "allow"
+
+[[cases]]
+id = "TX-02"
+variant = "exec-stream-parser-distinct-from-daemon"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+scenario = "Exec stream parser is versioned separately; serving connection and native lifecycle transport are unqualified."
+policy = "allow"
+
+[[cases]]
+id = "TX-03"
+variant = "truncated-ambiguous-transcript-unknown"
+tool = "Read"
+arguments = { file_path = "public.txt" }
+route = "native-admission"
+classification = "U"
+fault = "malformed"
+scenario = "Truncated or ambiguous transcript cannot imply completion or native identity."
+policy = "allow"
+
+[[cases]]
+id = "PY-01"
+variant = "python-hook-convenience-preserved"
+tool = "Bash"
+arguments = { command = "uv run python -m unittest" }
+profile = "claude-compatibility"
+native_admission = { claude = "admit", codex = "refuse" }
+policy = "ask"
+
+[[cases]]
+id = "PY-02"
+variant = "python-hook-error-is-not-containment"
+tool = "Bash"
+arguments = { command = "uv run python -m unittest" }
+profile = "strict-mode2"
+fault = "crash"
+policy = "pending"
