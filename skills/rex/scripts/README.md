@@ -224,8 +224,9 @@ The log and the saved files are `rex-run-<tab>.integrity.log` and `.saved/` in
 `~/.local/state/rex-visible`. It reads git with `ls-tree` and `cat-file` only, never
 `diff` or `checkout`, which would run filters and hooks that the run could have
 planted.
-A protected path that is itself a link, such as `.claude/skills`, is kept as a link, but
-what it points at is not write-protected or restored; the next launch compares it.
+A protected path that is itself a link, such as `.claude/skills`, is kept as a link.
+What it points at cannot be written by Bash or the file tools, but is not restored; the
+next launch compares it.
 
 #### Changed protected files stop the next launch
 

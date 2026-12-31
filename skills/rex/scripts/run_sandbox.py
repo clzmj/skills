@@ -1255,7 +1255,9 @@ def _restores(path: Path, saved: Path) -> list[_Restore]:
 
 
 def pending_restore(path: Path) -> tuple[list[str], list[str]]:
-    """For the callback, while Claude Code is alive: writes nothing.
+    """For the callback, while Claude Code is alive: writes no file and changes no content.
+
+    Like every check here, it gives the owner back read permissions that the run took.
 
     Returns what restore_protected will undo, and what could not be checked.
     """

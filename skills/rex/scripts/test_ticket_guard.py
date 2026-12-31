@@ -1275,6 +1275,26 @@ class WriteRootTests(FileToolCase):
             with self.subTest(name=name):
                 self.assertTrue(self.denied("Write", alias / name, **self.session))
 
+    def test_what_a_protected_link_points_at_is_denied(self):
+        # As for Bash, whose deny list is resolved.
+        (self.output / "shared").mkdir()
+        (self.output / ".claude").mkdir()
+        (self.output / ".claude/skills").symlink_to("../shared")
+        (self.output / ".mcp.json").symlink_to("plain.json")
+        for target in (
+            self.output / "shared/a/SKILL.md",
+            self.output / "plain.json",
+            f"/{self.output}/.claude/skills/a",
+        ):
+            with self.subTest(target=target):
+                self.assertTrue(self.denied("Write", target, **self.session))
+        self.assertFalse(self.denied("Write", self.output / "other", **self.session))
+
+    def test_the_brief_copy_is_denied_in_another_case(self):
+        self.session["GROKBOT_BRIEF"] = str(self.output / "rex-run-brief.md")
+        target = self.output / "REX-RUN-BRIEF.md"
+        self.assertTrue(self.denied("Write", target, **self.session))
+
     def test_the_brief_copy_is_denied(self):
         brief = self.output / "rex-run-brief.md"
         self.session["GROKBOT_BRIEF"] = str(brief)

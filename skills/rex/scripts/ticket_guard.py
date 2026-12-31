@@ -407,7 +407,11 @@ def _changes_protected(target: str, root: Path) -> bool:
             # A file in place of .claude would also stand for what is under it.
             if is_protected(name) or name in PROTECTED_PARENTS:
                 return True
-    return False
+    # What a protected link points at, which Bash is denied too.
+    return any(
+        paths[1].is_relative_to(_folded(os.path.realpath(root / name)))
+        for name in PROTECTED
+    )
 
 
 PROTECTED_LIMITS = (
@@ -519,7 +523,7 @@ def root_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
         return f"Blocked: {target} is git data; change it with git commands."
     # Question escalation reads it for what the run was asked to do.
     brief = environment.get(BRIEF_ENV)
-    if brief and os.path.realpath(target) == os.path.realpath(brief):
+    if brief and _folded(os.path.realpath(target)) == _folded(os.path.realpath(brief)):
         return f"Blocked: {target} is this run's brief."
     # Claude Code would load it, or run what it names, outside the sandbox.
     if any(_changes_protected(target, root) for root in roots):

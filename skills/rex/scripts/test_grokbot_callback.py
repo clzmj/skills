@@ -1631,6 +1631,10 @@ class CallbackTests(unittest.TestCase):
         self.assertEqual(len(paths), 21)
         self.assertEqual(paths[-1], "+3 more")
 
+    def test_a_failed_check_is_never_among_the_paths_left_out(self):
+        paths = [f"{number:02}" for number in range(25)] + ["/added/(check failed)"]
+        self.assertEqual(callback.listed_paths(paths)[0], "/added/(check failed)")
+
     def finished(self):
         self.drain()
         return [body for body, _ in self.requests if body["event"] == "run_finished"]

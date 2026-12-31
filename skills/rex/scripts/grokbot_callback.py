@@ -385,7 +385,9 @@ MAX_LISTED_PATHS = 20
 
 def listed_paths(paths: list[str]) -> list[str]:
     """A run's paths for the payload, saying how many were left out."""
-    listed = [redact(path[:200]).text for path in paths[:MAX_LISTED_PATHS]]
+    # A check that failed is never one of those left out.
+    first = sorted(paths, key=lambda path: run_sandbox.CHECK_FAILED not in path)
+    listed = [redact(path[:200]).text for path in first[:MAX_LISTED_PATHS]]
     if (more := len(paths) - MAX_LISTED_PATHS) > 0:
         listed.append(f"+{more} more")
     return listed
