@@ -118,6 +118,7 @@ test("release --list returns the filtered tracked inventory", () => {
     "skills/rex/scripts/run_controller.py",
     "skills/rex/scripts/run_records.py",
     "skills/rex/scripts/runtime_policy.py",
+    "skills/rex/scripts/sqlite_retry.py",
     "skills/rex/scripts/ticket_guard.py",
   ]);
   expect(

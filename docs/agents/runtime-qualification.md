@@ -255,3 +255,37 @@ A new live quota failure must retain its native structured fields and exact
 client/serving provenance after redaction. Do not edit an available snapshot to
 invent exhaustion or infer a subscription limit from generic API 429s/token
 counts. Preserve uncertain/unsupported cases as explicit refusals or unknowns.
+
+## Turn-3 review regression checks
+
+The review fixes do not activate a route. Ticket freshness remains required at
+admission and before native input delivery. A healthy run waiting beyond 24 hours
+keeps its lease; its stale record generates one bot reverification request, and
+input stays unclaimed until Dinesh refreshes the private record. Missing/closed or
+invalid ticket identity and a dead lease still stop the run. Implementation and
+mechanical commits do not invalidate their starting HEAD; reviews remain pinned.
+
+The network pump has one worker and one bounded wake-up slot, separate from
+native frame reads. Receiver delivery marks commit; a persisted round-robin
+cursor ensures 100 permanent downstream rejections cannot starve item 101.
+SQLite busy/locked operations use bounded backoff and a short busy timeout;
+external validation runs outside write transactions and state is rechecked before
+commit. A healthy lease survives transient contention. Resolver startup takes an
+exclusive lifetime lock and binds before fencing; only a proven stale owned
+socket is replaced.
+
+Run the targeted regression modules without model/provider credentials:
+
+```sh
+uv run --locked python -m unittest discover -s skills/rex/scripts -p 'test_native_*.py' -v
+uv run --locked python -m unittest discover -s skills/rex/scripts -p test_run_controller.py -v
+uv run --locked python -m unittest discover -s skills/rex/scripts -p test_guard_binding.py -v
+uv run --locked python -m unittest discover -s skills/rex/scripts -p test_callback_receiver.py -v
+uv run --locked python -m unittest discover -s skills/rex/scripts -p test_sqlite_retry.py -v
+```
+
+The affected modules also pass in a local Linux Python 3.13/uv container, with a
+read-only repo mount and container networking disabled. Tests use tempfile/TMPDIR
+and resolved short socket paths, not a macOS-only temporary directory. The Mac
+release, Worker dry-run and backend-free Terraform checks remain part of full
+validation. GitHub CI must be rerun on the new head after the host pushes.

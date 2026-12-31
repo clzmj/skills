@@ -9,6 +9,7 @@ import json
 import tempfile
 import threading
 import time
+import sqlite3
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -23,6 +24,38 @@ from test_guard_binding import identity, spec
 
 
 class ControllerTests(unittest.TestCase):
+    def test_heartbeat_retries_busy_and_keeps_live_lease_but_not_dead_one(self):
+        native = self.ready()
+        delays = []
+        failure = Mock()
+        beat = self.heartbeat(native, on_failure=failure, retry_sleep=delays.append)
+        original = self.store.renew
+        with patch.object(
+            self.store,
+            "renew",
+            side_effect=[
+                sqlite3.OperationalError("database is locked"),
+                original(
+                    native,
+                    validate_ticket=lambda _: True,
+                    validate_config=lambda _: True,
+                ),
+            ],
+        ):
+            self.assertTrue(beat.tick())
+        self.assertEqual(delays, [0.05])
+        failure.assert_not_called()
+        with patch.object(
+            self.store,
+            "renew",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            self.assertTrue(beat.tick())
+            failure.assert_not_called()
+            self.now = beat.lease_until + 1
+            self.assertFalse(beat.tick())
+        failure.assert_called_once()
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -369,6 +402,74 @@ class ControllerTests(unittest.TestCase):
             self.store.resolve(native, "turn-1", allow_waiting=True).state, "waiting"
         )
 
+    def test_written_answer_then_terminal_failure_emits_one_failed_result(self):
+        native = self.ready()
+        self.store.event(
+            native,
+            Event(
+                Kind.QUESTION, "turn-1", request_id="q1", payload={"question": "choose"}
+            ),
+        )
+        self.store.queue_native_answer(native, "turn-1", "q1", {"answer": "yes"})
+        self.assertEqual(
+            self.store.claim_native_answers(native, "turn-1"),
+            (("q1", {"answer": "yes"}),),
+        )
+        self.store.native_answer_receipt(native, "turn-1", "q1", delivered=True)
+        failure = Event(
+            Kind.RESULT,
+            "turn-1",
+            result="usage cap reached",
+            completed=True,
+            success=False,
+            usage=UsageEvidence(True, "limit", "provider"),
+        )
+        key = self.store.event(native, failure)
+        self.assertIsNotNone(key)
+        self.assertEqual(self.store.event(native, failure), key)
+        events = self.store.pending_outbox()
+        self.assertEqual(len(events), 2)  # needs_input plus exactly one run_finished
+        finished = [
+            json.loads(body) for _, kind, body in events if kind == "run_finished"
+        ]
+        self.assertEqual(len(finished), 1)
+        self.assertEqual(finished[0]["status"], "blocked")
+        self.assertEqual(finished[0]["last_message"], "usage cap reached")
+        with closing(self.store._connect()) as db:
+            self.assertEqual(
+                db.execute("SELECT state FROM runtime_answers").fetchone()[0],
+                "delivered",
+            )
+
+    def test_unanswered_question_failure_emits_failure_and_preserves_waiting_question(
+        self,
+    ):
+        native = self.ready()
+        question_key = self.store.event(
+            native,
+            Event(
+                Kind.QUESTION, "turn-1", request_id="q1", payload={"question": "choose"}
+            ),
+        )
+        failure = Event(
+            Kind.RESULT, "turn-1", result="native failed", completed=True, success=False
+        )
+        key = self.store.event(native, failure)
+        self.assertIsNotNone(key)
+        self.assertEqual(self.store.event(native, failure), key)
+        events = self.store.pending_outbox()
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0][0], question_key)
+        finished = [
+            json.loads(body) for _, kind, body in events if kind == "run_finished"
+        ]
+        self.assertEqual(len(finished), 1)
+        self.assertEqual(finished[0]["status"], "failed")
+        self.assertEqual(len(self.store.pending_questions("one")), 1)
+        self.assertEqual(
+            self.store.resolve(native, "turn-1", allow_waiting=True).state, "waiting"
+        )
+
     def test_controller_binds_and_admits_before_release_and_starts_heartbeat(self):
         plan = self.plan()
         native = identity(plan.spec)
@@ -493,6 +594,14 @@ class ControllerTests(unittest.TestCase):
             controller.start(plan)
         provider.halt.assert_called_once_with(native)
         provider.release_turn.assert_not_called()
+        rejected = [
+            json.loads(body)
+            for _, kind, body in self.store.pending_outbox()
+            if kind == "run_rejected"
+        ]
+        self.assertEqual(len(rejected), 1)
+        self.assertEqual(rejected[0]["rex_block"], plan.spec.rex_block)
+        self.assertTrue(self.store.cleanup_bootstrap(plan.spec, close=lambda _: True))
 
     def test_bootstrap_failed_validation_never_releases_turn(self):
         plan = self.plan()
@@ -510,6 +619,78 @@ class ControllerTests(unittest.TestCase):
             controller.start(plan)
         provider.release_turn.assert_not_called()
         provider.halt.assert_called_once_with(native)
+        rejected = [
+            json.loads(body)
+            for _, kind, body in self.store.pending_outbox()
+            if kind == "run_rejected"
+        ]
+        self.assertEqual(len(rejected), 1)
+        self.assertEqual(rejected[0]["rex_block"], plan.spec.rex_block)
+        self.assertTrue(self.store.cleanup_bootstrap(plan.spec, close=lambda _: True))
+
+    def test_before_release_failure_is_rejected_and_cleanup_can_retire_owned_block(
+        self,
+    ):
+        plan = self.plan()
+        native = identity(plan.spec)
+        provider = Mock()
+        provider.open_idle.return_value = native
+        provider.reserve_turn.return_value = "turn-1"
+
+        def fail_before_release(_bound):
+            raise RuntimeError("pre-release check failed")
+
+        controller = RunController(
+            self.store,
+            provider,
+            validate_ticket=lambda _: True,
+            validate_config=lambda _: True,
+            before_release=fail_before_release,
+        )
+        with self.assertRaisesRegex(RuntimeError, "pre-release"):
+            controller.start(plan)
+        provider.release_turn.assert_not_called()
+        provider.halt.assert_called_once_with(native)
+        rejected = [
+            json.loads(body)
+            for _, kind, body in self.store.pending_outbox()
+            if kind == "run_rejected"
+        ]
+        self.assertEqual(len(rejected), 1)
+        self.assertEqual(rejected[0]["rex_block"], plan.spec.rex_block)
+        self.assertTrue(self.store.cleanup_bootstrap(plan.spec, close=lambda _: True))
+
+    def test_uncertain_release_failure_cannot_be_cleaned_as_bootstrap_rejection(self):
+        plan = self.plan()
+        native = identity(plan.spec)
+        provider = Mock()
+        provider.open_idle.return_value = native
+        provider.reserve_turn.return_value = "turn-1"
+        provider.release_turn.side_effect = RuntimeError("release outcome uncertain")
+        controller = RunController(
+            self.store,
+            provider,
+            validate_ticket=lambda _: True,
+            validate_config=lambda _: True,
+        )
+        with self.assertRaisesRegex(RuntimeError, "uncertain"):
+            controller.start(plan)
+        with self.assertRaisesRegex(BindingError, "pre-release"):
+            self.store.abort_bootstrap(plan.spec, "late failure")
+        self.assertFalse(self.store.cleanup_bootstrap(plan.spec, close=lambda _: True))
+
+    def test_attached_request_rejected_before_controller_claim_can_be_cleaned(self):
+        plan = self.plan()
+        self.store.attach(plan)
+        self.store.abort_bootstrap(plan.spec, "request publication failed")
+        rejected = [
+            json.loads(body)
+            for _, kind, body in self.store.pending_outbox()
+            if kind == "run_rejected"
+        ]
+        self.assertEqual(len(rejected), 1)
+        self.assertEqual(rejected[0]["rex_block"], plan.spec.rex_block)
+        self.assertTrue(self.store.cleanup_bootstrap(plan.spec, close=lambda _: True))
 
     def test_heartbeat_and_shutdown_race_halts_native_only_once(self):
         native = self.ready()

@@ -79,9 +79,11 @@ Identical requester retries return the original acceptance; conflicts refuse.
 
 Authorization and native input intent commit atomically. Delivery claims one
 answer at a time. A pipe write is recorded as written, not native consumption;
-qualified successful terminal evidence settles writes. A failed/uncertain send
+qualified terminal success or failure settles writes. A failed/uncertain send
 is never blindly resent. Unsent answers stay pending through restart, and all
-unsettled dependencies block completion/cleanup.
+unsettled dependencies block success/cleanup. A qualified terminal failure still
+emits one failed/blocked callback while retaining unanswered questions for
+reconciliation; it does not leave the wrapper pumping forever.
 
 `RunController.recover` and `NativeRuntime.run(recover_identity=...)` support
 revalidation/remount of an **already-owned, still-live** native control connection.
@@ -92,17 +94,28 @@ resume across providers. Dead/changed/ambiguous serving connections require
 fresh admission and operator reconciliation; there is no automatic replay.
 
 Every admitted runtime starts a 60-second lease heartbeat against 300 seconds,
-including active/idle/waiting state. Ticket, head and source/config checks are
-repeated. Renewal failure fences and halts. Fake-clock tests advance 720 seconds
+including active/idle/waiting state. Admission requires a fresh ticket record;
+renewal checks identity and closed status without expiring a waiting run merely
+because verified_at is over 24 hours old. A stale record is reported to the bot
+once for reverification. Native input waits unclaimed until the record is fresh.
+Missing/closed/invalid tickets and a dead lease end the run; a definite config
+violation still fences it. Reviews keep the pinned HEAD check; implement and
+mechanical runs may make their own commits. Fake-clock tests advance 720 seconds
 for both providers; the real periodic thread and concurrent halt are also tested.
 These tests do not claim ten-minute native host observations.
+
+SQLite contention has bounded backoff and a short busy timeout. Expensive ticket,
+Git and config validation happens outside write transactions; identity/state are
+rechecked inside. Transient renewal contention retries while the committed lease
+is live and never revives a dead lease. Tests cover a >25-hour waiting run through
+the production native-answer queue, bot reverification, answer delivery and finish.
 
 ## Output, callback and cleanup
 
 The wrapper fsyncs final output outside the reviewed tree, excludes reasoning/raw
 hook envelopes, and commits full result/outbox state through the same binding.
 Stop, bare exit, incomplete frames and uncorrelated results cannot prove success.
-Question/child/scheduled/native-input dependencies outrank completion. Native and
+Question/child/scheduled/native-input dependencies outrank success and cleanup. Native and
 wrapper final events share one logical key. Usage evidence stays tri-state;
 generic failures/token counts are not subscription-limit proof. Genuine output
 survives a preceding limit-only observation.
@@ -111,8 +124,13 @@ survives a preceding limit-only observation.
 the legacy callback environment file unchanged. The HTTP receiver persists before
 responding `{accepted:true,key:...}`; 2xx alone cannot acknowledge an outbox item.
 Duplicate keys with the same payload are accepted, conflicting payloads refuse.
-The resolver service retries this shared outbox after a native wrapper exits;
-temporary receiver/configuration failures keep records pending. Owned wrapper
+The resolver service retries this shared outbox after a native wrapper exits.
+The wrapper uses a separate single-worker bounded wake-up queue, so a stalled
+receiver cannot block native frame reads. Bounded native output queues apply
+backpressure instead of killing a healthy process on consumer lag. Downstream
+delivery marks commit durably; persistent round-robin traversal prevents a
+rejected first 100 notifications from starving newer ones.
+Temporary receiver/configuration failures keep records pending. Owned wrapper
 EOF/transport failures produce durable rejection diagnostics, without converting
 pending questions or uncertain input into success. Typed Codex usage-limit
 errors propagate separately from generic throttles, which remain unknown.
@@ -120,6 +138,13 @@ Filtering retains state and real results; needs_input is never filtered as a
 usage-only notice. Optional downstream forwarding also requires a durable receipt
 and a separately named secret reference. Deploying/qualifying the real Grok Bot
 endpoint remains a host task.
+
+The resolver holds an exclusive lifetime lock before stale-socket inspection,
+binds successfully before fencing old generations, and removes only a proven
+stale owned socket. A second start or failed bind cannot fence a live run. Before
+release, every registered launch failure (including preflight and missing plan)
+records a rejection eligible for owned cleanup. The release-start marker fences
+uncertain native release; cleanup cannot treat it as an unused bootstrap.
 
 Host-side `native_runner.py --cleanup --request ... --provider ...
 --guard-profile ...` uses persisted exact identity and ownership, durable output/

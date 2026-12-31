@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+import time
 from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -30,6 +31,7 @@ from guard_binding import (
     _spec_from_json,
 )
 from provider_events import Event, Kind, UsageEvidence
+from sqlite_retry import retry_busy, is_busy
 
 LEASE_SECONDS = 300
 HEARTBEAT_SECONDS = 60
@@ -98,7 +100,8 @@ class ControllerStore(BindingRegistry):
                   event_key TEXT PRIMARY KEY, payload TEXT NOT NULL, notify INTEGER NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS runtime_bootstraps (
-                  run_id TEXT PRIMARY KEY, generation INTEGER NOT NULL
+                  run_id TEXT PRIMARY KEY, generation INTEGER NOT NULL,
+                  release_started INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS runtime_usage (
                   run_id TEXT NOT NULL, generation INTEGER NOT NULL,
@@ -115,6 +118,13 @@ class ControllerStore(BindingRegistry):
                   run_id TEXT PRIMARY KEY, payload TEXT NOT NULL
                 );
             """)
+            columns = {
+                row[1] for row in db.execute("PRAGMA table_info(runtime_bootstraps)")
+            }
+            if "release_started" not in columns:
+                db.execute(
+                    "ALTER TABLE runtime_bootstraps ADD COLUMN release_started INTEGER NOT NULL DEFAULT 0"
+                )
 
     def attach(self, plan: LaunchPlan) -> None:
         """Reserve exact block before bootstrap; conflicting owners refuse."""
@@ -164,28 +174,56 @@ class ControllerStore(BindingRegistry):
             ).fetchone():
                 raise BindingError("bootstrap already claimed; use exact recovery")
             db.execute(
-                "INSERT INTO runtime_bootstraps VALUES (?,?)",
+                "INSERT INTO runtime_bootstraps(run_id,generation,release_started) VALUES (?,?,0)",
                 (plan.spec.run_id, plan.spec.generation),
             )
             db.execute("COMMIT")
 
+    def mark_release_started(self, spec: RunSpec, turn: str) -> None:
+        """Durably mark the point after which native release may be uncertain."""
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT state,current_turn,spec_json FROM runs WHERE run_id=? AND generation=?",
+                (spec.run_id, spec.generation),
+            ).fetchone()
+            if (
+                not row
+                or row["state"] != "admitted"
+                or row["current_turn"] != turn
+                or _spec_from_json(row["spec_json"]) != spec
+            ):
+                raise BindingError("native release lacks the admitted bootstrap turn")
+            changed = db.execute(
+                "UPDATE runtime_bootstraps SET release_started=1 WHERE run_id=? AND generation=? AND release_started=0",
+                (spec.run_id, spec.generation),
+            ).rowcount
+            if changed != 1:
+                raise BindingError(
+                    "bootstrap release boundary is missing or already crossed"
+                )
+            db.execute("COMMIT")
+
     def abort_bootstrap(self, spec: RunSpec, reason: str) -> None:
-        """Persist rejection before any turn; cleanup waits for this outbox."""
+        """Persist rejection before release; cleanup waits for this outbox."""
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 "SELECT state,spec_json FROM runs WHERE run_id=? AND generation=?",
                 (spec.run_id, spec.generation),
             ).fetchone()
+            bootstrap = db.execute(
+                "SELECT release_started FROM runtime_bootstraps WHERE run_id=? AND generation=?",
+                (spec.run_id, spec.generation),
+            ).fetchone()
             if (
                 not row
-                or row["state"] != "prepared"
+                or row["state"]
+                not in ("prepared", "bound", "admitted", "waiting", "suspended")
                 or _spec_from_json(row["spec_json"]) != spec
-                or db.execute(
-                    "SELECT 1 FROM turns WHERE run_id=?", (spec.run_id,)
-                ).fetchone()
+                or (bootstrap and bootstrap["release_started"])
             ):
-                raise BindingError("bootstrap no longer has pre-turn ownership")
+                raise BindingError("bootstrap no longer has pre-release ownership")
             key = hashlib.sha256(
                 _dump([spec.run_id, spec.generation, "bootstrap-rejected"]).encode()
             ).hexdigest()
@@ -215,7 +253,7 @@ class ControllerStore(BindingRegistry):
                 (key, spec.run_id, spec.generation, payload),
             )
             db.execute(
-                "UPDATE runs SET state='bootstrap_failed' WHERE run_id=?",
+                "UPDATE runs SET state='bootstrap_failed',current_turn=NULL WHERE run_id=?",
                 (spec.run_id,),
             )
             db.execute("COMMIT")
@@ -252,6 +290,10 @@ class ControllerStore(BindingRegistry):
             db.execute(
                 "DELETE FROM block_owners WHERE block_id=? AND run_id=? AND generation=?",
                 (spec.rex_block, spec.run_id, spec.generation),
+            )
+            db.execute(
+                "DELETE FROM bindings WHERE run_id=? AND generation=?",
+                (spec.run_id, spec.generation),
             )
             db.execute("COMMIT")
             return True
@@ -352,6 +394,56 @@ class ControllerStore(BindingRegistry):
             if row:
                 result.update(json.loads(row["payload"]))
         return result
+
+    def ticket_needs_reverification(self, spec: RunSpec, verified_at: str) -> None:
+        """Notify the bot once per stale record, without cancelling the native ask."""
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT spec_json,current_turn FROM runs WHERE run_id=? AND generation=?",
+                (spec.run_id, spec.generation),
+            ).fetchone()
+            if not row or _spec_from_json(row["spec_json"]) != spec:
+                raise BindingError("ticket refresh lacks current run ownership")
+            key = hashlib.sha256(
+                _dump(
+                    [spec.run_id, spec.generation, "ticket-reverify", verified_at]
+                ).encode()
+            ).hexdigest()
+            body = _dump(
+                {
+                    "schema": SCHEMA,
+                    "event": "needs_input",
+                    "kind": "ticket_verification",
+                    "delivery_key": key,
+                    "run_id": spec.run_id,
+                    "generation": spec.generation,
+                    "turn_id": row["current_turn"],
+                    "ticket_id": spec.ticket_id,
+                    "task_id": spec.task_id,
+                    "requester": spec.requester,
+                    "callback_ref": spec.callback_ref,
+                    "rex_session": spec.rex_session,
+                    "rex_window": spec.rex_window,
+                    "rex_block": spec.rex_block,
+                    "provider": spec.provider,
+                    "agent": spec.provider,
+                    "mode": spec.mode,
+                    "status": "waiting",
+                    "ticket_record_stale": True,
+                    "verified_at": verified_at,
+                    "request": {
+                        "kind": "ticket_verification",
+                        "message": "Re-verify the issue in Linear and refresh its private ticket record. The native question remains pending.",
+                    },
+                    "untrusted": [],
+                }
+            )
+            db.execute(
+                "INSERT OR IGNORE INTO outbox VALUES (?,?,?,'needs_input',?,NULL)",
+                (key, spec.run_id, spec.generation, body),
+            )
+            db.execute("COMMIT")
 
     def dependency(
         self, identity: NativeIdentity, turn_id: str, key: str, kind: str, *, live: bool
@@ -572,10 +664,9 @@ class ControllerStore(BindingRegistry):
                 and event.completed
                 and event.success is not None
             )
-            if terminal and event.success is True:
-                # A pipe write alone is not native consumption. Only a
-                # qualified successful terminal observation settles writes;
-                # uncertain/never-sent answers remain pending and block it.
+            if terminal:
+                # A qualified terminal observation settles pipe writes even
+                # when the turn failed. Uncertain/never-sent answers remain.
                 db.execute(
                     "UPDATE runtime_answers SET state='delivered' WHERE run_id=? AND generation=? AND turn_id=? AND state='written'",
                     (spec.run_id, spec.generation, event.turn_id),
@@ -596,7 +687,8 @@ class ControllerStore(BindingRegistry):
                         ),
                     ),
                 )
-            if self._pending(db, spec.run_id, spec.generation) or not terminal:
+            pending = self._pending(db, spec.run_id, spec.generation)
+            if (pending and (not terminal or event.success is True)) or not terminal:
                 if event.usage.value is True:
                     # Limit evidence blocks further effects, but is not a final
                     # result. Later native/wrapper output must still survive.
@@ -707,8 +799,12 @@ class ControllerStore(BindingRegistry):
                 db, spec.run_id, spec.generation, self.clock() + LEASE_SECONDS
             )
             db.execute(
-                "UPDATE runs SET state='bound',current_turn=NULL WHERE run_id=?",
-                (spec.run_id,),
+                "UPDATE runs SET state=?,current_turn=? WHERE run_id=?",
+                (
+                    "waiting" if pending else "bound",
+                    event.turn_id if pending else None,
+                    spec.run_id,
+                ),
             )
             db.execute("COMMIT")
             return key
@@ -827,14 +923,21 @@ class ControllerStore(BindingRegistry):
             db.execute("COMMIT")
             return notify
 
-    def dispatch(self, send: Callable[[str, dict[str, object]], bool]) -> int:
+    def dispatch(
+        self,
+        send: Callable[[str, dict[str, object]], bool],
+        *,
+        run_id: str | None = None,
+    ) -> int:
         """Retry same keys; true means receiver durably accepted, not answered."""
         count = 0
-        for key, _kind, payload in self.pending_outbox():
+        for key, _kind, payload in retry_busy(self.pending_outbox):
             body = json.loads(payload)
+            if run_id is not None and body.get("run_id") != run_id:
+                continue
             body["delivery_key"] = key
             if send(key, body):
-                self.acknowledge_question_delivery(key)
+                retry_busy(lambda: self.acknowledge_question_delivery(key))
                 count += 1
         return count
 
@@ -851,6 +954,8 @@ class LeaseHeartbeat:
         validate_config: Callable[[RunSpec], bool],
         on_failure: Callable[[], None],
         interval: float = HEARTBEAT_SECONDS,
+        lease_until: float | None = None,
+        retry_sleep: Callable[[float], object] = time.sleep,
     ):
         if interval <= 0 or interval > LEASE_SECONDS / 3:
             raise ValueError("heartbeat must run well inside the 300 second lease")
@@ -860,19 +965,39 @@ class LeaseHeartbeat:
         self.stopped = threading.Event()
         self.thread: threading.Thread | None = None
         self.error: Exception | None = None
+        self.lease_until = lease_until
+        self.retry_sleep = retry_sleep
 
     def tick(self) -> bool:
         if self.stopped.is_set():
             return False
         try:
-            self.store.renew(
-                self.identity,
-                validate_ticket=self.validate_ticket,
-                validate_config=self.validate_config,
-                lease_seconds=LEASE_SECONDS,
+            if self.lease_until is None:
+                self.lease_until = retry_busy(
+                    lambda: self.store.lease_deadline(self.identity),
+                    sleep=self.retry_sleep,
+                )
+            if self.store.clock() >= self.lease_until:
+                raise BindingError("lease heartbeat deadline expired")
+            bound = retry_busy(
+                lambda: self.store.renew(
+                    self.identity,
+                    validate_ticket=self.validate_ticket,
+                    validate_config=self.validate_config,
+                    lease_seconds=LEASE_SECONDS,
+                ),
+                sleep=self.retry_sleep,
             )
+            self.lease_until = bound.lease_until
+            self.error = None
         except Exception as error:
             self.error = error
+            if (
+                is_busy(error)
+                and self.lease_until is not None
+                and self.store.clock() < self.lease_until
+            ):
+                return True  # Retry shortly; an unexpired lease is still live.
             self.stopped.set()
             self.on_failure()
             return False
@@ -885,7 +1010,19 @@ class LeaseHeartbeat:
             raise BindingError("initial lease validation failed") from self.error
 
         def loop() -> None:
-            while not self.stopped.wait(self.interval):
+            while True:
+                remaining = (
+                    self.lease_until - self.store.clock()
+                    if self.lease_until is not None
+                    else self.interval
+                )
+                delay = min(
+                    self.interval,
+                    1.0 if is_busy(self.error) else self.interval,
+                    max(0, remaining),
+                )
+                if self.stopped.wait(delay):
+                    return
                 if not self.tick():
                     return
 
@@ -911,17 +1048,19 @@ class RunController:
         validate_ticket: Callable[[RunSpec], bool],
         validate_config: Callable[[RunSpec], bool],
         before_release: Callable[[BoundRun], None] | None = None,
+        renew_ticket: Callable[[RunSpec], bool] | None = None,
     ):
         self.store, self.provider = store, provider
         self.validate_ticket, self.validate_config = validate_ticket, validate_config
         self.before_release = before_release
+        self.renew_ticket = renew_ticket or validate_ticket
         self.heartbeats: dict[NativeIdentity, LeaseHeartbeat] = {}
         self.run_ids: dict[NativeIdentity, str] = {}
         self.halted: set[NativeIdentity] = set()
         self.halt_lock = threading.Lock()
 
     def start(self, plan: LaunchPlan) -> BoundRun:
-        self.store.claim_bootstrap(plan)
+        retry_busy(lambda: self.store.claim_bootstrap(plan), attempts=8)
         try:
             native = self.provider.open_idle(plan)
         except Exception:
@@ -937,34 +1076,48 @@ class RunController:
                 or native.connection_id != plan.server_connection
             ):
                 raise BindingError("control connection identity conflicts with plan")
-            self.store.bind(plan.spec.run_id, native)
+            retry_busy(lambda: self.store.bind(plan.spec.run_id, native), attempts=8)
             self.run_ids[native] = plan.spec.run_id
             turn = self.provider.reserve_turn(native)
-            bound = self.store.admit_turn(
-                native,
-                turn,
-                validate_ticket=self.validate_ticket,
-                validate_config=self.validate_config,
+            bound = retry_busy(
+                lambda: self.store.admit_turn(
+                    native,
+                    turn,
+                    validate_ticket=self.validate_ticket,
+                    validate_config=self.validate_config,
+                ),
+                attempts=8,
             )
             heartbeat = LeaseHeartbeat(
                 self.store,
                 native,
-                validate_ticket=self.validate_ticket,
+                validate_ticket=self.renew_ticket,
                 validate_config=self.validate_config,
                 on_failure=lambda: self._halt(native, plan.spec.run_id),
+                lease_until=bound.lease_until,
             )
             heartbeat.start()
             self.heartbeats[native] = heartbeat
             if self.before_release is not None:
                 self.before_release(bound)
+            retry_busy(
+                lambda: self.store.mark_release_started(plan.spec, turn), attempts=8
+            )
             self.provider.release_turn(native, turn)
             return bound
         except Exception:
             heartbeat = self.heartbeats.pop(native, None)
             if heartbeat:
                 heartbeat.stop()
-            if not heartbeat or heartbeat.error is None:
+            try:
+                self.store.abort_bootstrap(
+                    plan.spec, "native bootstrap failed before release"
+                )
+            except BindingError:
                 self._halt(native, plan.spec.run_id)
+            else:
+                if native not in self.halted:
+                    self.provider.halt(native)
             raise
 
     def _halt(self, native: NativeIdentity, run_id: str) -> None:
@@ -994,7 +1147,7 @@ class RunController:
             raise BindingError("serving identity changed; fresh admission required")
         bound = self.store.resume(
             identity,
-            validate_ticket=self.validate_ticket,
+            validate_ticket=self.renew_ticket,
             validate_config=self.validate_config,
         )
         with self.halt_lock:
@@ -1002,9 +1155,10 @@ class RunController:
         heartbeat = LeaseHeartbeat(
             self.store,
             identity,
-            validate_ticket=self.validate_ticket,
+            validate_ticket=self.renew_ticket,
             validate_config=self.validate_config,
             on_failure=lambda: self._halt(identity, bound.spec.run_id),
+            lease_until=bound.lease_until,
         )
         heartbeat.start()
         self.heartbeats[identity] = heartbeat

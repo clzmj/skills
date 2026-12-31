@@ -8,7 +8,8 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
+from datetime import UTC, datetime
 from http.server import ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -22,7 +23,11 @@ from native_resolver import (
 )
 from native_runner import NativeRuntime, main, read_request, write_request
 from run_controller import ControllerStore, LaunchPlan
+from provider_events import Event, Kind
 from test_guard_binding import spec
+from test_guard_binding import identity
+import native_runner
+import ticket_guard
 
 STUB = r"""
 import json,os,sys
@@ -47,11 +52,20 @@ if mode=="codex":
         elif req.get("method")=="turn/start":
             send({"id":req["id"],"result":{"turn":{"id":"native-fixture-turn"}}})
             send({"id":7,"method":"item/tool/requestUserInput","params":{"threadId":"native-fixture-thread","turnId":"native-fixture-turn","questions":[{"id":"choice","question":"Choose?"}]}})
+            if os.environ.get("FIXTURE_FLOOD"):
+                for _ in range(400):
+                    send({"method":"turn/started","params":{"threadId":"native-fixture-thread","turnId":"native-fixture-turn","padding":"x"*2048}})
+                from pathlib import Path
+                Path(os.environ["FIXTURE_FRAMES_MARKER"]).write_text("all frames emitted")
             answer=json.loads(sys.stdin.readline())
             if answer.get("id")!=7 or "result" not in answer:
                 raise SystemExit(6)
-            send({"method":"item/completed","params":{"threadId":"native-fixture-thread","turnId":"native-fixture-turn","item":{"id":"out","type":"agentMessage","phase":"final_answer","text":"native final findings"}}})
-            send({"method":"turn/completed","params":{"threadId":"native-fixture-thread","turn":{"id":"native-fixture-turn","status":"completed"}}})
+            if os.environ.get("FIXTURE_RESULT") in ("failed","limited"):
+                error="usageLimitExceeded" if os.environ["FIXTURE_RESULT"]=="limited" else "internalServerError"
+                send({"method":"turn/completed","params":{"threadId":"native-fixture-thread","turn":{"id":"native-fixture-turn","status":"failed","error":{"codexErrorInfo":error}}}})
+            else:
+                send({"method":"item/completed","params":{"threadId":"native-fixture-thread","turnId":"native-fixture-turn","item":{"id":"out","type":"agentMessage","phase":"final_answer","text":"native final findings"}}})
+                send({"method":"turn/completed","params":{"threadId":"native-fixture-thread","turn":{"id":"native-fixture-turn","status":"completed"}}})
 else:
     initial=json.loads(sys.stdin.readline())
     session=initial["session_id"]
@@ -68,9 +82,9 @@ sys.stdin.read()
 
 class NativeRuntimeTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir="/private/tmp")
+        self.temp = tempfile.TemporaryDirectory(prefix="p62-")
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.worktree = self.root / "worktree"
         self.worktree.mkdir()
         self.store = ControllerStore(self.root / "controller/bindings.sqlite")
@@ -376,6 +390,381 @@ class NativeRuntimeTests(unittest.TestCase):
         self.assertEqual(failures[0]["ticket_id"], run.ticket_id)
         self.assertIsNone(failures[0]["usage_limit"])
         self.assertIsNotNone(adapter.process.process.poll())
+
+    def test_slow_receiver_cannot_kill_or_block_native_output(self):
+        run = spec(
+            "one",
+            "codex",
+            worktree=str(self.worktree),
+            artifact_roots=(str(self.root / "slow-receiver"),),
+        )
+        plan = LaunchPlan(
+            run, "codex-app-server-stdio", None, None, "connection-slow", "offline"
+        )
+        marker = self.root / "frames-emitted"
+        adapter = CodexAppServerAdapter(
+            executable=str(self.stub),
+            env={
+                **os.environ,
+                "FIXTURE_MODE": "codex",
+                "FIXTURE_FLOOD": "1",
+                "FIXTURE_FRAMES_MARKER": str(marker),
+            },
+            prompt="brief",
+        )
+        sending, release = threading.Event(), threading.Event()
+
+        def slow_send(key, body):
+            if body.get("event") == "needs_input":
+                sending.set()
+                release.wait(8)
+            return True
+
+        runtime = NativeRuntime(
+            plan,
+            adapter,
+            self.client,
+            ticket_check=lambda _: True,
+            config_check=lambda _: True,
+            send=slow_send,
+        )
+        result = []
+
+        def execute():
+            try:
+                result.append(runtime.run(timeout=12))
+            except Exception as error:
+                result.append(error)
+
+        thread = threading.Thread(target=execute)
+        thread.start()
+        try:
+            self.assertTrue(sending.wait(3))
+            deadline = time.monotonic() + 4
+            while not marker.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(marker.exists(), result)
+            self.assertIsNone(adapter.process.process.poll())
+            self.assertTrue(thread.is_alive())
+            self.client.answer(
+                run.run_id,
+                1,
+                runtime.turn,
+                "7",
+                {"answers": {"choice": {"answers": ["yes"]}}},
+            )
+        finally:
+            release.set()
+            thread.join(12)
+        self.assertFalse(thread.is_alive())
+        self.assertIsInstance(result[0], str, result)
+
+    def test_runner_preflight_and_missing_request_reject_then_allow_owned_cleanup(self):
+        for missing in (False, True):
+            name = "missing" if missing else "preflight"
+            run = spec(
+                name,
+                "codex",
+                mode="review",
+                worktree=str(self.worktree),
+                artifact_roots=(str(self.root / name),),
+            )
+            plan = LaunchPlan(
+                run,
+                "codex-app-server-stdio",
+                None,
+                None,
+                f"connection-{name}",
+                "offline",
+            )
+            self.store.attach(plan)
+            path = self.root / name / "request.json"
+            if not missing:
+                write_request(path, plan, "codex_review_read_only")
+            args = [
+                "--request",
+                str(path),
+                "--provider",
+                "codex",
+                "--guard-profile",
+                "codex_review_read_only",
+            ]
+            with (
+                patch("native_runner.guard_profiles.require_launch"),
+                patch("native_runner.ResolverConfig.load", return_value=self.config),
+                patch("native_runner.validate_ticket", return_value=False),
+                patch("native_runner.time.monotonic", side_effect=[0, 11])
+                if missing
+                else patch("native_runner.validate_config", return_value=False),
+            ):
+                self.assertEqual(main(args), 1)
+            failures = [
+                json.loads(body)
+                for _, kind, body in self.store.pending_outbox()
+                if kind == "run_rejected" and json.loads(body)["run_id"] == name
+            ]
+            self.assertEqual(len(failures), 1)
+            with (
+                patch("native_runner.guard_profiles.require_launch"),
+                patch("native_runner.ResolverConfig.load", return_value=self.config),
+                patch("native_runner.discard_owned_record"),
+                patch("native_runner.close_owned_rex", return_value=True) as close,
+            ):
+                self.assertEqual(main([*args, "--cleanup"]), 0)
+                self.assertEqual(close.call_args.args[0].rex_block, run.rex_block)
+
+    def test_answer_then_native_failure_or_limit_emits_terminal_callback_without_hang(
+        self,
+    ):
+        for scenario, status in (("failed", "failed"), ("limited", "blocked")):
+            with self.subTest(scenario=scenario):
+                run = spec(
+                    scenario,
+                    "codex",
+                    requester="requester-one",
+                    worktree=str(self.worktree),
+                    artifact_roots=(str(self.root / scenario),),
+                )
+                plan = LaunchPlan(
+                    run,
+                    "codex-app-server-stdio",
+                    None,
+                    None,
+                    f"connection-{scenario}",
+                    "offline",
+                )
+                adapter = CodexAppServerAdapter(
+                    executable=str(self.stub),
+                    env={
+                        **os.environ,
+                        "FIXTURE_MODE": "codex",
+                        "FIXTURE_RESULT": scenario,
+                    },
+                    prompt="brief",
+                )
+                runtime = NativeRuntime(
+                    plan,
+                    adapter,
+                    self.client,
+                    ticket_check=lambda _: True,
+                    config_check=lambda _: True,
+                )
+                result = []
+
+                def execute():
+                    try:
+                        result.append(runtime.run(timeout=8))
+                    except Exception as error:
+                        result.append(error)
+
+                with patch(
+                    "grokbot_callback.bound_config",
+                    return_value=(
+                        urlsplit(f"http://127.0.0.1:{self.http.server_port}/callback"),
+                        "Authorization",
+                        "fixture-auth",
+                    ),
+                ):
+                    thread = threading.Thread(target=execute)
+                    thread.start()
+                    deadline = time.monotonic() + 3
+                    question = None
+                    while time.monotonic() < deadline:
+                        question = next(
+                            (
+                                body
+                                for _, body in self.receiver.pending()
+                                if body.get("event") == "needs_input"
+                                and body.get("run_id") == run.run_id
+                            ),
+                            None,
+                        )
+                        if question:
+                            break
+                        time.sleep(0.01)
+                    self.assertIsNotNone(question, result)
+                    self.client.answer(
+                        run.run_id,
+                        1,
+                        question["turn_id"],
+                        question["request_id"],
+                        {"answers": {"choice": {"answers": ["yes"]}}},
+                    )
+                    thread.join(8)
+                self.assertFalse(thread.is_alive())
+                self.assertIsInstance(result[0], str, result)
+                from contextlib import closing
+
+                with closing(self.receiver._connect()) as db:
+                    rows = [
+                        json.loads(row[0])
+                        for row in db.execute("SELECT payload FROM inbox").fetchall()
+                    ]
+                terminal = [
+                    body
+                    for body in rows
+                    if body.get("event") == "run_finished"
+                    and body.get("run_id") == run.run_id
+                ]
+                self.assertEqual(len(terminal), 1)
+                self.assertEqual(terminal[0]["status"], status)
+
+    def test_wait_over_24_hours_keeps_lease_marks_bot_and_queues_answer_until_reverified(
+        self,
+    ):
+        now = [datetime.now(UTC).timestamp()]
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.fromtimestamp(now[0], tz)
+
+        run = spec(
+            "one",
+            "codex",
+            mode="review",
+            worktree=str(self.worktree),
+            artifact_roots=(str(self.root / "long-wait"),),
+        )
+        path = self.root / "ticket.json"
+        record = {
+            "task_id": run.task_id,
+            "ticket_id": run.ticket_id,
+            "ticket_url": f"https://linear.app/clzmj/issue/{run.ticket_id}",
+            "status": "In Progress",
+            "verified_by": "dinesh",
+            "verified_at": datetime.fromtimestamp(now[0], UTC).isoformat(),
+        }
+        path.write_text(json.dumps(record))
+        path.chmod(0o600)
+        plan = LaunchPlan(
+            run, "codex-app-server-stdio", None, None, "connection-1", "offline"
+        )
+        provider = Mock()
+        native = identity(run)
+        provider.open_idle.return_value = native
+        provider.reserve_turn.return_value = "turn-1"
+        provider._client_build = provider._server_build = None
+        runtime = NativeRuntime(
+            plan, provider, self.client, config_check=lambda _: True
+        )
+        runtime.store.clock = self.store.clock = lambda: now[0]
+        self.addCleanup(runtime.capture.close)
+        self.addCleanup(runtime.controller.stop)
+        with (
+            patch("ticket_guard.record_path", return_value=path),
+            patch("ticket_guard.datetime", Clock),
+            patch(
+                "native_runner.subprocess.run",
+                return_value=type("Git", (), {"stdout": run.reviewed_head})(),
+            ),
+        ):
+            runtime.controller.start(plan)
+            self.client.event(
+                runtime.channel,
+                Event(
+                    Kind.QUESTION,
+                    "turn-1",
+                    request_id="q1",
+                    payload={"question": "choose"},
+                ),
+            )
+            heartbeat = runtime.controller.heartbeats[native]
+            for _ in range(376):
+                now[0] += 240
+                self.assertTrue(heartbeat.tick())
+            provider.halt.assert_not_called()
+            self.assertFalse(native_runner.validate_ticket(run))
+            self.assertTrue(native_runner.validate_live_ticket(run))
+            markers = [
+                json.loads(body)
+                for _, _, body in runtime.store.pending_outbox()
+                if json.loads(body).get("kind") == "ticket_verification"
+            ]
+            self.assertEqual(len(markers), 1)
+            self.assertEqual(
+                runtime.store.resolve(native, "turn-1", allow_waiting=True).state,
+                "waiting",
+            )
+            answer = {"answers": {"choose": {"answers": ["yes"]}}}
+            self.client.answer(run.run_id, 1, "turn-1", "q1", answer)
+            runtime.native_requests["q1"] = "q1"
+            runtime._answers()
+            provider.answer.assert_not_called()
+            record["verified_at"] = datetime.fromtimestamp(now[0], UTC).isoformat()
+            path.write_text(json.dumps(record))
+            runtime._answers()
+            provider.answer.assert_called_once_with("q1", answer)
+            self.assertTrue(heartbeat.tick())
+            self.assertIsNotNone(
+                runtime.store.event(
+                    native,
+                    Event(
+                        Kind.RESULT,
+                        "turn-1",
+                        completed=True,
+                        success=True,
+                        result="finished",
+                    ),
+                )
+            )
+            record["status"] = ticket_guard.TicketStatus.DONE.value
+            path.write_text(json.dumps(record))
+            self.assertFalse(heartbeat.tick())
+            provider.halt.assert_called_once_with(native)
+
+    def test_gate_closes_after_attach_rejects_registered_pane_without_reading_request(
+        self,
+    ):
+        run = spec(
+            "gate-closed",
+            "codex",
+            mode="review",
+            worktree=str(self.worktree),
+            artifact_roots=(str(self.root / "gate-closed"),),
+        )
+        self.store.attach(
+            LaunchPlan(
+                run, "codex-app-server-stdio", None, None, "connection-gate", "offline"
+            )
+        )
+        args = [
+            "--request",
+            str(self.root / "gate-closed/request.json"),
+            "--provider",
+            "codex",
+            "--guard-profile",
+            "codex_review_read_only",
+        ]
+        with (
+            patch("native_runner.ResolverConfig.load", return_value=self.config),
+            patch(
+                "native_runner.read_request", side_effect=AssertionError("request read")
+            ),
+        ):
+            self.assertEqual(main(args), 15)
+        self.assertTrue(self.store.cleanup_bootstrap(run, close=lambda _: True))
+
+    def test_head_pin_applies_to_review_not_implementation_or_mechanical(self):
+        from dataclasses import replace
+
+        run = spec("head", "codex", mode="review")
+        with (
+            patch("native_runner.ticket_observation", return_value=(None, False)),
+            patch(
+                "native_runner.subprocess.run",
+                return_value=type("Git", (), {"stdout": "new-head"})(),
+            ) as git,
+        ):
+            self.assertFalse(native_runner.validate_ticket(run))
+            git.reset_mock()
+            self.assertTrue(
+                native_runner.validate_ticket(replace(run, mode="implement"))
+            )
+            self.assertTrue(
+                native_runner.validate_ticket(replace(run, mode="mechanical"))
+            )
+            git.assert_not_called()
 
 
 if __name__ == "__main__":

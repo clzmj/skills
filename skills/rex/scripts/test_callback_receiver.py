@@ -189,6 +189,70 @@ class ReceiverTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not match"):
             callback.send_bound_callback("e" * 64, self.body("f" * 64))
 
+    def _downstream(self, accepted_keys, seen):
+        class Handler(receiver.BaseHTTPRequestHandler):
+            def do_POST(self):
+                key = self.headers["Idempotency-Key"]
+                seen.append(key)
+                length = int(self.headers["Content-Length"])
+                self.rfile.read(length)
+                accepted = key in accepted_keys
+                payload = json.dumps({"accepted": accepted, "key": key}).encode()
+                self.send_response(200 if accepted else 422)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format, *args):
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def close_downstream():
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+        self.addCleanup(close_downstream)
+        return f"http://127.0.0.1:{server.server_port}/callback"
+
+    def test_dispatch_marks_delivered_durably_and_does_not_resend(self):
+        key = "a" * 64
+        self.store.accept(key, self.body(key))
+        url = self._downstream({key}, [])
+        self.assertEqual(
+            receiver.dispatch_pending(self.store, url, "Authorization", b"secret"), 1
+        )
+        reopened = receiver.ReceiverStore(self.root / "state.sqlite3")
+        self.assertEqual(reopened.pending(), [])
+        self.assertEqual(
+            receiver.dispatch_pending(reopened, url, "Authorization", b"secret"), 0
+        )
+
+    def test_dispatch_round_robin_skips_permanent_rejections_after_first_100(self):
+        keys = [f"{index:064x}" for index in range(1, 102)]
+        for key in keys:
+            self.store.accept(key, self.body(key))
+        seen = []
+        url = self._downstream({keys[-1]}, seen)
+        first = receiver.dispatch_pending(self.store, url, "Authorization", b"secret")
+        self.assertEqual(first, 0)
+        self.assertEqual(len(seen), 100)
+        second = receiver.dispatch_pending(self.store, url, "Authorization", b"secret")
+        self.assertEqual(second, 1)
+        self.assertEqual(seen[-1], keys[-1])
+        self.assertEqual(
+            self.store.pending(), [(key, self.body(key)) for key in keys[:-1]]
+        )
+
+    def test_dispatch_rejects_plain_http_to_remote_hosts(self):
+        with self.assertRaisesRegex(ValueError, "Invalid downstream"):
+            receiver.dispatch_pending(
+                self.store, "http://example.com/callback", "Authorization", b"secret"
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

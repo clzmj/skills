@@ -28,8 +28,8 @@ class QualificationEvidenceTests(unittest.TestCase):
     def test_explicit_host_config_uses_dedicated_references_without_overwriting(self):
         from native_resolver import ResolverConfig
 
-        with tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
-            home = Path(directory)
+        with tempfile.TemporaryDirectory(prefix="p62-") as directory:
+            home = Path(directory).resolve()
             values = {
                 "SKILLS_LOCAL_REX_RESOLVER_CONTROL": "c" * 64,
                 "SKILLS_LOCAL_REX_RESOLVER_REQUESTER": "r" * 64,
@@ -45,7 +45,7 @@ class QualificationEvidenceTests(unittest.TestCase):
                 qualification.init_config(home, values)
 
     def test_host_config_missing_or_shared_credentials_fail_before_writes(self):
-        with tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
+        with tempfile.TemporaryDirectory(prefix="p62-") as directory:
             for values in (
                 {},
                 {
@@ -55,7 +55,7 @@ class QualificationEvidenceTests(unittest.TestCase):
                 },
             ):
                 with self.assertRaises(ValueError):
-                    qualification.init_config(Path(directory), values)
+                    qualification.init_config(Path(directory).resolve(), values)
             self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_recorded_fixture_is_metadata_only_and_incomplete(self) -> None:

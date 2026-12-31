@@ -16,9 +16,9 @@ from ticket_guard import Ticket, TicketStatus
 
 class NativeLaunchTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir="/private/tmp")
+        self.temp = tempfile.TemporaryDirectory(prefix="p62-")
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.work = self.root / "work"
         self.work.mkdir()
         self.brief = self.root / "brief.md"

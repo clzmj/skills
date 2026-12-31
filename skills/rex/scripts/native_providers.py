@@ -144,15 +144,16 @@ class StdioProcess:
         self._stderr_thread.start()
 
     def _put(self, item: tuple[str, object]) -> None:
-        try:
-            self.frames.put(item, timeout=1)
-        except queue.Full as exc:
-            self.close()
-            raise NativeAdapterError("native output queue overflow") from exc
+        while not self.closed:
+            try:
+                self.frames.put(item, timeout=0.1)
+                return
+            except queue.Full:
+                continue  # Bounded backpressure, not process termination.
 
     def _read_stdout(self) -> None:
         assert self.process.stdout
-        while True:
+        while not self.closed:
             line = self.process.stdout.readline(MAX_FRAME + 2)
             if not line:
                 self._put(("exit", self.process.poll()))
