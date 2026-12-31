@@ -365,6 +365,47 @@ class SettingsTests(SettingsCase):
         found = run_sandbox.find_imports(self.worktree)
         self.assertEqual(found.files, [self.worktree / "real.md"])
 
+    def test_a_file_named_in_code_is_protected_and_refuses_nothing(self):
+        outside = self.home / "outside.md"
+        outside.write_text("x")
+        names = ("a.md", "b.md", "c.md", "d.md", "e.md")
+        for name in names:
+            (self.worktree / name).write_text("x")
+        # Only named in code, so what it imports refuses nothing either.
+        (self.worktree / "d.md").write_text(f"@{outside} @deeper.md")
+        (self.worktree / "deeper.md").write_text("x")
+        (self.worktree / "CLAUDE.md").write_bytes(
+            "\ufeff@e.md\n"
+            "1. ```bash\n   make\n   ```\n2. Read @a.md first.\n"
+            "Use `npm run\nbuild`, read @b.md then `npm test`.\n"
+            f'[x](y)@c.md `@d.md` "`@{outside}`"\n'.encode()
+        )
+        found = run_sandbox.find_imports(self.worktree)
+        self.assertEqual(
+            found.files,
+            sorted(self.worktree / name for name in (*names, "deeper.md")),
+        )
+        self.assertEqual(found.unresolved, [])
+
+    def test_codex_overrides_and_skills_are_denied_to_both_tools(self):
+        (self.worktree / "a/.Agents/skills").mkdir(parents=True)
+        (self.worktree / "a/.Agents/skills/SKILL.md").write_text("x")
+        (self.worktree / "a/agents.OVERRIDE.md").write_text("x")
+        with patch("sys.platform", "darwin"):
+            settings = self.build()
+        denied = settings["sandbox"]["filesystem"]["denyWrite"]
+        for name in (
+            ".agents",
+            "AGENTS.override.md",
+            "a/.Agents",
+            "a/agents.OVERRIDE.md",
+        ):
+            self.assertIn(str(self.worktree / name), denied)
+        for name in (".agents/skills/s/SKILL.md", "b/AGENTS.override.md"):
+            self.assertTrue(
+                self.refused(settings["env"], str(self.worktree / name)), name
+            )
+
     def test_only_an_at_token_that_names_a_file_is_an_import(self):
         outside = self.home / "outside.md"
         outside.write_text("x")
@@ -1222,6 +1263,78 @@ class ProtectedFileTests(Folder):
         self.assertFalse((self.worktree / ".zshrc").exists())
         self.assertIn("removed .zshrc", log)
         self.assertEqual(run_sandbox.committed_protected_paths(self.spec), [])
+
+    def test_worktrees_of_other_sessions_are_left_alone(self):
+        theirs = self.worktree / ".claude/worktrees/theirs"
+        theirs.mkdir(parents=True)
+        (theirs / "CLAUDE.md").write_text("at launch")
+        self.relaunch()
+        self.assertNotIn(".claude/worktrees", self.spec.read_text())
+        found = run_sandbox.protected_differences(
+            rex_run.git_dirs(self.worktree), self.worktree
+        )
+        self.assertFalse([name for name in found.changed if "worktrees" in name])
+        new = self.worktree / ".Claude/Worktrees/new"
+        git(self.worktree, "worktree", "add", "-q", "--detach", str(new))
+        (new / "wip.py").write_text("wip")
+        (theirs / "CLAUDE.md").write_text("changed by them")
+        self.assertEqual(self.restore(), "")
+        self.assertEqual((new / "wip.py").read_text(), "wip")
+        self.assertEqual((new / ".claude/settings.json").read_text(), "{}")
+        self.assertEqual((theirs / "CLAUDE.md").read_text(), "changed by them")
+
+    def test_only_an_empty_directory_makes_way_for_a_file(self):
+        folder = self.home / "in-the-way/a"
+        folder.mkdir(parents=True)
+        (folder / ".DS_Store").write_text("finder")
+        (folder / "work").write_text("theirs")
+        with run_sandbox._directory(None, str(self.home)) as home:
+            with self.assertRaises(OSError):
+                run_sandbox._remove_empty(home, "in-the-way")
+            self.assertEqual((folder / "work").read_text(), "theirs")
+            (folder / "work").unlink()
+            run_sandbox._remove_empty(home, "in-the-way")
+        self.assertFalse((self.home / "in-the-way").exists())
+
+    def test_a_created_import_target_is_removed_and_flagged(self):
+        (self.worktree / "CLAUDE.md").write_text(
+            "@docs/later.md **@bold.md** @app @types/node @ordinary/x\n"
+        )
+        self.relaunch()
+        self.assertEqual(self.restore(), "")
+        (self.worktree / "docs").mkdir()
+        (self.worktree / "docs/later.md").write_text("planted")
+        (self.worktree / "bold.md").write_text("planted")
+        # Neither a directory of that name nor a file in place of one is the target.
+        (self.worktree / "app").mkdir()
+        (self.worktree / "app/main.py").write_text("code")
+        (self.worktree / "types").write_text("code")
+        (self.worktree / "ordinary").write_text("work in progress")
+        log = self.restore()
+        for name in ("docs/later.md", "bold.md"):
+            self.assertFalse((self.worktree / name).exists(), name)
+            self.assertIn(f"removed {name}", log)
+        self.assertEqual(self.reverted(), ["bold.md", "docs/later.md"])
+        self.assertEqual((self.worktree / "app/main.py").read_text(), "code")
+        self.assertEqual((self.worktree / "types").read_text(), "code")
+        self.assertEqual((self.worktree / "ordinary").read_text(), "work in progress")
+
+    def test_a_committed_import_target_is_kept_and_flagged(self):
+        (self.worktree / "CLAUDE.md").write_text("@later.md\n")
+        self.relaunch()
+        (self.worktree / "later.md").write_text("new")
+        git(self.worktree, "add", "later.md")
+        self.commit_index()
+        self.restore()
+        self.assertEqual((self.worktree / "later.md").read_text(), "new")
+        self.assertEqual(self.flagged(), ["later.md"])
+
+    def test_a_tracked_file_deleted_before_the_launch_stays_deleted(self):
+        (self.worktree / "CLAUDE.md").write_text("@ordinary\n")
+        (self.worktree / "ordinary").unlink()
+        self.relaunch()
+        self.restore()
+        self.assertFalse((self.worktree / "ordinary").exists())
 
     def test_a_check_that_fails_is_flagged(self):
         self.spec.write_text("{")

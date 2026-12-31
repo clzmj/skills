@@ -436,9 +436,9 @@ def _listed(paths: list[Path]) -> str:
 # fail.
 # The instruction files and the agent configuration directories, with all under them,
 # are protected at any depth and in any case. The rest are paths from the top.
-INSTRUCTION_FILES = ("CLAUDE.md", "AGENTS.md", "CLAUDE.local.md")
+INSTRUCTION_FILES = ("CLAUDE.md", "AGENTS.md", "CLAUDE.local.md", "AGENTS.override.md")
 INSTRUCTION_NAMES = frozenset(name.casefold() for name in INSTRUCTION_FILES)
-CONFIG_DIRS = (".claude", ".codex")
+CONFIG_DIRS = (".claude", ".codex", ".agents")
 ANY_DEPTH = INSTRUCTION_FILES + CONFIG_DIRS
 ANY_DEPTH_NAMES = frozenset(name.casefold() for name in ANY_DEPTH)
 # Installed packages bring their own instruction files; these are not searched for them.
@@ -491,8 +491,9 @@ def _changes_protected(target: str, root: Path) -> bool:
 PROTECTED_LIMITS = (
     " The editor and shell settings in the worktree and added directories (.mcp.json, "
     ".vscode, .gitmodules, .zshrc and similar) are protected, and so are, at any depth, "
-    "every .claude and .codex directory, CLAUDE.md, CLAUDE.local.md and AGENTS.md, and "
-    "the files that the instructions import with @path. Bash, Edit "
+    "every .claude, .codex and .agents directory, CLAUDE.md, CLAUDE.local.md, AGENTS.md "
+    "and AGENTS.override.md, and every file that the instructions name with @path, in "
+    "code or not. Bash, Edit "
     "and Write cannot write them, so a merge, rebase or "
     "checkout that changes one fails or stops half way: undo it with git merge --abort or "
     "git rebase --abort, and say in DONE.md that a person has to do it. After Claude Code "

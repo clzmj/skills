@@ -327,13 +327,14 @@ In the worktree and each `--add-dir`, neither Bash nor the file tools can write
 `ticket_guard.py`). The file tools are refused by the path as written and with links
 followed, ignoring case.
 
-**Agent instructions and configuration.** Every `CLAUDE.md`, `CLAUDE.local.md` and
-`AGENTS.md`, and every `.claude` and `.codex` directory with all in it (rules, settings,
-commands, agents, hooks, skills), at any depth and in any case, is protected too, and so
-is what a link by one of those names, or in one of those directories, points at. This
-includes `.claude/worktrees`: a ticketed run cannot write a subagent worktree made there
-(runs do not create nested worktrees), and a checkout that already holds files there is
-refused until accepted. Bash is denied the
+**Agent instructions and configuration.** Every `CLAUDE.md`, `CLAUDE.local.md`,
+`AGENTS.md` and `AGENTS.override.md`, and every `.claude`, `.codex` and `.agents`
+directory with all in it (rules, settings, commands, agents, hooks, skills), at any depth
+and in any case, is protected too, and so is what a link by one of those names, or in one
+of those directories, points at. The file tools and Bash also refuse `.claude/worktrees`
+(runs do not create nested worktrees). The launch check, the snapshot and the restore
+leave the top-level one alone, as it holds other sessions' work: nothing in it is
+compared, copied, restored or removed. Bash is denied the
 ones there at launch; on macOS a pattern also denies new ones. Linux drops such
 patterns, so there a new one is only removed after the run. The launch check, the commit
 flags and the restore cover them. They are not searched for on disk in `node_modules`,
@@ -350,19 +351,23 @@ your global one copied in) in the run's environment only, and `git add -A` works
 rebase, merge or checkout that changes a protected file fails in the run, or stops
 half way.
 
-**Imported files.** At launch `rex-run` follows the `@path` imports of every
-`CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `.claude/rules/**/*.md`, and theirs in
-turn, outside code spans and fenced code blocks. An `@` token is an import only if it
-names an existing file, from the folder of the file that holds it, so prose such as
-`@types/node` or `@someone` is ignored. What an import names is protected in the same
-way: Bash, the file tools, the launch check, the restore and the commit flag. So an
-imported `README.md` or `package.json` **cannot be changed by a run**: it is part of the
-instructions. An import through a link protects the link and the file. An import of a
-file outside the checkout, under `.git` or unreadable is refused with reason
-`protected_import_unresolved`, and no sha accepts it. The files are read line by line,
-not with a Markdown parser, so a few tokens that Claude Code would not load are
-protected too, imports are followed past its depth limit, and a commit to an imported
-file above a subdirectory `--worktree` is not flagged (the next launch compares it).
+**Imported files.** At launch `rex-run` follows the `@path` references of every
+`CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md` and
+`.claude/rules/**/*.md`, and theirs in turn. **Every `@` that names an existing file in
+the checkout protects it**, from the folder of the file that holds it, in prose, code
+spans and fenced blocks alike: Bash, the file tools, the launch check, the restore and
+the commit flag. So a `README.md` or `package.json` named that way **cannot be changed by
+a run**. A link protects the link and the file. Prose such as `@types/node` or `@someone`
+names no file and is ignored.
+
+A second, code-aware parse (outside code spans and fences) decides the rest. An import it
+finds of a file outside the checkout, under `.git` or unreadable is refused with reason
+`protected_import_unresolved`, and no sha accepts it. A file it imports that is not there
+at launch is not denied, but if the run creates it, it is saved, removed and listed in
+`protected_path_reverted` (a committed one is kept and flagged). Neither parse is a
+Markdown parser: imports are followed past Claude Code's depth limit, and a commit to an
+imported file above a subdirectory `--worktree` is not flagged (the next launch compares
+it).
 
 **Removed nested checkouts.** If a nested worktree or submodule that held a protected
 file at launch is gone, with its `.git`, the restore does not recreate the file.

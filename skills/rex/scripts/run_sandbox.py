@@ -75,7 +75,13 @@ IMPORT = re.compile(r"(?:^|[\s*_~\[|>])@((?:\\ |[^\s\\])+)")
 IMPORT_START = re.compile(r"\./|~/|/.|[A-Za-z0-9._-]")
 # Where Markdown can end the text that an import is in.
 MARKDOWN = re.compile(r"[*_~`<|\[\]]")
-# Neither is read for imports: a code span and a fenced code block.
+# What protection reads: every @, whatever surrounds it. A lookahead, to try each one.
+REFERENCE = re.compile(r"@(?=((?:\\ |[^\s\\])+))")
+# Markdown and punctuation that can follow a path.
+TRAILING = "*_~`<>|[](){}\"'.,;:!?"
+# Claude Code's worktrees, other sessions' work: the restore leaves all in it alone.
+WORKTREES = ".claude/worktrees"
+# What a code-aware parse does not read: a code span and a fenced code block.
 CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)")
 FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 
@@ -453,6 +459,7 @@ class Imports:
 
     files: list[Path]
     unresolved: list[str]  # "<file>: @<path>", from the top of the checkout.
+    missing: list[Path]  # Named in the checkout but not there: a run could write one.
 
 
 def _import_paths(text: str) -> Iterator[str]:
@@ -541,29 +548,35 @@ def find_imports(directory: Path) -> Imports:
 
     Those are the files at every level from the top of its checkout down to it, and all
     below it.
+
+    Read twice, as no regex parses Markdown as Claude Code does. Every file that any @
+    names is protected. Only what the code-aware parse finds, along a chain of such,
+    can be unresolved or missing.
     """
     directory = directory.resolve()
     top = next(
         (p for p in (directory, *directory.parents) if (p / ".git").exists()), directory
     )
+    # (path, whether imported, whether Claude Code surely loads it)
     queue = [
-        (above / name, False)
+        (above / name, False, True)
         for above in directory.parents
         if above.is_relative_to(top)
         for name in os.listdir(above)
         if name.casefold() in ANY_DEPTH_NAMES
     ]
     with _directory(None, str(directory)) as here:
-        queue += [(directory / name, False) for name in _instructions(here)]
+        queue += [(directory / name, False, True) for name in _instructions(here)]
     files: set[Path] = set()
     unresolved: set[str] = set()
-    seen: set[tuple[Path, bool]] = set()
+    missing: set[Path] = set()
+    seen: set[tuple[Path, bool, bool]] = set()
     listed: set[Path] = set()
     while queue:
-        path, imported = queue.pop()
-        if (path, imported) in seen:
+        path, imported, loaded = queue.pop()
+        if (path, imported, loaded) in seen:
             continue
-        seen.add((path, imported))
+        seen.add((path, imported, loaded))
         real = Path(os.path.realpath(path))
         # A link out of the checkout is refused as a protected link.
         if not real.is_relative_to(top) or real == top:
@@ -572,16 +585,23 @@ def find_imports(directory: Path) -> Imports:
             # A linked directory, such as of rules; once, as links can loop.
             if real not in listed:
                 listed.add(real)
-                queue += [(path / name, False) for name in os.listdir(real)]
+                queue += [(path / name, False, loaded) for name in os.listdir(real)]
             continue
         if not real.is_file() or not (
             imported or _is_instructions(path.relative_to(top))
         ):
             continue
-        for found in _import_paths(real.read_text(errors="replace")):
+        content = real.read_text("utf-8-sig", errors="replace")
+        imports = set(_import_paths(content)) if loaded else set()
+        for found in imports.union(REFERENCE.findall(content)):
+            sure = found in imports
             name = found.replace("\\ ", " ").partition("#")[0]
+            if "\0" in name:
+                continue
             # Markdown may close around the path: try it without that too.
-            names = {name, *(name[: m.start()] for m in MARKDOWN.finditer(name))}
+            trimmed = name.rstrip(TRAILING)
+            cuts = (name[: m.start()] for m in MARKDOWN.finditer(name))
+            names = {name, trimmed, *cuts}
             # A linked file may be read from either place.
             for base in {path.parent, real.parent}:
                 for text in filter(IMPORT_START.match, names):
@@ -589,12 +609,22 @@ def find_imports(directory: Path) -> Imports:
                     target = Path(os.path.normpath(raw))
                     protect = _import_target(top, target)
                     if protect is None:
-                        unresolved.add(f"{path.relative_to(top)}: @{found}")
+                        if sure:
+                            unresolved.add(f"{path.relative_to(top)}: @{found}")
                     elif protect:
                         files.update(protect)
                         inside = target.is_relative_to(top)
-                        queue.append((target if inside else protect[-1], True))
-    return Imports(sorted(files), sorted(unresolved))
+                        queue.append((target if inside else protect[-1], True, sure))
+                    elif sure and text == trimmed:
+                        absent = Path(os.path.realpath(target))
+                        if (
+                            absent.is_relative_to(top)
+                            and not os.path.lexists(absent)
+                            and ".git"
+                            not in (p.casefold() for p in absent.relative_to(top).parts)
+                        ):
+                            missing.add(absent)
+    return Imports(sorted(files), sorted(unresolved), sorted(missing))
 
 
 def excluded_commands() -> list[str]:
@@ -778,9 +808,10 @@ class Checkout:
     # What the instructions import from the directory: protected like PROTECTED.
     imports: list[str]
     nested: dict[str, str]  # The nested checkout that held each file of files in one.
+    missing: list[str]  # Import targets that were not there, in HEAD or on disk.
 
     def folded_imports(self) -> frozenset[str]:
-        return frozenset(name.casefold() for name in self.imports)
+        return frozenset(name.casefold() for name in (*self.imports, *self.missing))
 
     def git(self) -> GitDirs | None:
         if not self.git_dir:
@@ -1050,6 +1081,7 @@ def protected_differences(git: GitDirs, directory: Path) -> Differences:
                 path: entry
                 for path, entry in expected.items()
                 if entry.partition(" ")[0] != GitMode.SUBMODULE
+                and not path.casefold().startswith(f"{WORKTREES}/")
             }
             changed |= _changed(committed, expected) | _changed(disk, files)
             links = [
@@ -1097,7 +1129,8 @@ def _is_materialized(name: str, entry: str, imports: frozenset[str]) -> bool:
     if {"", ".", "..", ".git"} & set(name.casefold().split("/")):
         raise OSError(f"unsafe path in a commit: {name}")
     protected = is_protected(name) or name.casefold() in imports
-    return entry.split()[0] != GitMode.SUBMODULE and protected
+    other = name.casefold().startswith(f"{WORKTREES}/")
+    return entry.split()[0] != GitMode.SUBMODULE and protected and not other
 
 
 def _mode(parent: int | None, name: str) -> int | None:
@@ -1143,12 +1176,17 @@ def _directory(parent: int | None, name: str, needed: int = 0o700) -> Generator[
 
 
 def _walk(parent: int, name: str, path: str) -> Generator[str]:
-    """Everything that is not a directory at or below `name`, as `path`/..."""
+    """Everything that is not a directory at or below `name`, as `path`/...
+
+    But nothing in WORKTREES.
+    """
     mode = _mode(parent, name)
     if mode is None:
         return
     if not stat.S_ISDIR(mode):
         yield path
+        return
+    if path.casefold() == WORKTREES:
         return
     with _directory(parent, name) as inner:
         for entry in os.listdir(inner):
@@ -1233,6 +1271,17 @@ def _create(parent: int, name: str, entry: Entry) -> None:
         stream.write(entry.content)
 
 
+def _remove_empty(parent: int, name: str) -> None:
+    """Remove a tree of empty directories and Finder files. Raises for anything else."""
+    for _, directories, files, inside in os.fwalk(name, topdown=False, dir_fd=parent):
+        for file in files:
+            if file.casefold() == FINDER_FILE:
+                os.unlink(file, dir_fd=inside)
+        for directory in directories:
+            os.rmdir(directory, dir_fd=inside)
+    os.rmdir(name, dir_fd=parent)
+
+
 class _Restore:
     """Puts one checkout back as recorded, and notes what it did and what failed."""
 
@@ -1306,6 +1355,10 @@ class _Restore:
                 present |= set(_leaves(top, name))
         with self._noting(" and ".join(ANY_DEPTH)):
             present |= set(_instructions(top))
+        # Only that very file: a mention such as @app must not remove a directory.
+        for name in self.checkout.missing:
+            with self._noting(name):
+                present |= {path for path in _leaves(top, name) if path == name}
         return recorded, present
 
     def _note_pending(self, top: int) -> None:
@@ -1402,8 +1455,8 @@ class _Restore:
             return
         note = ""
         if is_directory:
-            # The files in it were saved and removed before.
-            shutil.rmtree(first, dir_fd=parent)
+            # The files in it were saved and removed before. What is left is not ours.
+            _remove_empty(parent, first)
         elif mode is not None:
             if wanted and _on_disk(parent, first) == wanted:
                 return
@@ -1419,16 +1472,21 @@ def _record(root: Path, git: GitDirs | None) -> Checkout:
     """A checkout as it is now. Refuses one whose files could not be protected."""
     base, origin, tree, head, above = "", "", Tree(), Tree(), Tree()
     inside = root.resolve()
-    imports = [
-        str(path.relative_to(inside))
-        for path in find_imports(root).files
-        if path.is_relative_to(inside)
-    ]
+    found_imports = find_imports(root)
+    imports, missing = (
+        [str(p.relative_to(inside)) for p in paths if p.is_relative_to(inside)]
+        for paths in (found_imports.files, found_imports.missing)
+    )
     folded = frozenset(name.casefold() for name in imports)
     if git:
         origin = _commit(git, ORIGIN_MAIN)
         if base := _base_commit(git):
-            tree, head = _tree(git, base, folded), _tree(git, "HEAD", folded)
+            # One that HEAD has was deleted on disk, and is not to be brought back.
+            absent = frozenset(name.casefold() for name in missing)
+            tracked = {name.casefold() for name in _tree(git, "HEAD", absent)}
+            missing = [name for name in missing if name.casefold() not in tracked]
+            known = folded | {name.casefold() for name in missing}
+            tree, head = _tree(git, base, known), _tree(git, "HEAD", known)
             above = _above(git, "HEAD")
     files: dict[str, Recorded] = {}
     nested: dict[str, str] = {}
@@ -1467,6 +1525,7 @@ def _record(root: Path, git: GitDirs | None) -> Checkout:
         files,
         imports,
         nested,
+        missing,
     )
 
 
