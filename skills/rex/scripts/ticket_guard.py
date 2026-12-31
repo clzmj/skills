@@ -80,6 +80,7 @@ UNEXPORTS = {
     "export": re.compile(r"-[a-zA-Z]*n[a-zA-Z]*"),
     "declare": re.compile(r"\+[a-zA-Z]*x[a-zA-Z]*"),
     "typeset": re.compile(r"\+[a-zA-Z]*x[a-zA-Z]*"),
+    "local": re.compile(r"\+[a-zA-Z]*x[a-zA-Z]*"),
 }
 SHELL_NAMES = frozenset({"bash", "sh", "zsh"})
 SHELL_COMMAND_FLAG = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")  # -c, -lc, -ceu
@@ -444,7 +445,7 @@ def _compose_projects(words: list[str]) -> list[str]:
     """The projects named by the flags of a `docker compose` call's words."""
     named = []
     subcommand = None
-    rest = iter(words)
+    rest = iter(_without_redirects(words))
     for word in rest:
         flag, joined, value = word.partition("=")
         if subcommand == "run" and flag in PUBLISH_FLAGS:
