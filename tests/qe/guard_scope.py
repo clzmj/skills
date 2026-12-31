@@ -40,6 +40,9 @@ MODULES = (
     "qualify_runtime",
     "run_records",
     "sqlite_retry",
+    "grokbot_callback",
+    "codex_sessions",
+    "reap_blocks",
 )
 
 

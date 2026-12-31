@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from contextlib import contextmanager, ExitStack
 import inspect
+import sys
 import textwrap
 from types import FunctionType, ModuleType
 from typing import Any, Callable, ContextManager, Generator
@@ -82,6 +83,79 @@ def _replace_expression(
 
         return aliases()
     return patch.object(owner, function.__name__, mutated)
+
+
+def _drop_statement(
+    function: Callable[..., Any], statement: str
+) -> ContextManager[Any]:
+    """Remove one side-effect statement from a guard function's parsed body."""
+    assert isinstance(function, FunctionType)
+    tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
+    matches = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.stmt) and ast.unparse(node) == statement
+    ]
+    if len(matches) != 1:
+        raise AssertionError(
+            f"stale shell inventory statement {statement!r}: found {len(matches)}"
+        )
+    target = matches[0]
+
+    class Drop(ast.NodeTransformer):
+        def visit_Expr(self, node: ast.Expr) -> ast.stmt | None:
+            if node is target:
+                return ast.Pass()
+            self.generic_visit(node)
+            return node
+
+    rewritten = Drop().visit(tree)
+    assert isinstance(rewritten, ast.Module)
+    namespace = dict(function.__globals__)
+    exec(
+        compile(ast.fix_missing_locations(rewritten), "<shell-statement-cut>", "exec"),
+        namespace,
+    )
+    module = sys.modules[function.__module__]
+    return patch.object(module, function.__name__, namespace[function.__name__])
+
+
+def _replace_if_test(
+    function: Callable[..., Any],
+    expression: str,
+    replacement: ast.expr,
+) -> ContextManager[Any]:
+    """Replace a specific if/elif test without matching assignment names."""
+    assert isinstance(function, FunctionType)
+    tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
+    canonical = ast.unparse(ast.parse(expression, mode="eval").body)
+    matches = [
+        node.test
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If) and ast.unparse(node.test) == canonical
+    ]
+    if len(matches) != 1:
+        raise AssertionError(
+            f"stale shell inventory if test {canonical!r}: found {len(matches)}"
+        )
+    target = matches[0]
+
+    class Replace(ast.NodeTransformer):
+        def visit_If(self, node: ast.If) -> ast.AST:
+            if node.test is target:
+                node.test = replacement
+                return node
+            return self.generic_visit(node)
+
+    rewritten = Replace().visit(tree)
+    assert isinstance(rewritten, ast.Module)
+    namespace = dict(function.__globals__)
+    exec(
+        compile(ast.fix_missing_locations(rewritten), "<shell-if-cut>", "exec"),
+        namespace,
+    )
+    module = sys.modules[function.__module__]
+    return patch.object(module, function.__name__, namespace[function.__name__])
 
 
 def _member_removed(
@@ -322,6 +396,74 @@ def append_shell_checks(
         ),
     )
     cut(
+        "simple.quote-closure",
+        "ticket_guard.simple_commands closes a quoted segment only at its matching quote",
+        "shell-closed-empty-quote-redirection",
+        lambda: _replace_expression(
+            ticket_guard,
+            ticket_guard.simple_commands,
+            "char == quote",
+            ast.Constant(value=False),
+        ),
+    )
+    cut(
+        "simple.quote-context",
+        "ticket_guard.simple_commands applies quote-context handling only inside a quote",
+        (
+            "shell-single-quoted-backslash",
+            "shell-single-quoted-dollar",
+            "shell-single-quoted-less-than",
+            "shell-double-quoted-less-than",
+        ),
+        lambda: _replace_if_test(
+            ticket_guard.simple_commands,
+            "quote",
+            ast.Constant(value=False),
+        ),
+    )
+    cut(
+        "simple.quote-opener",
+        "ticket_guard.simple_commands recognizes quote openers before shell metacharacters",
+        (
+            "shell-single-quoted-dollar",
+            "shell-single-quoted-less-than",
+            "shell-double-quoted-less-than",
+        ),
+        lambda: _replace_if_test(
+            ticket_guard.simple_commands,
+            'char in "\'\\""',
+            ast.Constant(value=False),
+        ),
+    )
+    cut(
+        "simple.nonempty-segments",
+        "ticket_guard.simple_commands rejects empty leading/trailing/middle operator segments",
+        tuple(
+            "shell-empty-" + position + "-" + operator
+            for position in ("leading", "trailing", "middle")
+            for operator in ("pipe", "semicolon", "and", "or")
+        ),
+        lambda: _replace_expression(
+            ticket_guard,
+            ticket_guard.simple_commands,
+            "all(words)",
+            ast.Call(
+                func=ast.Name(id="any", ctx=ast.Load()),
+                args=[ast.Name(id="words", ctx=ast.Load())],
+                keywords=[],
+            ),
+        ),
+    )
+    cut(
+        "simple.check-every-segment",
+        "ticket_guard.simple_commands retains each segment before classifying all commands",
+        "shell-branch-delete-before-read",
+        lambda: _drop_statement(
+            ticket_guard.simple_commands,
+            "segments.append(current)",
+        ),
+    )
+    cut(
         "simple.background-operator",
         "ticket_guard.simple_commands rejects lone background ampersand",
         "shell-background-operator",
@@ -339,11 +481,44 @@ def append_shell_checks(
         _alternate_operators_disabled,
     )
     cut(
+        "simple.logical-operator-splitting",
+        "ticket_guard.simple_commands preserves && and || as two-character operators",
+        ("shell-compound-and", "shell-compound-or"),
+        lambda: _replace_expression(
+            ticket_guard,
+            ticket_guard.simple_commands,
+            "operator not in ('&&', '||')",
+            ast.Constant(value=True),
+        ),
+    )
+    cut(
         "simple.stderr-redirection",
         "ticket_guard.simple_commands DISCARD_STDERR handling",
         "shell-read-discard-stderr",
         lambda: patch.object(
             ticket_guard, "DISCARD_STDERR", "2>/devnull-never-matches"
+        ),
+    )
+    cut(
+        "simple.stderr-redirection-boundary",
+        "ticket_guard.simple_commands recognizes stderr redirection only with a token boundary",
+        "shell-stderr-redirection-joined-suffix",
+        lambda: _replace_expression(
+            ticket_guard,
+            ticket_guard.simple_commands,
+            "command[index + len(DISCARD_STDERR):][:1] in ('', *WORD_BREAKS)",
+            ast.Constant(value=True),
+        ),
+    )
+    cut(
+        "simple.stderr-redirection-prefix-boundary",
+        "ticket_guard.simple_commands recognizes stderr redirection only at a token boundary",
+        "shell-stderr-redirection-joined-prefix",
+        lambda: _replace_expression(
+            ticket_guard,
+            ticket_guard.simple_commands,
+            "not index or command[index - 1] in WORD_BREAKS",
+            ast.Constant(value=True),
         ),
     )
 
@@ -422,6 +597,17 @@ def append_shell_checks(
                 ticket_guard.Utility(utility), short=flag
             ),
         )
+    cut(
+        "badflag.long-name-minimum",
+        "ticket_guard.BadFlags.found_in requires a long option name longer than --",
+        ("shell-rg-end-of-options", "shell-git-end-of-options"),
+        lambda: _replace_expression(
+            ticket_guard,
+            ticket_guard.BadFlags.found_in,
+            "len(name) > 2",
+            ast.Constant(value=True),
+        ),
+    )
     for flag, command in source.GIT_BAD_FLAGS_SOURCE:
         aliases = tuple(
             other
@@ -498,6 +684,19 @@ def append_shell_checks(
         ),
     )
     cut(
+        "utility.date-all-operands",
+        "ticket_guard._utility_reads requires every date operand to be option-only",
+        "shell-date-option-plus-operand",
+        lambda: _replace_expression(
+            ticket_guard,
+            ticket_guard._utility_reads,
+            "all(word.startswith(('-', '+')) for word in words)",
+            ast.parse(
+                "any(word.startswith(('-', '+')) for word in words)", mode="eval"
+            ).body,
+        ),
+    )
+    cut(
         "utility.hostname-option",
         "ticket_guard._utility_reads hostname accepted options",
         "shell-hostname-operand",
@@ -506,6 +705,17 @@ def append_shell_checks(
             ticket_guard._utility_reads,
             "all(word in ('-f', '-s') for word in words)",
             ast.Constant(value=True),
+        ),
+    )
+    cut(
+        "utility.hostname-all-options",
+        "ticket_guard._utility_reads requires every hostname operand to be an allowed option",
+        "shell-hostname-option-plus-operand",
+        lambda: _replace_expression(
+            ticket_guard,
+            ticket_guard._utility_reads,
+            "all(word in ('-f', '-s') for word in words)",
+            ast.parse("any(word in ('-f', '-s') for word in words)", mode="eval").body,
         ),
     )
     for attribute, members, prefix in (
@@ -579,10 +789,58 @@ def append_shell_checks(
         lambda: patch.object(ticket_guard, "_lists_only", lambda words, flags: True),
     )
     cut(
+        "branch-tag.known-option-flags",
+        "ticket_guard._lists_only requires each option to occur in its source flag set",
+        ("shell-branch-invalid-list-flag", "shell-tag-invalid-list-flag"),
+        lambda: _replace_expression(
+            ticket_guard,
+            ticket_guard._lists_only,
+            "word in flags",
+            ast.Constant(value=True),
+        ),
+    )
+    cut(
+        "branch-tag.all-options",
+        "ticket_guard._lists_only requires every option and argument to be list-only",
+        ("shell-branch-invalid-list-flag", "shell-tag-invalid-list-flag"),
+        lambda: _replace_expression(
+            ticket_guard,
+            ticket_guard._lists_only,
+            "all(word in flags or word.startswith(LIST_VALUE_FLAGS) if word.startswith('-') else listing for word in words)",
+            ast.parse(
+                "any(word in flags or word.startswith(LIST_VALUE_FLAGS) if word.startswith('-') else listing for word in words)",
+                mode="eval",
+            ).body,
+        ),
+    )
+    cut(
         "tag.signature-format",
         "ticket_guard._verifies signature-format check",
         "shell-tag-signature-format",
         lambda: patch.object(ticket_guard, "_verifies", lambda words: False),
+    )
+    cut(
+        "branch.signature-format",
+        "ticket_guard._git_reads rejects signature-checking branch format",
+        "shell-branch-signature-format",
+        lambda: _replace_expression(
+            ticket_guard,
+            ticket_guard._git_reads,
+            "not _verifies(rest)",
+            ast.Constant(value=True),
+            occurrence=0,
+        ),
+    )
+    cut(
+        "git.signature-placeholder",
+        "ticket_guard._git_reads blocks signature extraction by log placeholder",
+        "shell-git-signature-placeholder",
+        lambda: _replace_expression(
+            ticket_guard,
+            ticket_guard._git_reads,
+            "any(map(SIGNATURE_PLACEHOLDER.search, rest))",
+            ast.Constant(value=False),
+        ),
     )
     cut(
         "remote.non-read-subcommands",
@@ -598,6 +856,17 @@ def append_shell_checks(
             ticket_guard,
             ticket_guard._remote_reads,
             "not set(':/') & set(word)",
+            ast.Constant(value=True),
+        ),
+    )
+    cut(
+        "remote.show-option-allowlist",
+        "ticket_guard._remote_reads accepts only the finite remote show/get-url flags",
+        ("shell-remote-show-unknown-option", "shell-remote-get-url-unknown-option"),
+        lambda: _replace_expression(
+            ticket_guard,
+            ticket_guard._remote_reads,
+            "word in REMOTE_FLAGS",
             ast.Constant(value=True),
         ),
     )

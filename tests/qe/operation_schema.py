@@ -46,6 +46,14 @@ class HookOutput(StrEnum):
     DENY = "permission-deny"
     CONTEXT = "context"
     OTHER = "other"
+    ASK = "permission-ask"
+
+
+class HookDecision(StrEnum):
+    ALLOW = "allow"
+    ASK = "ask"
+    DENY = "deny"
+    BLOCK = "block"
 
 
 class Classification(StrEnum):
@@ -203,10 +211,13 @@ class Rule(StrEnum):
     HOOK_TICKET_MISMATCH = "hook-ticket-mismatch"
     HOOK_BAD_TASK = "hook-bad-task-id"
     HOOK_BAD_RECORD = "hook-bad-record"
+    HOOK_WRONG_TASK = "hook-wrong-task"
+    HOOK_MALFORMED_TOOL = "hook-malformed-tool-name"
     HOOK_CLOSED = "hook-closed-record"
     HOOK_STALE = "hook-stale-record"
     HOOK_INPUT = "hook-input-error"
     HOOK_UNTICKETED = "hook-unticketed"
+    HOOK_UNTICKETED_ASK = "hook-unticketed-ask"
     HOOK_REVIEW_COMPOSE = "review-compose"
     HOOK_REVIEW_WRITE = "review-write-path"
     NONE = "none"
@@ -310,6 +321,7 @@ class OperationCase(Mapping[str, Any]):
     hook_fixture: HookFixture = HookFixture.PROMPT_CONTROL
     hook_event: HookEventName = HookEventName.PRE
     hook_expected: HookOutput = HookOutput.NONE
+    hook_decision: HookDecision = HookDecision.ALLOW
 
     def __getitem__(self, key: str) -> Any:
         if key not in self.__dataclass_fields__:
@@ -347,6 +359,7 @@ ENUM_FIELDS = {
     "hook_fixture": HookFixture,
     "hook_event": HookEventName,
     "hook_expected": HookOutput,
+    "hook_decision": HookDecision,
 }
 
 

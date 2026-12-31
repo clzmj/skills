@@ -67,6 +67,17 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(functions[name]["status"], "excluded")
             self.assertIn(ticket, functions[name]["tickets"])
             self.assertFalse(functions[name]["checks"])
+        for name in (
+            "grokbot_callback.bound_config",
+            "grokbot_callback.send_bound_callback",
+            "codex_sessions.bound_event",
+            "reap_blocks.reap",
+        ):
+            with self.subTest(function=name):
+                self.assertEqual(functions[name]["status"], "excluded")
+                self.assertEqual(
+                    set(functions[name]["tickets"]), {"PER-62", "PER-64", "PER-69"}
+                )
 
     def test_catalogue_and_all_declared_mutations_have_witnesses(self):
         inventory.validate_inventory(inventory.inventory(), replay.load_cases())

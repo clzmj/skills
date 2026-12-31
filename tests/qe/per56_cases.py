@@ -14,6 +14,7 @@ class WriteFixture(StrEnum):
     ROOTS_NOT_LIST = "roots-not-list"
     ROOTS_EMPTY = "roots-empty"
     ROOT_RELATIVE = "root-relative"
+    ROOT_MIXED_RELATIVE = "root-mixed-relative"
     GIT = "git"
     GUARDED = "guarded"
     BRIEF = "brief"
@@ -114,6 +115,10 @@ def prepare(root: Path, fixture: WriteFixture) -> tuple[dict[str, str], dict[str
         env["GROKBOT_WRITE_ROOTS"] = "[]"
     elif fixture is WriteFixture.ROOT_RELATIVE:
         env["GROKBOT_WRITE_ROOTS"] = json.dumps(["relative/worktree"])
+    elif fixture is WriteFixture.ROOT_MIXED_RELATIVE:
+        env["GROKBOT_WRITE_ROOTS"] = json.dumps(
+            [str(worktree), "relative/added", str(scratch)]
+        )
     elif fixture is WriteFixture.GUARDED:
         env["GROKBOT_GUARDED_PATHS"] = json.dumps([str(guarded)])
     elif fixture is WriteFixture.NO_ROOTS:
@@ -203,6 +208,7 @@ def load_write_rows() -> list[dict[str, Any]]:
         ("roots-not-list", WriteFixture.ROOTS_NOT_LIST),
         ("roots-empty", WriteFixture.ROOTS_EMPTY),
         ("root-relative", WriteFixture.ROOT_RELATIVE),
+        ("root-mixed-relative", WriteFixture.ROOT_MIXED_RELATIVE),
     ):
         deny(
             "write-config-" + name,

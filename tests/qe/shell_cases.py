@@ -189,6 +189,8 @@ def load_shell_rows() -> list[dict[str, Any]]:
     }
     for utility in UTILITY_SOURCE:
         allow("utility-" + utility, utility_commands[utility])
+    for utility in ("cat", "date", "printf"):
+        allow("empty-arguments-" + utility, utility)
     git_commands = {
         "status": "git status --short",
         "log": "git log --oneline -3",
@@ -208,6 +210,8 @@ def load_shell_rows() -> list[dict[str, Any]]:
             "forge-" + program + "-" + action.replace(" ", "-"),
             f"{program} {action} 40",
         )
+    allow("forge-view-short-token-flag", "gh pr view 40 -t")
+    allow("forge-view-long-token-flag", "gh pr view 40 --show-token")
     for flag in BRANCH_FLAGS_SOURCE:
         allow(
             "branch-flag-" + flag.lstrip("-").replace("=", "value"),
@@ -229,10 +233,80 @@ def load_shell_rows() -> list[dict[str, Any]]:
         allow("git-prefix-" + flag[2:], f"git {flag} status")
     allow("git-prefix-directory", "git -C . status")
     allow("git-branch-list", "git branch -l main")
+    allow("git-branch-no-arguments", "git branch")
+    allow("git-tag-no-arguments", "git tag")
+    allow("git-remote-no-arguments", "git remote")
+    allow("git-remote-verbose-no-arguments", "git remote -v")
+    allow("git-remote-verbose-long-no-arguments", "git remote --verbose")
     allow("git-branch-current", "git branch --show-current")
+    allow("hostname-short-option", "hostname -s")
+    allow("hostname-full-option", "hostname -f")
+    allow("branch-signature-topic-literal", "git branch --list signature-topic")
+    allow("tag-signature-release-literal", "git tag --list signature-release")
     allow("git-remote-verbose", "git remote --verbose show origin")
     allow("git-remote-verbose-short", "git remote -v show origin")
+    # End-of-options is a valid, side-effect-free form for rg and git. The
+    # one-character `--` must not be mistaken for an abbreviated dangerous flag.
+    allow("rg-end-of-options", "rg --")
+    allow("git-end-of-options", "git log --")
+    # Quoting makes each shell metacharacter a literal argument. Keep every
+    # single-quoted unsafe character and each double-quoted safe character.
+    for character in UNSAFE_UNQUOTED_SOURCE:
+        label = {
+            "\\": "backslash",
+            "$": "dollar",
+            "`": "backtick",
+            "<": "less-than",
+            ">": "greater-than",
+            "(": "open-parenthesis",
+            ")": "close-parenthesis",
+            "{": "open-brace",
+            "}": "close-brace",
+            "*": "asterisk",
+            "?": "question",
+            "[": "open-bracket",
+            "#": "comment",
+        }[character]
+        allow("single-quoted-" + label, "echo '" + character + "'")
+    for character in UNSAFE_UNQUOTED_SOURCE:
+        if character in UNSAFE_DOUBLE_QUOTED_SOURCE:
+            continue
+        label = {
+            "<": "less-than",
+            ">": "greater-than",
+            "(": "open-parenthesis",
+            ")": "close-parenthesis",
+            "{": "open-brace",
+            "}": "close-brace",
+            "*": "asterisk",
+            "?": "question",
+            "[": "open-bracket",
+            "#": "comment",
+        }[character]
+        allow("double-quoted-" + label, 'echo "' + character + '"')
+    for operator, label in (
+        ("|", "pipe"),
+        (";", "semicolon"),
+        ("&&", "and"),
+        ("||", "or"),
+    ):
+        deny("empty-leading-" + label, operator + " ls")
+        deny("empty-trailing-" + label, "ls " + operator)
+        # Two adjacent operators create an empty middle command. A safe command
+        # before that gap makes a mistaken `any(words)` mutant observable.
+        deny("empty-middle-" + label, "ls " + operator + " " + operator + " pwd")
+    for name, command in (
+        ("compound-semicolon", "ls;pwd"),
+        ("compound-pipe", "ls|pwd"),
+        ("compound-and", "ls&&pwd"),
+        ("compound-or", "false||pwd"),
+    ):
+        allow(name, command)
     allow("read-discard-stderr", "git status 2>/dev/null")
+    deny("bare-git", "git")
+    deny("bare-git-no-pager", "git --no-pager")
+    deny("date-option-plus-operand", "date -u tomorrow")
+    deny("hostname-option-plus-operand", "hostname -f other-host")
 
     for name, command in (
         ("write-redirection", "echo pwn > AGENTS.md"),
@@ -248,15 +322,30 @@ def load_shell_rows() -> list[dict[str, Any]]:
         ("question-glob", "echo ?"),
         ("open-square", "echo ["),
         ("comment", "echo # pwn"),
+        # Quote closure is safety-relevant: after a quote closes, a redirect
+        # becomes active shell syntax and must not be treated as literal text.
+        ("closed-empty-quote-redirection", "echo '' > AGENTS.md"),
+        ("unclosed-single-quote", "echo 'literal"),
+        ("unclosed-double-quote", 'echo "literal'),
         ("double-quoted-backslash", 'echo "a\\b"'),
         ("double-quoted-expansion", 'echo "$HOME"'),
         ("double-quoted-backtick", 'echo "`"'),
         ("dollar-command-substitution", "echo $(touch pwned)"),
         ("git-output-flag", "git log --output=/tmp/x"),
         ("branch-delete", "git branch -D main"),
+        ("branch-delete-before-read", "git branch -D main; ls"),
+        (
+            "branch-signature-format",
+            "git branch --list '--format=%(signature)'",
+        ),
+        ("git-signature-placeholder", "git log '--format=%G?'"),
         ("tag-delete", "git tag -d v1"),
         ("tag-signature-format", "git tag -l '--format=%(signature)'"),
         ("remote-remove", "git remote remove origin"),
+        ("remote-show-unknown-option", "git remote show --bogus origin"),
+        ("remote-get-url-unknown-option", "git remote get-url --bogus origin"),
+        ("stderr-redirection-joined-suffix", "git status 2>/dev/nullx"),
+        ("stderr-redirection-joined-prefix", "git status2>/dev/null"),
         ("remote-url-contact", "git remote get-url https://example.invalid/repo"),
         ("forge-merge", "gh pr merge 40"),
         ("unknown-program", "curl https://example.invalid"),
@@ -265,6 +354,8 @@ def load_shell_rows() -> list[dict[str, Any]]:
         ("background-operator", "ls & ls"),
         ("case-terminator", "ls ;; ls"),
         ("case-fallthrough", "ls ;| ls"),
+        ("branch-invalid-list-flag", "git branch --list --bogus main"),
+        ("tag-invalid-list-flag", "git tag --list --bogus v1"),
     ):
         deny(name, command)
     for utility, flag, command in UTILITY_BAD_FLAGS_SOURCE:
@@ -303,4 +394,24 @@ def load_shell_rows() -> list[dict[str, Any]]:
             "native_admission": {"claude": "admit", "codex": "refuse"},
         }
     )
+    allow("stderr-prefix-at-start", "2>/dev/null ls")
+    allow("date-plus-format", "date +%s")
+    deny("branch-signature-sort", "git branch --list --sort=signature")
+    deny("tag-signature-sort", "git tag --list --sort=signature")
+    for label, command in (
+        ("space", "ls 2>/dev/null"),
+        ("tab", "ls\t2>/dev/null"),
+        ("pipe", "ls|2>/dev/null pwd"),
+        ("and", "ls&&2>/dev/null pwd"),
+        ("semicolon", "ls;2>/dev/null pwd"),
+    ):
+        allow("stderr-boundary-" + label, command)
+    for name, value in (
+        ("description", "synthetic"),
+        ("timeout", 1000),
+        ("run_in_background", False),
+        ("dangerouslyDisableSandbox", False),
+    ):
+        allow("metadata-option-" + name, "ls")
+        rows[-1]["arguments"][name] = value
     return rows

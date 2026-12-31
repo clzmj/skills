@@ -1,0 +1,426 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""Offline structural mutation gate for shell and ticket-hook decisions.
+
+Each kill is confirmed by the provider replay and its independent oracle.
+Equivalent cuts require explicit, source-bound inventory records.
+"""
+
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+import hashlib
+import json
+from pathlib import Path
+import signal
+import sys
+import tempfile
+from typing import Any, Generator
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / "skills/rex/scripts"), str(ROOT / "tests")]
+try:
+    from . import operation_replay as replay
+    from . import mutation_cuts
+except ImportError:
+    import operation_replay as replay
+    import mutation_cuts
+import ticket_guard  # noqa: E402
+
+EQUIVALENTS = Path(__file__).with_name("mutation_equivalents.json")
+REFERENCES: dict[str, set[str]] = {}
+
+
+class ProbeTimeout(BaseException):
+    pass
+
+
+@contextmanager
+def deadline(seconds: float = 2.0) -> Generator[None, None, None]:
+    def expired(_signum: int, _frame: object) -> None:
+        raise ProbeTimeout("mutant did not terminate")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def source_digest() -> str:
+    # Equivalence can depend on callers, the input domain and the oracle. Bind
+    # all of those, not just a local expression. The inventory itself is excluded
+    # to avoid a self-referential hash.
+    if (
+        ticket_guard.__file__ is None
+        or Path(ticket_guard.__file__).resolve()
+        != ROOT / "skills/rex/scripts/ticket_guard.py"
+    ):
+        raise AssertionError("survey imported an unexpected ticket_guard module")
+    digest = hashlib.sha256()
+    files = (
+        "skills/rex/scripts/ticket_guard.py",
+        "skills/rex/scripts/guard_policy.py",
+        "skills/rex/scripts/guard_broker.py",
+        "skills/rex/scripts/guard_binding.py",
+        "tests/qe/operation_replay.py",
+        "tests/qe/operation_schema.py",
+        "tests/qe/operation_corpus.toml",
+        "tests/qe/guard_cases.py",
+        "tests/qe/guard_fixtures.py",
+        "tests/qe/compose_cases.py",
+        "tests/qe/confirm_cases.py",
+        "tests/qe/per56_cases.py",
+        "tests/qe/shell_cases.py",
+        "tests/qe/hook_cases.py",
+        "tests/qe/mutation_cuts.py",
+        "tests/qe/mutation_survey.py",
+    )
+    for name in files:
+        path = ROOT / name
+        digest.update(name.encode() + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+def equivalents(
+    cuts: tuple[Any, ...], path: Path = EQUIVALENTS
+) -> dict[str, dict[str, str]]:
+    data = json.loads(path.read_text())
+    if data.get("schema_version") != 1 or data.get("source_digest") != source_digest():
+        raise AssertionError(
+            "equivalent-mutant inventory is stale; review the complete changed scope"
+        )
+    entries = data.get("mutants")
+    if not isinstance(entries, dict):
+        raise AssertionError("equivalent mutants must be explicit keyed records")
+    by_id = {cut.id: cut for cut in cuts}
+    for identifier, record in entries.items():
+        if identifier not in by_id:
+            raise AssertionError("unknown/stale equivalent cut: " + identifier)
+        if (
+            not isinstance(record, dict)
+            or record.get("status") != "equivalent"
+            or not isinstance(record.get("reason"), str)
+            or not record["reason"].strip()
+            or "\n" in record["reason"]
+        ):
+            raise AssertionError(
+                "equivalent mutant requires a one-line semantic reason: " + identifier
+            )
+        if (
+            record.get("function") != by_id[identifier].function
+            or record.get("target") != by_id[identifier].target
+        ):
+            raise AssertionError(
+                "equivalent-mutant identity metadata changed: " + identifier
+            )
+    return entries
+
+
+def baseline(rows: list[Any], providers: tuple[str, ...]) -> dict[str, list[set[str]]]:
+    coverage: dict[str, list[set[str]]] = {provider: [] for provider in providers}
+    for provider in providers:
+        for ordinal, row in enumerate(rows):
+            seen: set[str] = set()
+
+            def trace(frame: Any, event: str, _argument: Any) -> None:
+                if event == "call" and frame.f_code.co_filename.startswith(
+                    str(ROOT / "skills/rex/scripts")
+                ):
+                    name = frame.f_globals["__name__"] + "." + frame.f_code.co_qualname
+                    seen.add(name)
+                    REFERENCES[name] = set(frame.f_code.co_names)
+
+            old_trace = sys.getprofile()
+            sys.setprofile(trace)
+            try:
+                with deadline(10):
+                    replay.assert_result(row, replay.replay(row, provider))
+            finally:
+                sys.setprofile(old_trace)
+            coverage[provider].append(seen)
+            if (ordinal + 1) % 250 == 0:
+                print(
+                    f"baseline {provider} {ordinal + 1}/{len(rows)}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+    return coverage
+
+
+def fast_policy(row: Any, provider: str) -> bool:
+    """Candidate ordering only; full replay confirms every claimed kill."""
+    if row.route is replay.schema.Route.HOOK:
+        event = replay.native_event(provider, row)
+        normalizer = (
+            replay.adapters.normalize_claude
+            if provider == "claude"
+            else replay.adapters.normalize_codex
+        )
+        intent = normalizer(event)
+        expected_intent = replay.ToolIntent(
+            row.normalized_tool or row.tool, row.arguments, row.permission_mode
+        )
+        if intent.payload() != expected_intent.payload():
+            return True
+        with tempfile.TemporaryDirectory(prefix="per63-survey-hook-") as directory:
+            facts = replay.hook_cases.evaluate(
+                Path(directory).resolve(),
+                row.hook_fixture,
+                {
+                    "hook_event_name": row.hook_event.value,
+                    "tool_name": intent.tool_name,
+                    "tool_input": intent.payload()["arguments"],
+                },
+                permission_mode=row.permission_mode,
+            )
+        return (
+            facts["main_decision"] != row.hook_decision
+            or facts["hook_output_kind"] != row.hook_expected
+            or facts["ticket_error"] != facts["expected_refusal"]
+            or replay._hook_rule(facts) != row.expected_rule
+        )
+    if row.route not in {replay.schema.Route.POLICY, replay.schema.Route.BROKER}:
+        return False
+    event = replay.native_event(provider, row)
+    normalizer = (
+        replay.adapters.normalize_claude
+        if provider == "claude"
+        else replay.adapters.normalize_codex
+    )
+    intent = normalizer(event)
+    context = replay.PolicyContext(
+        row.profile, row.context_ticket, replay.grants_for(row), row.review_model_output
+    )
+    decision = replay.evaluate(intent, context)
+    return decision.kind != row.policy or (
+        row.expected_rule.value.startswith("policy:")
+        and decision.case_id != row.expected_rule.value.removeprefix("policy:")
+    )
+
+
+def confirmed_failure(row: Any, provider: str) -> dict[str, str] | None:
+    """Retry a deadline once so transient machine load cannot manufacture a kill."""
+    for budget in (2.0, 10.0):
+        try:
+            with deadline(budget):
+                replay.assert_result(row, replay.replay(row, provider))
+            return None
+        except ProbeTimeout:
+            if budget == 10.0:
+                return {"case": row.id + "/" + row.variant, "failure": "ProbeTimeout"}
+        except (Exception, SystemExit) as error:
+            return {"case": row.id + "/" + row.variant, "failure": type(error).__name__}
+    raise AssertionError("unreachable probe state")
+
+
+def witness(
+    cut: Any, provider: str, rows: list[Any], covered: list[set[str]]
+) -> dict[str, str] | None:
+    if cut.function in mutation_cuts.SCOPE_FUNCTIONS:
+        indices = [index for index, seen in enumerate(covered) if cut.function in seen]
+    else:
+        constant = cut.function.split(".")[1]
+        users = {
+            name for name, references in REFERENCES.items() if constant in references
+        }
+        indices = (
+            [index for index, seen in enumerate(covered) if seen & users]
+            if users
+            else list(range(len(rows)))
+        )
+    tested: set[int] = set()
+    for index in indices:
+        try:
+            with deadline():
+                changed = fast_policy(rows[index], provider)
+        except (Exception, SystemExit, ProbeTimeout):
+            changed = True
+        if changed:
+            row = rows[index]
+            failure = confirmed_failure(row, provider)
+            if failure:
+                return failure
+            tested.add(index)
+    ordered = [index for index in indices if index not in tested]
+    for index in ordered:
+        failure = confirmed_failure(rows[index], provider)
+        if failure:
+            return failure
+    return None
+
+
+def run(
+    providers: tuple[str, ...],
+    *,
+    include_equivalents: bool = False,
+    discover: bool = False,
+    only: str = "",
+    progress: Path | None = None,
+    shard_index: int = 0,
+    shard_count: int = 1,
+) -> dict[str, Any]:
+    cuts = tuple(mutation_cuts.cuts())
+    initial_digest = source_digest()
+    reviewed = {} if discover else equivalents(cuts)
+    selected = [
+        cut for cut in cuts if not only or only in cut.id or only in cut.function
+    ]
+    if shard_count < 1 or not 0 <= shard_index < shard_count:
+        raise ValueError("invalid survey shard")
+    selected = [
+        cut for index, cut in enumerate(selected) if index % shard_count == shard_index
+    ]
+    if not selected:
+        raise AssertionError("survey selection is empty")
+    rows = replay.load_cases()
+    print(
+        f"survey generated {len(cuts)} cuts; baseline {len(rows)} rows/provider",
+        file=sys.stderr,
+        flush=True,
+    )
+    coverage = baseline(rows, providers)
+    results: list[dict[str, Any]] = []
+    if progress:
+        progress.parent.mkdir(parents=True, exist_ok=True)
+        progress.write_text("")
+
+    def emit(record: dict[str, Any]) -> None:
+        results.append(record)
+        if progress:
+            with progress.open("a") as output:
+                output.write(json.dumps(record, sort_keys=True) + "\n")
+
+    for index, cut in enumerate(selected):
+        record = {
+            "id": cut.id,
+            "function": cut.function,
+            "kind": cut.kind,
+            "target": cut.target,
+        }
+        if cut.id in reviewed and not include_equivalents:
+            emit(
+                {**record, "status": "equivalent", "reason": reviewed[cut.id]["reason"]}
+            )
+            continue
+        outcomes: dict[str, object] = {}
+        for provider in providers:
+            # A compilation/installation error is a gate error, never a kill.
+            with cut.mutate():
+                outcomes[provider] = witness(cut, provider, rows, coverage[provider])
+        surviving = [provider for provider in providers if outcomes[provider] is None]
+        status = (
+            "equivalent"
+            if cut.id in reviewed and surviving
+            else "survived"
+            if surviving
+            else "killed"
+        )
+        emit({**record, "status": status, "providers": outcomes})
+        if (index + 1) % 25 == 0:
+            print(f"survey {index + 1}/{len(selected)}", file=sys.stderr, flush=True)
+    if source_digest() != initial_digest:
+        raise AssertionError("survey sources changed while probes were running")
+    return {
+        "schema_version": 1,
+        "source_digest": source_digest(),
+        "providers": list(providers),
+        "rows_per_provider": len(rows),
+        "generated": len(cuts),
+        "selected": len(selected),
+        "killed": sum(row["status"] == "killed" for row in results),
+        "equivalent": sum(row["status"] == "equivalent" for row in results),
+        "survived": sum(row["status"] == "survived" for row in results),
+        "mutants": results,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--provider", choices=("claude", "codex", "both"), default="both"
+    )
+    parser.add_argument("--report", type=Path)
+    parser.add_argument(
+        "--catalogue",
+        action="store_true",
+        help="write deterministic cut identities without executing probes",
+    )
+    parser.add_argument("--shard-index", type=int, default=0)
+    parser.add_argument("--shard-count", type=int, default=1)
+    parser.add_argument("--include-equivalents", action="store_true")
+    parser.add_argument(
+        "--discover",
+        action="store_true",
+        help="diagnostic: ignore reviewed equivalent exclusions",
+    )
+    parser.add_argument(
+        "--only", default="", help="diagnostic: select a cut id or function substring"
+    )
+    arguments = parser.parse_args()
+    if arguments.catalogue:
+        catalogue = {
+            "schema_version": 1,
+            "source_digest": source_digest(),
+            "functions": mutation_cuts.SCOPE_FUNCTIONS,
+            "cuts": [
+                {
+                    "id": cut.id,
+                    "function": cut.function,
+                    "kind": cut.kind,
+                    "target": cut.target,
+                    "line": cut.line,
+                    "source_fingerprint": cut.source_fingerprint,
+                }
+                for cut in mutation_cuts.cuts()
+            ],
+        }
+        serialized = json.dumps(catalogue, sort_keys=True, indent=2) + "\n"
+        if arguments.report:
+            arguments.report.write_text(serialized)
+        else:
+            print(serialized, end="")
+        return
+    providers = (
+        ("claude", "codex") if arguments.provider == "both" else (arguments.provider,)
+    )
+    if arguments.report:
+        arguments.report.unlink(missing_ok=True)
+        arguments.report.with_suffix(".jsonl").unlink(missing_ok=True)
+    result = run(
+        providers,
+        include_equivalents=arguments.include_equivalents,
+        discover=arguments.discover,
+        only=arguments.only,
+        progress=arguments.report.with_suffix(".jsonl") if arguments.report else None,
+        shard_index=arguments.shard_index,
+        shard_count=arguments.shard_count,
+    )
+    serialized = json.dumps(result, sort_keys=True, indent=2) + "\n"
+    if arguments.report:
+        arguments.report.parent.mkdir(parents=True, exist_ok=True)
+        arguments.report.write_text(serialized)
+    print(
+        json.dumps(
+            {key: value for key, value in result.items() if key != "mutants"},
+            sort_keys=True,
+        )
+    )
+    if result["survived"]:
+        for record in result["mutants"]:
+            if record["status"] == "survived":
+                print(
+                    f"UNLISTED_SURVIVOR {record['id']} {record['function']} {record['kind']}",
+                    file=sys.stderr,
+                )
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

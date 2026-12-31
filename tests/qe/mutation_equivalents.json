@@ -1,0 +1,174 @@
+{
+  "schema_version": 1,
+  "source_digest": "09958557e090f705ae76d6d32b35705b675d7b87c8bdb8adc3d140fd6ac7b2a5",
+  "mutants": {
+    "1154ebb370398eab1fbd9282": {
+      "status": "equivalent",
+      "function": "ticket_guard._read_only_call",
+      "kind": "boolean-neutral",
+      "target": "[\"UnaryOp\",{\"op\":[\"Not\",{}],\"operand\":[\"Call\",{\"args\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"tool_input\"}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"safe_shell_options\"}],\"keywords\":[]}]}]",
+      "reason": "The only scoped caller, unticketed_decision, rejects unsafe shell options before invoking this helper."
+    },
+    "12929a928985469d68550990": {
+      "status": "equivalent",
+      "function": "ticket_guard.simple_commands",
+      "kind": "drop-literal-member",
+      "target": "[\"Tuple\",{\"ctx\":[\"Load\",{}],\"elts\":[[\"Constant\",{\"kind\":null,\"value\":\"|&\"}],[\"Constant\",{\"kind\":null,\"value\":\";;\"}],[\"Constant\",{\"kind\":null,\"value\":\";&\"}],[\"Constant\",{\"kind\":null,\"value\":\";|\"}]]}] member[1]",
+      "reason": "The retained empty-segment and lone-ampersand checks reject this compound operator after its first character is split."
+    },
+    "13752b002282d77212cc9eae": {
+      "status": "equivalent",
+      "function": "ticket_guard.valid_tool_name",
+      "kind": "boolean-neutral",
+      "target": "[\"UnaryOp\",{\"op\":[\"Not\",{}],\"operand\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"value\"}]}]",
+      "reason": "Both final full-match tool-name patterns independently reject the empty string."
+    },
+    "14e60d11d6ecef4407f5b8dd": {
+      "status": "equivalent",
+      "function": "ticket_guard.creates_issue",
+      "kind": "boolean-neutral",
+      "target": "[\"Call\",{\"args\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"tool_input\"}],[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"dict\"}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"isinstance\"}],\"keywords\":[]}]",
+      "reason": "Reachable hook JSON has already passed tool_input.get, and policy calls thaw arguments to dict; other JSON types are refused before creates_issue."
+    },
+    "25d94ec170931eff05c26f23": {
+      "status": "equivalent",
+      "function": "ticket_guard.simple_commands",
+      "kind": "drop-literal-member",
+      "target": "[\"Tuple\",{\"ctx\":[\"Load\",{}],\"elts\":[[\"Constant\",{\"kind\":null,\"value\":\"|&\"}],[\"Constant\",{\"kind\":null,\"value\":\";;\"}],[\"Constant\",{\"kind\":null,\"value\":\";&\"}],[\"Constant\",{\"kind\":null,\"value\":\";|\"}]]}] member[0]",
+      "reason": "The retained empty-segment and lone-ampersand checks reject this compound operator after its first character is split."
+    },
+    "341d07f9fd6e8a58b1172f37": {
+      "status": "equivalent",
+      "function": "ticket_guard.UTILITY_BAD_FLAGS",
+      "kind": "finite-flag-member",
+      "target": "UTILITY_BAD_FLAGS['file'].long[1]='--uncompress'",
+      "reason": "The retained --uncompress-noreport flag recognizes every abbreviation matched by --uncompress."
+    },
+    "5a17b423c135bef25271d014": {
+      "status": "equivalent",
+      "function": "ticket_guard.simple_commands",
+      "kind": "boolean-neutral",
+      "target": "[\"Compare\",{\"comparators\":[[\"Tuple\",{\"ctx\":[\"Load\",{}],\"elts\":[[\"Constant\",{\"kind\":null,\"value\":\"|&\"}],[\"Constant\",{\"kind\":null,\"value\":\";;\"}],[\"Constant\",{\"kind\":null,\"value\":\";&\"}],[\"Constant\",{\"kind\":null,\"value\":\";|\"}]]}]],\"left\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"operator\"}],\"ops\":[[\"In\",{}]]}]",
+      "reason": "Each unsupported compound operator is independently rejected as an empty segment or lone ampersand after its first character is split."
+    },
+    "65a237eaca90d00461c1fc49": {
+      "status": "equivalent",
+      "function": "ticket_guard._git_reads",
+      "kind": "boolean-neutral",
+      "target": "[\"Compare\",{\"comparators\":[[\"Constant\",{\"kind\":null,\"value\":1}]],\"left\":[\"Call\",{\"args\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"words\"}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"len\"}],\"keywords\":[]}],\"ops\":[[\"Gt\",{}]]}]",
+      "reason": "A lone -C reaches the following empty/subcommand refusal through either slicing path."
+    },
+    "6a4a2cf925eb675bf2ebe545": {
+      "status": "equivalent",
+      "function": "ticket_guard.valid_tool_name",
+      "kind": "swap-all-any",
+      "target": "[\"Call\",{\"args\":[[\"GeneratorExp\",{\"elt\":[\"BoolOp\",{\"op\":[\"Or\",{}],\"values\":[[\"Call\",{\"args\":[],\"func\":[\"Attribute\",{\"attr\":\"isspace\",\"ctx\":[\"Load\",{}],\"value\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"char\"}]}],\"keywords\":[]}],[\"Compare\",{\"comparators\":[[\"Constant\",{\"kind\":null,\"value\":32}]],\"left\":[\"Call\",{\"args\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"char\"}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"ord\"}],\"keywords\":[]}],\"ops\":[[\"Lt\",{}]]}]]}],\"generators\":[[\"comprehension\",{\"ifs\":[],\"is_async\":0,\"iter\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"value\"}],\"target\":[\"Name\",{\"ctx\":[\"Store\",{}],\"id\":\"char\"}]}]]}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"any\"}],\"keywords\":[]}]",
+      "reason": "The final full-match patterns reject any bad character even when this earlier fast-path requires all characters to be bad."
+    },
+    "7575934cdd371b34d2a03818": {
+      "status": "equivalent",
+      "function": "ticket_guard.valid_tool_name",
+      "kind": "boolean-neutral",
+      "target": "[\"Call\",{\"args\":[],\"func\":[\"Attribute\",{\"attr\":\"isspace\",\"ctx\":[\"Load\",{}],\"value\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"char\"}]}],\"keywords\":[]}]",
+      "reason": "The final full-match tool-name patterns independently reject every whitespace character."
+    },
+    "75b9a7da957983544ade6106": {
+      "status": "equivalent",
+      "function": "ticket_guard.load",
+      "kind": "boolean-neutral",
+      "target": "[\"UnaryOp\",{\"op\":[\"Not\",{}],\"operand\":[\"Call\",{\"args\":[[\"Constant\",{\"kind\":null,\"value\":\"https://\"}]],\"func\":[\"Attribute\",{\"attr\":\"startswith\",\"ctx\":[\"Load\",{}],\"value\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"url\"}]}],\"keywords\":[]}]}]",
+      "reason": "issue_id(url) independently rejects non-HTTPS URLs before equality with the validated identifier can succeed."
+    },
+    "77a04bee639a5a2f0e6c21ce": {
+      "status": "equivalent",
+      "function": "ticket_guard.UTILITY_BAD_FLAGS",
+      "kind": "finite-flag-member",
+      "target": "UTILITY_BAD_FLAGS['rg'].long[0]='--pre'",
+      "reason": "The retained --pre-glob flag recognizes every abbreviation matched by --pre."
+    },
+    "7b92e2e8bf2d102dfc556fa4": {
+      "status": "equivalent",
+      "function": "ticket_guard.valid_tool_name",
+      "kind": "compare-false",
+      "target": "[\"Compare\",{\"comparators\":[[\"Constant\",{\"kind\":null,\"value\":32}]],\"left\":[\"Call\",{\"args\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"char\"}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"ord\"}],\"keywords\":[]}],\"ops\":[[\"Lt\",{}]]}]",
+      "reason": "The final full-match tool-name patterns independently reject every control character."
+    },
+    "85f90ad2e540511db56bf227": {
+      "status": "equivalent",
+      "function": "ticket_guard.load",
+      "kind": "boolean-neutral",
+      "target": "[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"current\"}]",
+      "reason": "Every scoped hook admission invokes load with current=True; the optional historical-record mode is unreachable here."
+    },
+    "8c88a57c165a107b70eaae34": {
+      "status": "equivalent",
+      "function": "ticket_guard.valid_tool_name",
+      "kind": "boolean-neutral",
+      "target": "[\"Call\",{\"args\":[[\"GeneratorExp\",{\"elt\":[\"BoolOp\",{\"op\":[\"Or\",{}],\"values\":[[\"Call\",{\"args\":[],\"func\":[\"Attribute\",{\"attr\":\"isspace\",\"ctx\":[\"Load\",{}],\"value\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"char\"}]}],\"keywords\":[]}],[\"Compare\",{\"comparators\":[[\"Constant\",{\"kind\":null,\"value\":32}]],\"left\":[\"Call\",{\"args\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"char\"}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"ord\"}],\"keywords\":[]}],\"ops\":[[\"Lt\",{}]]}]]}],\"generators\":[[\"comprehension\",{\"ifs\":[],\"is_async\":0,\"iter\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"value\"}],\"target\":[\"Name\",{\"ctx\":[\"Store\",{}],\"id\":\"char\"}]}]]}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"any\"}],\"keywords\":[]}]",
+      "reason": "The final full-match tool-name patterns independently reject all whitespace and control characters."
+    },
+    "94e14ebc2104e2c6cc94ab44": {
+      "status": "equivalent",
+      "function": "ticket_guard._git_reads",
+      "kind": "compare-true",
+      "target": "[\"Compare\",{\"comparators\":[[\"Constant\",{\"kind\":null,\"value\":1}]],\"left\":[\"Call\",{\"args\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"words\"}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"len\"}],\"keywords\":[]}],\"ops\":[[\"Gt\",{}]]}]",
+      "reason": "A lone -C reaches the following empty/subcommand refusal through either slicing path."
+    },
+    "9bd87c388af2f4a29752b22d": {
+      "status": "equivalent",
+      "function": "ticket_guard.load",
+      "kind": "boolean-neutral",
+      "target": "[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"current\"}]",
+      "reason": "Every scoped hook admission invokes load with current=True; the optional historical-record mode is unreachable here."
+    },
+    "9f8a41a3c6eb73a3aa473344": {
+      "status": "equivalent",
+      "function": "ticket_guard.simple_commands",
+      "kind": "drop-literal-member",
+      "target": "[\"Tuple\",{\"ctx\":[\"Load\",{}],\"elts\":[[\"Constant\",{\"kind\":null,\"value\":\"|&\"}],[\"Constant\",{\"kind\":null,\"value\":\";;\"}],[\"Constant\",{\"kind\":null,\"value\":\";&\"}],[\"Constant\",{\"kind\":null,\"value\":\";|\"}]]}] member[2]",
+      "reason": "The retained empty-segment and lone-ampersand checks reject this compound operator after its first character is split."
+    },
+    "b62b965fff41dd1210e03db1": {
+      "status": "equivalent",
+      "function": "ticket_guard.valid_tool_name",
+      "kind": "boolean-neutral",
+      "target": "[\"Compare\",{\"comparators\":[[\"Constant\",{\"kind\":null,\"value\":32}]],\"left\":[\"Call\",{\"args\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"char\"}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"ord\"}],\"keywords\":[]}],\"ops\":[[\"Lt\",{}]]}]",
+      "reason": "The final full-match tool-name patterns independently reject every control character."
+    },
+    "cba952f582b1d613756330e9": {
+      "status": "equivalent",
+      "function": "ticket_guard.simple_commands",
+      "kind": "compare-false",
+      "target": "[\"Compare\",{\"comparators\":[[\"Tuple\",{\"ctx\":[\"Load\",{}],\"elts\":[[\"Constant\",{\"kind\":null,\"value\":\"|&\"}],[\"Constant\",{\"kind\":null,\"value\":\";;\"}],[\"Constant\",{\"kind\":null,\"value\":\";&\"}],[\"Constant\",{\"kind\":null,\"value\":\";|\"}]]}]],\"left\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"operator\"}],\"ops\":[[\"In\",{}]]}]",
+      "reason": "Each unsupported compound operator is independently rejected as an empty segment or lone ampersand after its first character is split."
+    },
+    "cd6e8617aeb7199306cdbb40": {
+      "status": "equivalent",
+      "function": "ticket_guard.main",
+      "kind": "drop-call",
+      "target": "[\"Expr\",{\"value\":[\"Call\",{\"args\":[[\"JoinedStr\",{\"values\":[[\"Constant\",{\"kind\":null,\"value\":\"Ticket guard failed closed: \"}],[\"FormattedValue\",{\"conversion\":-1,\"format_spec\":null,\"value\":[\"Attribute\",{\"attr\":\"__name__\",\"ctx\":[\"Load\",{}],\"value\":[\"Call\",{\"args\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"error\"}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"type\"}],\"keywords\":[]}]}]}]]}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"print\"}],\"keywords\":[[\"keyword\",{\"arg\":\"file\",\"value\":[\"Attribute\",{\"attr\":\"stderr\",\"ctx\":[\"Load\",{}],\"value\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"sys\"}]}]}]]}]}]",
+      "reason": "Removing stderr diagnostics leaves the same fail-closed exit code 2 and no provider effect."
+    },
+    "d618b26cbbb5b3af6857e0c3": {
+      "status": "equivalent",
+      "function": "ticket_guard._read_only_call",
+      "kind": "boolean-neutral",
+      "target": "[\"UnaryOp\",{\"op\":[\"Not\",{}],\"operand\":[\"Call\",{\"args\":[[\"Constant\",{\"kind\":null,\"value\":\"dangerouslyDisableSandbox\"}]],\"func\":[\"Attribute\",{\"attr\":\"get\",\"ctx\":[\"Load\",{}],\"value\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"tool_input\"}]}],\"keywords\":[]}]}]",
+      "reason": "safe_shell_options already requires dangerouslyDisableSandbox to be exactly False before this return."
+    },
+    "dfff53b86bcfb2fa495e2ea7": {
+      "status": "equivalent",
+      "function": "ticket_guard.simple_commands",
+      "kind": "drop-literal-member",
+      "target": "[\"Tuple\",{\"ctx\":[\"Load\",{}],\"elts\":[[\"Constant\",{\"kind\":null,\"value\":\"|&\"}],[\"Constant\",{\"kind\":null,\"value\":\";;\"}],[\"Constant\",{\"kind\":null,\"value\":\";&\"}],[\"Constant\",{\"kind\":null,\"value\":\";|\"}]]}] member[3]",
+      "reason": "The retained empty-segment and lone-ampersand checks reject this compound operator after its first character is split."
+    },
+    "f65dd8b8d52bf047f6e028a7": {
+      "status": "equivalent",
+      "function": "ticket_guard.main",
+      "kind": "if-true",
+      "target": "[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"output\"}]",
+      "reason": "For absent output, JSON null and no JSON both decode to no permission decision in the offline hook contract."
+    }
+  }
+}

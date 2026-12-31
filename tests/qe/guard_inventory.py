@@ -1607,6 +1607,15 @@ def excluded_inventory() -> tuple[dict[str, Any], ...]:
     )
 
 
+def equivalent_inventory() -> tuple[dict[str, Any], ...]:
+    """Reviewed equivalent structural cuts; the survey enforces source binding."""
+    data = json.loads(Path(__file__).with_name("mutation_equivalents.json").read_text())
+    return tuple(
+        {"name": "survey." + identifier, **row}
+        for identifier, row in sorted(data["mutants"].items())
+    )
+
+
 def validate_entry(check: GuardCheck, rows: Iterable[Any]) -> None:
     if not check.source or not check.witness or not callable(check.mutate):
         raise AssertionError(f"guard inventory entry is incomplete: {check.name}")

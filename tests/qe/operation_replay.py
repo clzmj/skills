@@ -378,6 +378,7 @@ def _hook_rule(facts: dict[str, Any]) -> schema.Rule:
         "TICKET_MISMATCH": schema.Rule.HOOK_TICKET_MISMATCH,
         "BAD_TASK_ID": schema.Rule.HOOK_BAD_TASK,
         "BAD_RECORD": schema.Rule.HOOK_BAD_RECORD,
+        "WRONG_TASK": schema.Rule.HOOK_WRONG_TASK,
         "CLOSED_STATUS": schema.Rule.HOOK_CLOSED,
         "STALE": schema.Rule.HOOK_STALE,
     }
@@ -389,8 +390,14 @@ def _hook_rule(facts: dict[str, Any]) -> schema.Rule:
         return schema.Rule.HOOK_REVIEW_WRITE
     if "outside the directories" in reason:
         return schema.Rule.WRITE_OUTSIDE
+    if "malformed tool name" in reason:
+        return schema.Rule.HOOK_MALFORMED_TOOL
     if "Unticketed" in reason or "unticketed" in reason or "No-ticket" in reason:
-        return schema.Rule.HOOK_UNTICKETED
+        return (
+            schema.Rule.HOOK_UNTICKETED_ASK
+            if facts["main_decision"] == "ask"
+            else schema.Rule.HOOK_UNTICKETED
+        )
     raise AssertionError(f"unrecognized hook refusal: {reason}")
 
 
@@ -551,9 +558,14 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
                         "tool_name": intent.tool_name,
                         "tool_input": intent.payload()["arguments"],
                     },
+                    permission_mode=row.permission_mode,
                 )
                 decision = GuardDecision(
-                    DecisionKind.DENY if hook_facts["denied"] else DecisionKind.ALLOW,
+                    DecisionKind.ASK
+                    if hook_facts["main_decision"] == "ask"
+                    else DecisionKind.DENY
+                    if hook_facts["denied"]
+                    else DecisionKind.ALLOW,
                     "offline real hook entry point",
                 )
                 route_rule = _hook_rule(hook_facts)
@@ -1002,6 +1014,19 @@ def assert_result(
         facts = result.output["hook"]
         if facts["hook_output_kind"] != row.hook_expected:
             raise AssertionError("direct hook entry-point output changed")
+        if facts["main_decision"] != row.hook_decision:
+            raise AssertionError("main hook permission decision changed")
+        for output in (facts["hook_output"], facts["main_output"]):
+            if output is not None and not isinstance(output, dict):
+                raise AssertionError("hook entry point emitted a non-object result")
+            if isinstance(output, dict) and "hookSpecificOutput" in output:
+                specific = output["hookSpecificOutput"]
+                if specific.get("hookEventName") != row.hook_event:
+                    raise AssertionError("hook output lost its exact event name")
+                if "permissionDecision" in specific and not specific.get(
+                    "permissionDecisionReason"
+                ):
+                    raise AssertionError("hook refusal lost its reason")
         if facts["ticket_error"] != facts["expected_refusal"]:
             raise AssertionError("session_ticket refused for the wrong reason")
         expected_code = (
@@ -1013,6 +1038,7 @@ def assert_result(
                 hook_cases.HookFixture.MALFORMED_TOOL_INPUT,
                 hook_cases.HookFixture.MALFORMED_TOOL_NAME,
                 hook_cases.HookFixture.BAD_ROOT_CONFIG,
+                hook_cases.HookFixture.UNTICKETED_SAVE_ISSUE_RAW,
             }
             else 0
         )

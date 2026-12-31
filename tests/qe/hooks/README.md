@@ -59,8 +59,8 @@ policy allow need not imply a broker effect allow. Static expectations compare
 allow controls, each named denial, pending count, exact saved question/outbox
 payload, and repeat-attempt outcomes. The matrix is generated from
 `../guard_inventory.py`: every entry requires a source, a mutation and witness
-rows, and the mutation must fail both provider suites. There are 472 included
-entries and 885 rows per provider. The matrix prints every included entry and
+rows, and the mutation must fail both provider suites. There are 507 included
+entries and 1,043 rows per provider. The matrix prints every included entry and
 its failing witnesses for each provider. Per-field remote negatives
 are built from the control's own intent and change one grant attribute; the
 field-delta and predicate-truth tests reject shadowing by a second bad field.
@@ -125,6 +125,49 @@ observations of native hook failures**. The live synthetic-worker test observes
 durable needs_input before that test double exits, then ACK/Stop/exit races;
 it does not claim an actual Claude/Codex process delivered a question.
 
+### Structural decision survey
+
+Run the credential-free mechanical gate with:
+
+```sh
+uv run --script tests/qe/mutation_survey.py --provider both --report /tmp/guard-survey.json
+```
+
+`mutation_cuts.py` follows local helpers from the shell classifier and ticket
+hook entry points, including references in comprehensions. It generates predicate,
+boolean, comparison, return, collection-member, dictionary, statement-removal and
+`all`/`any` cuts. New helpers and decision sites are discovered automatically.
+Write-path and Compose policy internals retain their separate named mutation
+inventory; the survey covers the hook's dispatch to them. Boundaries are explicit
+in `mutation_cuts.BOUNDARIES`.
+
+Healthy full baselines run first. Coverage and cheap policy/hook probes only order
+candidates; every killed mutant must fail a full provider replay and its oracle.
+Compilation/installation errors are errors, not kills. A timed-out probe is retried
+with a longer deadline, and the timeout cannot be swallowed by guard code.
+
+The gate requires zero unlisted survivors in each provider. Reviewed equivalents
+live in `mutation_equivalents.json` and `guard_inventory.equivalent_inventory()`:
+each has an exact cut ID and one-line semantic reason. Equivalence is with respect
+to the scoped permission/refusal/effect contract (including explicitly identified
+diagnostic-only differences), not universal program equivalence. Mere missing
+coverage or a stricter result is not an equivalence reason. The inventory binds
+the guards, callers, fixtures, oracle and survey source; changing these invalidates
+the review. `--include-equivalents` rechecks them, while `--discover`, `--only` and
+sharding are diagnostic options and are not used by the CI gate.
+
+The dedicated `guard-survey` CI matrix runs the complete command for Claude and
+Codex with its own 15-minute budget. `--catalogue` exports deterministic cut
+identities without running probes. The original fast corpus jobs remain intact.
+
+The current generated universe has 694 cuts over 26 discovered functions, with
+24 explicitly reviewed equivalent dispositions. Function-relative locations and whole-body
+fingerprints accompany the stable content IDs in the exported catalogue.
+
+The scope ledger also enumerates `grokbot_callback`, `codex_sessions` and
+`reap_blocks` as excluded native-runtime support with PER-62/PER-64/PER-69 owners.
+That runtime remains gated off; these exclusions make no new coverage claim.
+
 ### Current support and evidence gaps
 
 The only admitted native profile remains `claude-compatibility`. Every new
@@ -139,8 +182,8 @@ prove a detailed live scenario. The existing model/role, Python convenience,
 Compose, historical question, callback and reaper suites remain in full
 validation.
 
-`guard-refusals/v1/manifest.json` through `v4/manifest.json` remain historical. The active
-`guard-refusals/v5/manifest.json` is **fresh native launcher-refusal evidence**.
+`guard-refusals/v1/manifest.json` through `v5/manifest.json` remain historical. The active
+`guard-refusals/v6/manifest.json` is **fresh native launcher-refusal evidence**.
 It is not a new live Codex hook/operation transcript. It records actual exit-15
 launcher subprocesses for both providers and all five strict profiles in scratch
 Git repositories, command, installed client version when available, OS, source

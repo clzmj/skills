@@ -26,6 +26,8 @@ EXPECTED = {
     "control",
     "changed_field",
     "normalized_tool",
+    "hook_expected",
+    "hook_decision",
 }
 
 
