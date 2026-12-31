@@ -14,7 +14,54 @@ The hooks record lifecycle events in a local session registry, deliver callbacks
 
 ## Claude roles and subagents
 
-`claude_models.toml` maps each role (`mechanical`, `normal`, `hard`, `review`) to a model alias and effort; `claude_models.resolve(role)` and `claude_models.effort(role)` read it and raise on an unknown role. The matching `rex-*` subagent definitions are in the skill's `claude-agents/` directory. See [COORDINATION.md](COORDINATION.md#claude-roles-and-models) for the table and usage.
+`config/roles.toml`, `config/models.toml` and shared prompts are the versioned
+source. Roles (worker, deep-worker, mechanical-worker, reviewer), tiers
+(mechanical, default, deep) and capability profiles are independent.
+`role_models.Policy.resolve(role, tier, provider)` returns the explicit requested
+slug, alias flag, effort, digests, requirements and rendering. `normal`/`hard`
+remain default/deep tier aliases. Missing or invalid mappings raise without a
+user-default or cross-provider fallback.
+
+`render_roles.py` generates `claude_models.toml`, `claude-agents/*.md` and disabled
+`codex-agents/*.toml` candidates. Run
+`uv run --script skills/rex/scripts/render_roles.py` to regenerate; CI's role
+tests use check semantics to refuse drift. The generator refuses unowned
+same-name definitions before writing anything. The Claude installer preserves
+unowned files; a caller requiring a role must use `render_roles.require_definition`
+to refuse missing/conflicting definitions. Codex candidates are packaged for
+inspection and never installed into `~/.codex/agents` by the hook installer.
+
+Legacy `claude_models.resolve/effort` and launch forms retain haiku/low,
+sonnet/medium, opus/high and review opus/high. New ordinary work and routine
+reviews use default; hard design/debugging and first DB, money, fiscal and
+concurrency reviews use deep (`Policy.tier_for`). The human-selected interactive
+root model and permissions are outside this resolver's authority.
+
+Reviewer profiles are distinct at every tier: ROLE-01 requires no commands;
+ROLE-02 requires an independently constrained command route. Claude ROLE-01
+retains exactly Read/Grep/Glob; ROLE-02 renders on request as
+`rex-reviewer-constrained`. Codex features can disable shell/apps/plugins but
+custom-agent files cannot impose sandbox, approval or MCP restrictions on the
+parent. ROLE-01 remains unsupported until alternate command routes are proven
+unreachable; ROLE-02 needs separate qualification. Neither prompts nor
+`require_capabilities` prove host enforcement.
+
+Before admission, `require_available` needs a fresh selected serving/account
+catalog and rejects missing models or efforts. Bundled catalogs do not establish
+account availability. `model_evidence` separates requests from observed effective
+effort, backend model/version and client/server build/connection. Missing
+observations stay null with reasons; requested aliases never fill backend fields.
+`evidence_changes` identifies changes requiring renewed qualification; unchanged
+unknowns do not prove stable backends. Digests do not pin aliases.
+[Candidate evidence](../../../docs/agents/model-candidates.md) records the local
+catalog/daemon and subscription economics. PER-60/62/63 own activation, binding
+and independent containment evidence.
+
+Carlos's latest PER-59 decision approved ADR-0004: subscriptions only (Claude
+Max/ChatGPT Pro 100), no API billing; existing OAuth Linear MCP; fresh automatic
+review/mechanical handoffs after verified limits, with big implementation
+handoffs requiring Dinesh/Carlos. This extraction does not implement failover
+or change `question_models.toml` budgets, limits or disabled Codex answerers.
 
 `install_hooks.py` installs them into `~/.claude/agents` whenever `--agents` includes `claude-code`, so `bun run install:rex` and the hosted installer's `--hooks` do too. To install them alone, run `uv run --script scripts/install_claude_agents.py` from this skill; `--dry-run` previews and `--target DIR` changes the destination. Only files carrying the `# managed-by: agent-tooling rex` line are replaced (after a backup); a same-named file without it is skipped and reported, and `--force` replaces it. Delete that line to keep your own edits. A project-level `.claude/agents` file with the same name still takes precedence. Rerunning with unchanged content writes nothing.
 

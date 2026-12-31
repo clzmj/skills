@@ -184,6 +184,16 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(backup.read_text(), "mine\n")
         self.assertEqual((self.target / "rex-worker.md").read_text(), (AGENTS / "rex-worker.md").read_text())
 
+    def test_copied_body_marker_does_not_claim_ownership(self):
+        self.target.mkdir()
+        target = self.target / "rex-worker.md"
+        original = f"User-owned instructions\n\n{OWNED}\n"
+        target.write_text(original)
+        receipt = self.run_installer()
+        self.assertEqual(receipt["skipped"], [str(target.resolve())])
+        self.assertEqual(target.read_text(), original)
+        self.assertEqual(self.backups(), [])
+
     def test_replaces_an_owned_file_once(self):
         self.target.mkdir()
         old = f"---\n{OWNED}\nname: rex-worker\n---\nold\n"
@@ -206,6 +216,10 @@ class InstallerTests(unittest.TestCase):
                 home = self.target.parent / agent
                 json.loads(self.run_hooks(home, agent).stdout)
                 self.assertEqual({p.name for p in (home / ".claude/agents").glob("*.md")}, expected)
+                self.assertFalse((home / ".codex/agents").exists())
+                runtime = home / ".local/share/agent-tooling/rex"
+                for relative in ("role_models.py", "render_roles.py", "config/roles.toml", "config/models.toml", "config/roles/reviewer.md"):
+                    self.assertTrue((runtime / relative).is_file(), relative)
 
     def test_runtime_copy_keeps_installing_hooks_without_agent_sources(self):
         home = self.target.parent / "home"
