@@ -76,9 +76,10 @@ around the value are allowed. The value takes lowercase letters, digits, `_` and
 `-`, starting with a letter or digit; any other value is ignored.
 
 A review always gets its own, `<name>-review-<n>`, where `<name>` comes from the
-label whatever the brief says. Its Bash commands
-may run `docker compose`, `exec` included, only against that project. Blocked:
-naming another with `-p`, `--project-name` or the variable; unsetting it; and
+label whatever the brief says. Its Bash and Monitor commands
+may run `docker compose` or `podman compose`, `exec` included, only against that
+project. Blocked: naming another with `-p`, `--project-name` or the variable;
+unsetting or unexporting it; and
 `env -i`, or `sudo` without `-E`, before a compose call that does not name the
 run's own project. This holds behind `env`, `timeout`, `nice`, `command`, `sudo`,
 `xargs`, shell keywords, and inside `sh -c`, `bash -c`, `eval` and `env -S`. A

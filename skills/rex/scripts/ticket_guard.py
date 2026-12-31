@@ -11,8 +11,9 @@ no network and no token. It is a guardrail, not a sandbox: a process running as
 the same user can write the record.
 
 In review runs (GROKBOT_REVIEW, GROKBOT_REVIEW_OUTPUT) PreToolUse also limits the
-file tools to the review output directory, and refuses Bash commands that name a
-Compose project other than the run's own. MCP tools are not covered.
+file tools to the review output directory, and refuses Bash and Monitor commands
+that name a Docker or Podman Compose project other than the run's own. MCP tools
+are not covered.
 
 Unticketed runs (GROKBOT_NO_TICKET, set by rex-run --no-ticket) need no record.
 PreToolUse denies the file tools, asks before a shell command unless read_only
@@ -59,7 +60,6 @@ GUARD_STATE_DIRS = (
 )
 DEFAULT_MAX_AGE_HOURS = 24.0
 CLOCK_SKEW = timedelta(minutes=5)
-SHELL_TOOL = "Bash"
 # A review naming another Compose project could `down -v` the reviewed run's volumes.
 # A guard against accidents, not a sandbox.
 COMPOSE_ENV = "COMPOSE_PROJECT_NAME"
@@ -67,11 +67,20 @@ SHELL_PUNCTUATION = "();<>|&`\n"
 COMMAND_BREAKS = frozenset(";|&()`\n")  # Redirections stay inside their command.
 # Words that may stand before a command, with its assignments and flags.
 COMMAND_PREFIXES = frozenset(
-    "! { command declare do elif else exec export if local nohup readonly then time "
-    "typeset unset until while".split()
+    "! { builtin command do elif else exec if nohup then time until while".split()
 )
-# Commands that run another after arguments of their own: look at every later word.
-WRAPPERS = frozenset("env nice sudo timeout xargs".split())
+# Commands whose later words still count: they run another after arguments of their
+# own, or every argument names a variable (`export A B=1`).
+WRAPPERS = frozenset(
+    "env nice sudo timeout xargs declare export function local readonly typeset "
+    "unset".split()
+)
+# Flags that stop a variable reaching child processes, like `unset`.
+UNEXPORTS = {
+    "export": re.compile(r"-[a-zA-Z]*n[a-zA-Z]*"),
+    "declare": re.compile(r"\+[a-zA-Z]*x[a-zA-Z]*"),
+    "typeset": re.compile(r"\+[a-zA-Z]*x[a-zA-Z]*"),
+}
 SHELL_NAMES = frozenset({"bash", "sh", "zsh"})
 SHELL_COMMAND_FLAG = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")  # -c, -lc, -ceu
 ENV_SPLIT_FLAG = re.compile(
@@ -533,6 +542,20 @@ def _compose_start(words: list[str]) -> int | None:
     return None
 
 
+def _without_redirects(words: list[str]) -> list[str]:
+    """A command's words without redirections, which may stand before its name."""
+    kept: list[str] = []
+    rest = iter(words)
+    for word in rest:
+        if set(word) <= set("<>&|") and set(word) & set("<>"):
+            if kept and kept[-1].isdigit():
+                kept.pop()  # The descriptor in `2>file`.
+            next(rest, None)
+        else:
+            kept.append(word)
+    return kept
+
+
 def _overrides(words: list[str], allowed: set[str], composed: bool) -> bool:
     """Whether a command sets or unsets the project variable.
 
@@ -541,7 +564,7 @@ def _overrides(words: list[str], allowed: set[str], composed: bool) -> bool:
     """
     wrapped = False
     walked = []
-    for word in words:
+    for word in _without_redirects(words):
         walked.append(word)
         name, assigned, value = word.partition("=")
         base = Path(word).name
@@ -553,7 +576,11 @@ def _overrides(words: list[str], allowed: set[str], composed: bool) -> bool:
             if base not in COMMAND_PREFIXES:
                 break
     names = {Path(word).name for word in walked}
-    return bool(names & {"env", "unset"}) and any(
+    unsets = bool(names & {"env", "unset"}) or any(
+        command in names and any(map(flag.fullmatch, walked))
+        for command, flag in UNEXPORTS.items()
+    )
+    return unsets and any(
         word == COMPOSE_ENV or (word.startswith("-") and word.endswith(COMPOSE_ENV))
         for word in walked
     )
@@ -589,7 +616,7 @@ def review_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
         return None
     tool = data["tool_name"]
     # Monitor runs the same command text as Bash, so it is parsed the same way.
-    if tool in (SHELL_TOOL, ShellTool.MONITOR):
+    if tool in (ShellTool.BASH, ShellTool.MONITOR):
         command = data["tool_input"].get("command", "")
         try:
             leaves = leaves_compose_project(command, environment.get(COMPOSE_ENV, ""))
