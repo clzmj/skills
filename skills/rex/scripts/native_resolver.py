@@ -392,6 +392,16 @@ class ResolverClient:
         )
 
 
+def dispatch_loop(store: ControllerStore, stopped: threading.Event, send) -> None:
+    """Receiver retries survive native wrapper exit/restart via the shared DB."""
+    while not stopped.is_set():
+        try:
+            store.dispatch(send)
+        except (OSError, ValueError, RuntimeError):
+            pass
+        stopped.wait(1)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=CONFIG)
@@ -406,10 +416,22 @@ def main(argv: list[str] | None = None) -> int:
         config.requester,
     )
     with ResolverServer(config.socket_path, service) as server:
+        from grokbot_callback import send_bound_callback
+
+        stopped = threading.Event()
+        dispatcher = threading.Thread(
+            target=dispatch_loop,
+            args=(store, stopped, send_bound_callback),
+            daemon=True,
+        )
+        dispatcher.start()
         try:
             server.serve_forever(poll_interval=0.2)
         except KeyboardInterrupt:
             pass
+        finally:
+            stopped.set()
+            dispatcher.join(timeout=0.2)
     return 0
 
 

@@ -281,6 +281,12 @@ class NativeRuntime:
             stream.flush()
             os.fsync(stream.fileno())
 
+    def _dispatch(self) -> None:
+        try:
+            self.store.dispatch(self.send)
+        except (OSError, ValueError, RuntimeError):
+            pass  # Durable outbox remains pending; delivery is not authority.
+
     def _answers(self) -> None:
         assert self.channel is not None
         try:
@@ -331,7 +337,7 @@ class NativeRuntime:
                 and self.turn is not None
             )
             while timeout is None or time.monotonic() - started < timeout:
-                self.store.dispatch(self.send)
+                self._dispatch()
                 self._answers()
                 frame = self.adapter.poll(0.1)
                 if frame is None:
@@ -339,7 +345,9 @@ class NativeRuntime:
                 if frame.kind in ("transport_error", "identity_mismatch"):
                     raise BindingError("native control transport failed")
                 event = frame.event
-                if event is None or event.kind is Kind.UNKNOWN:
+                if event is None or (
+                    event.kind is Kind.UNKNOWN and event.usage.value is None
+                ):
                     continue
                 if not frame.qualified or event.turn_id != self.turn:
                     raise BindingError("native event lacks exact turn correlation")
@@ -380,19 +388,31 @@ class NativeRuntime:
                     )
                 else:
                     key = self.resolver.event(self.channel, event)
-                self.store.dispatch(self.send)
+                self._dispatch()
                 if key and event.kind is Kind.RESULT and event.completed:
                     completion = key
                     return completion
             raise TimeoutError("native runtime observation deadline expired")
+        except Exception as error:
+            if self.identity is not None and self.turn is not None:
+                try:
+                    self.store.controller_failure(
+                        self.plan.spec, self.turn, type(error).__name__
+                    )
+                    self._dispatch()
+                except (OSError, ValueError, RuntimeError):
+                    pass  # Never fabricate a completion if authority/storage failed.
+            raise
         finally:
-            self.capture.close()
             try:
-                self.controller.stop(preserve_completed=completion is not None)
+                self.capture.close()
             finally:
-                process = getattr(self.adapter, "process", None)
-                if process is not None:
-                    process.close()
+                try:
+                    self.controller.stop(preserve_completed=completion is not None)
+                finally:
+                    process = getattr(self.adapter, "process", None)
+                    if process is not None:
+                        process.close()
 
 
 def close_owned_rex(spec: RunSpec) -> bool:

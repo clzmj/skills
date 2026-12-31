@@ -345,6 +345,30 @@ class ControllerTests(unittest.TestCase):
         self.assertTrue(retained["usage_limit"])
         self.assertEqual(retained["last_message"], "actual findings")
 
+    def test_controller_failure_outbox_is_idempotent_and_keeps_question_pending(self):
+        native = self.ready()
+        self.store.event(
+            native,
+            Event(
+                Kind.QUESTION, "turn-1", request_id="q1", payload={"question": "choose"}
+            ),
+        )
+        for _ in range(2):
+            self.store.controller_failure(
+                self.plan().spec, "turn-1", "NativeAdapterError"
+            )
+        events = self.store.pending_outbox()
+        rejected = [
+            json.loads(body) for _, kind, body in events if kind == "run_rejected"
+        ]
+        self.assertEqual(len(rejected), 1)
+        self.assertEqual(rejected[0]["status"], "waiting")
+        self.assertEqual(rejected[0]["rex_block"], "block-one")
+        self.assertEqual(len(self.store.pending_questions("one")), 1)
+        self.assertEqual(
+            self.store.resolve(native, "turn-1", allow_waiting=True).state, "waiting"
+        )
+
     def test_controller_binds_and_admits_before_release_and_starts_heartbeat(self):
         plan = self.plan()
         native = identity(plan.spec)

@@ -19,6 +19,19 @@ import grokbot_callback as callback
 
 
 class ReceiverTests(unittest.TestCase):
+    def test_bound_bootstrap_or_wrapper_rejection_uses_native_schema(self):
+        key = "a" * 64
+        self.assertTrue(
+            callback.send_bound_callback(
+                key, self.body(key, event="run_rejected", schema="rex.run.v1")
+            )
+        )
+        self.assertFalse(
+            callback.send_bound_callback(
+                "b" * 64, self.body("b" * 64, event="run_rejected")
+            )
+        )
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

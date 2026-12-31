@@ -1748,7 +1748,10 @@ def send_bound_callback(key, body):
         raise ValueError("Invalid callback delivery key")
     if body.get("delivery_key") != key:
         raise ValueError("Callback delivery key does not match body")
-    if body.get("event") not in (*WEBHOOK_EVENTS, Event.TEST):
+    native_rejected = (
+        body.get("schema") == "rex.run.v1" and body.get("event") == "run_rejected"
+    )
+    if not native_rejected and body.get("event") not in (*WEBHOOK_EVENTS, Event.TEST):
         return False
     url, name, value = bound_config()
     outgoing = body.copy()

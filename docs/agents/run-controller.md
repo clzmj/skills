@@ -111,6 +111,11 @@ survives a preceding limit-only observation.
 the legacy callback environment file unchanged. The HTTP receiver persists before
 responding `{accepted:true,key:...}`; 2xx alone cannot acknowledge an outbox item.
 Duplicate keys with the same payload are accepted, conflicting payloads refuse.
+The resolver service retries this shared outbox after a native wrapper exits;
+temporary receiver/configuration failures keep records pending. Owned wrapper
+EOF/transport failures produce durable rejection diagnostics, without converting
+pending questions or uncertain input into success. Typed Codex usage-limit
+errors propagate separately from generic throttles, which remain unknown.
 Filtering retains state and real results; needs_input is never filtered as a
 usage-only notice. Optional downstream forwarding also requires a durable receipt
 and a separately named secret reference. Deploying/qualifying the real Grok Bot

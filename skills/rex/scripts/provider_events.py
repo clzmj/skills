@@ -106,6 +106,15 @@ def usage_evidence(obj: object) -> UsageEvidence:
                     "account/rateLimits/read:codex",
                 )
         error, usage = obj.get("error"), obj.get("usage")
+        if obj.get("codexErrorInfo") == "usageLimitExceeded" or (
+            isinstance(error, Mapping)
+            and error.get("codexErrorInfo") == "usageLimitExceeded"
+        ):
+            return UsageEvidence(
+                True,
+                "native Codex turn explicitly exceeded usage allowance",
+                "codexErrorInfo:usageLimitExceeded",
+            )
         if isinstance(error, Mapping) and "usage_limit_reached" in (
             error.get("code"),
             error.get("type"),

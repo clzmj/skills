@@ -27,7 +27,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Mapping, Sequence, cast
 
 from guard_binding import NativeIdentity
-from provider_events import Event, Kind, parse_event
+from provider_events import Event, Kind, parse_event, usage_evidence
 from run_controller import LaunchPlan
 
 MAX_FRAME = 1_048_576
@@ -252,6 +252,7 @@ class NativeAdapter:
         self.effective_model: str | None = None
         self._early: list[Mapping[str, Any]] = []
         self._released = False
+        self._session_confirmed = False
         self._rpc_waiter: threading.Event | None = None
         self._outputs_by_native_turn: dict[str, str] = {}
         self._native_requests: dict[str | int, Mapping[str, Any]] = {}
@@ -443,6 +444,7 @@ class CodexAppServerAdapter(NativeAdapter):
                 timeout=5,
                 env=subscription_environment(self.env_source),
                 check=False,
+                stdin=subprocess.DEVNULL,
             )
             self._client_build = (version.stdout.strip() or version.stderr.strip())[
                 :256
@@ -717,6 +719,17 @@ class CodexAppServerAdapter(NativeAdapter):
         if method == "turn/started":
             event = Event(Kind.UNKNOWN, native_turn, payload=dict(params))
             return self._correlated_frame(raw, event, native_turn)
+        if method == "error":
+            return self._correlated_frame(
+                raw,
+                Event(
+                    Kind.UNKNOWN,
+                    native_turn,
+                    usage=usage_evidence(params),
+                    payload=dict(params),
+                ),
+                native_turn,
+            )
         if method == "turn/completed":
             turn = object_mapping(params.get("turn"))
             if not thread_mismatch:
@@ -751,6 +764,7 @@ class CodexAppServerAdapter(NativeAdapter):
                 Kind.RESULT,
                 native_turn,
                 result=output,
+                usage=usage_evidence({"error": turn.get("error")}),
                 completed=True,
                 success=success,
                 payload=dict(params),
@@ -882,6 +896,20 @@ class ClaudePrintAdapter(NativeAdapter):
 
     def open_idle(self, plan: LaunchPlan) -> NativeIdentity:
         binary = shutil.which(self.executable) or self.executable
+        version = subprocess.run(
+            [binary, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            env=subscription_environment(self.env_source),
+        )
+        self._client_build = (
+            version.stdout.strip()[:256]
+            if version.returncode == 0 and version.stdout.strip()
+            else None
+        )
         auth = subprocess.run(
             [binary, "auth", "status", "--json"],
             capture_output=True,
@@ -889,6 +917,7 @@ class ClaudePrintAdapter(NativeAdapter):
             timeout=10,
             check=False,
             env=subscription_environment(self.env_source),
+            stdin=subprocess.DEVNULL,
         )
         try:
             status = json.loads(auth.stdout)
@@ -978,7 +1007,19 @@ class ClaudePrintAdapter(NativeAdapter):
             )
             return NativeFrame("identity_mismatch", None, raw, None, request_id, False)
         owned = bool(self.identity and raw_session == self.identity.session_id)
-        token = next(iter(self._pending), None) if owned and self._released else None
+        if owned and raw.get("type") == "system" and raw.get("subtype") == "init":
+            self._session_confirmed = True
+        if (
+            raw_session is None
+            and raw.get("type") == "control_request"
+            and self._session_confirmed
+        ):
+            owned = True  # Actual SDK control frames may omit session_id.
+        token = (
+            next(iter(self._pending), None)
+            if owned and self._released and len(self._pending) == 1
+            else None
+        )
         native_turn = event.turn_id
         request_id = (
             raw.get("request_id")
