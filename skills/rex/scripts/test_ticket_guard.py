@@ -625,35 +625,24 @@ class LauncherTests(Sandbox):
         self.branch_with_origin_main()
         (self.home / "outside.md").write_text("x")
         (self.worktree / "real.md").write_text("x")
-        (self.worktree / "linked.md").symlink_to("real.md")
-        (self.worktree / "folder").mkdir()
         rules = self.worktree / ".claude/rules"
         rules.mkdir(parents=True)
-        for text in (
-            "missing.md",
-            "../outside.md",
-            "~/outside.md",
-            "/etc/hosts",
-            "linked.md",
-            "folder",
-            ".git/HEAD",
-            "Real.md",
-            "types/node",
-        ):
+        for text in ("../outside.md", "~/outside.md", "/etc/hosts", ".git/HEAD"):
             with self.subTest(text):
                 (self.worktree / "CLAUDE.md").write_text(f"See @{text}\n")
                 self.assert_import_refused(f"CLAUDE.md: @{text}")
         # Rules files import too, as does what an imported file imports.
         (self.worktree / "CLAUDE.md").write_text("ok @real.md\n")
-        (self.worktree / "real.md").write_text("@gone.md\n")
-        self.assert_import_refused("real.md: @gone.md")
+        (self.worktree / "real.md").write_text("@../outside.md\n")
+        self.assert_import_refused("real.md: @../outside.md")
         (self.worktree / "real.md").write_text("x")
-        (rules / "a.md").write_text("**@nope.md**\n")
-        self.assert_import_refused(".claude/rules/a.md: @nope.md**")
+        (rules / "a.md").write_text("**@~/outside.md**\n")
+        self.assert_import_refused(".claude/rules/a.md: @~/outside.md**")
 
     def test_an_import_refuses_a_launch_outside_git_too(self):
         write_record(self.home)
-        (self.worktree / "AGENTS.md").write_text("@missing.md")
+        (self.home / "outside.md").write_text("x")
+        (self.worktree / "AGENTS.md").write_text("@../outside.md")
         result = self.launch()
         self.assert_refused(result, 17, "@path")
 

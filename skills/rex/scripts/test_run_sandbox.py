@@ -360,9 +360,79 @@ class SettingsTests(SettingsCase):
         found = run_sandbox.find_imports(self.worktree)
         self.assertEqual((found.files, found.unresolved), ([], []))
         # A fence in a comment opens nothing, so what follows is still imported.
-        (self.worktree / "CLAUDE.md").write_text("<!--\n```\n-->\n@gone\n")
+        (self.worktree / "real.md").write_text("x")
+        (self.worktree / "CLAUDE.md").write_text("<!--\n```\n-->\n@real.md\n")
         found = run_sandbox.find_imports(self.worktree)
-        self.assertEqual(found.unresolved, ["CLAUDE.md: @gone"])
+        self.assertEqual(found.files, [self.worktree / "real.md"])
+
+    def test_only_an_at_token_that_names_a_file_is_an_import(self):
+        outside = self.home / "outside.md"
+        outside.write_text("x")
+        (self.worktree / "folder").mkdir()
+        (self.worktree / "docs").mkdir()
+        (self.worktree / "docs/real.md").write_text("x")
+        (self.worktree / "CLAUDE.md").write_text(
+            "Uses @types/node, ask @someone, see @folder and @gone.md\n"
+            f"`@{outside}` and `@x`\n@{'a' * 300} @nul\0l @~nobody-here/x\n"
+            "Then @docs/real.md\n"
+        )
+        found = run_sandbox.find_imports(self.worktree)
+        self.assertEqual(
+            (found.files, found.unresolved), ([self.worktree / "docs/real.md"], [])
+        )
+
+    def test_markdown_around_an_import_is_not_part_of_its_path(self):
+        names = ("a.md", "b.md", "c.md", "d.md", "e.md")
+        for name in names:
+            (self.worktree / name).write_text("x")
+        (self.worktree / "CLAUDE.md").write_text(
+            "**@a.md**. _@b.md_, [@c.md](url) @d.md<br>\n>@e.md\n"
+        )
+        found = run_sandbox.find_imports(self.worktree)
+        self.assertEqual(found.files, [self.worktree / name for name in names])
+
+    def test_an_import_through_a_link_protects_the_link_and_the_file(self):
+        docs = self.worktree / "docs"
+        docs.mkdir()
+        (docs / "real.md").write_text("x")
+        (self.worktree / "linked.md").symlink_to("docs/real.md")
+        (self.worktree / "folder").symlink_to("docs")
+        (self.worktree / "CLAUDE.md").write_text("@linked.md @folder/real.md")
+        found = run_sandbox.find_imports(self.worktree)
+        self.assertEqual(
+            found.files,
+            [docs / "real.md", self.worktree / "folder", self.worktree / "linked.md"],
+        )
+        self.assertEqual(found.unresolved, [])
+
+    def test_an_import_is_protected_as_spelled_on_disk(self):
+        (self.worktree / "Real.md").write_text("x")
+        (self.worktree / "CLAUDE.md").write_text("@real.md")
+        found = run_sandbox.find_imports(self.worktree)
+        # Where case counts, real.md is no file, so no import.
+        insensitive = (self.worktree / "real.md").exists()
+        self.assertEqual(
+            found.files, [self.worktree / "Real.md"] if insensitive else []
+        )
+        self.assertEqual(found.unresolved, [])
+
+    def test_an_import_outside_or_unreadable_is_unresolved(self):
+        (self.home / "outside.md").write_text("x")
+        (self.worktree / "locked.md").write_text("x")
+        (self.worktree / "locked.md").chmod(0)
+        self.addCleanup((self.worktree / "locked.md").chmod, 0o600)
+        (self.worktree / "out.md").symlink_to(self.home / "outside.md")
+        (self.worktree / "CLAUDE.md").write_text("@../outside.md @locked.md @out.md")
+        found = run_sandbox.find_imports(self.worktree)
+        self.assertEqual(found.files, [])
+        self.assertEqual(
+            found.unresolved,
+            [
+                "CLAUDE.md: @../outside.md",
+                "CLAUDE.md: @locked.md",
+                "CLAUDE.md: @out.md",
+            ],
+        )
 
     def test_an_import_may_name_a_space_a_fragment_or_the_checkout_above(self):
         git_init = self.worktree / ".git"

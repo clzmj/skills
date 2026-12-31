@@ -116,9 +116,8 @@ def require_accepted(directories: Sequence[Path], accepted: Sequence[str]) -> No
             reason = NeedsInputReason.PROTECTED_IMPORT_UNRESOLVED
             message = (
                 f"instruction files of {path} have @path imports that cannot be "
-                f"protected: {named}. An import must name a file in the checkout, "
-                "spelled as on disk, through no link. Fix or remove it, or put text "
-                "that is not an import in backticks"
+                f"protected: {named}. An import must name a readable file in the "
+                "checkout, outside .git. Fix or remove it, or put it in backticks"
             )
         else:
             reason = NeedsInputReason.PROTECTED_UNACCEPTED

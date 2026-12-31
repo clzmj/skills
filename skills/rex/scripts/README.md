@@ -331,8 +331,9 @@ followed, ignoring case.
 `AGENTS.md`, and every `.claude` and `.codex` directory with all in it (rules, settings,
 commands, agents, hooks, skills), at any depth and in any case, is protected too, and so
 is what a link by one of those names, or in one of those directories, points at. This
-includes `.claude/worktrees`: a run cannot write a subagent worktree made there, and a
-checkout that already holds files there is refused until accepted. Bash is denied the
+includes `.claude/worktrees`: a ticketed run cannot write a subagent worktree made there
+(runs do not create nested worktrees), and a checkout that already holds files there is
+refused until accepted. Bash is denied the
 ones there at launch; on macOS a pattern also denies new ones. Linux drops such
 patterns, so there a new one is only removed after the run. The launch check, the commit
 flags and the restore cover them. They are not searched for on disk in `node_modules`,
@@ -351,15 +352,17 @@ half way.
 
 **Imported files.** At launch `rex-run` follows the `@path` imports of every
 `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `.claude/rules/**/*.md`, and theirs in
-turn, outside code spans and fenced code blocks. What they name is protected in the same
-way: Bash, the file tools, the launch check, the restore and the commit flag. So a file
-such as `README.md` or `package.json` that the instructions import **cannot be changed by
-a run**. An import of a missing file, a directory, a file outside the checkout or under
-`.git`, one spelled in another case or reached through a link, is refused with reason
-`protected_import_unresolved`, and no sha accepts it. Prose such as `@types/node` or
-`@someone` reads as an import: put it in backticks. The files are read line by line, not
-with a Markdown parser, and a commit to an imported file above a subdirectory
-`--worktree` is not flagged (the next launch compares it).
+turn, outside code spans and fenced code blocks. An `@` token is an import only if it
+names an existing file, from the folder of the file that holds it, so prose such as
+`@types/node` or `@someone` is ignored. What an import names is protected in the same
+way: Bash, the file tools, the launch check, the restore and the commit flag. So an
+imported `README.md` or `package.json` **cannot be changed by a run**: it is part of the
+instructions. An import through a link protects the link and the file. An import of a
+file outside the checkout, under `.git` or unreadable is refused with reason
+`protected_import_unresolved`, and no sha accepts it. The files are read line by line,
+not with a Markdown parser, so a few tokens that Claude Code would not load are
+protected too, imports are followed past its depth limit, and a commit to an imported
+file above a subdirectory `--worktree` is not flagged (the next launch compares it).
 
 **Removed nested checkouts.** If a nested worktree or submodule that held a protected
 file at launch is gone, with its `.git`, the restore does not recreate the file.

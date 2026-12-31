@@ -21,7 +21,7 @@ import sys
 import tempfile
 import time
 from base64 import b64decode, b64encode
-from collections.abc import Collection, Generator, Iterator, Sequence
+from collections.abc import Generator, Iterator, Sequence
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from pathlib import Path, PurePath
@@ -71,8 +71,10 @@ BRIEF_COPY = "rex-run-brief.md"
 RULE_CHARACTERS = frozenset("*?[]()\\")
 # An @path import as Claude Code reads one: at the start of a line, or after a space or
 # the Markdown that can open a piece of text. A backslash keeps a space in the path.
-IMPORT = re.compile(r"(?:^|[\s*_~\[|])@((?:\\ |[^\s\\])+)")
+IMPORT = re.compile(r"(?:^|[\s*_~\[|>])@((?:\\ |[^\s\\])+)")
 IMPORT_START = re.compile(r"\./|~/|/.|[A-Za-z0-9._-]")
+# Where Markdown can end the text that an import is in.
+MARKDOWN = re.compile(r"[*_~`<|\[\]]")
 # Neither is read for imports: a code span and a fenced code block.
 CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)")
 FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
@@ -478,28 +480,60 @@ def _is_instructions(path: PurePath) -> bool:
     return parts[-1] in INSTRUCTION_NAMES or (rule and parts[-1].endswith(".md"))
 
 
-def _import_target(top: Path, bases: Collection[Path], path: str) -> Path | None:
-    """The file that an import names, None unless it can be protected.
+def _spelled(folder: Path, part: str) -> str:
+    """The name that `part` has in `folder`: on APFS, readme.md finds README.md."""
+    names = os.listdir(folder)
+    if part in names:
+        return part
+    wanted = os.lstat(folder / part)
+    return next(n for n in names if os.path.samestat(os.lstat(folder / n), wanted))
 
-    It must be a file in the checkout, outside .git, spelled as on disk and reached
-    through no link: a run could point a link elsewhere.
+
+def _follow(top: Path, path: Path) -> tuple[list[Path], Path]:
+    """The links on the way from `top` to `path`, and where it ends, spelled as on disk.
+
+    Stops at a link that leaves `top`.
     """
-    targets = set()
-    for base in bases:
-        raw = os.path.join(base, os.path.expanduser(path))
-        target = Path(os.path.normpath(raw))
-        if os.path.realpath(raw) != str(target) or not target.is_relative_to(top):
-            return None
-        targets.add(target)
-    if len(targets) != 1:
+    links: list[Path] = []
+    at, parts = top, list(path.relative_to(top).parts)
+    while parts:
+        at /= _spelled(at, parts.pop(0))
+        if at.is_symlink():
+            links.append(at)
+            end = Path(os.path.normpath(at.parent / os.readlink(at)))
+            if len(links) > MAX_LINKS or not end.is_relative_to(top):
+                break
+            at, parts = top, [*end.relative_to(top).parts, *parts]
+    return links, at
+
+
+def _import_target(top: Path, target: Path) -> list[Path] | None:
+    """What to protect for an import of `target`: the links to it, then the file.
+
+    Empty when there is no file, so Claude Code loads nothing. None for one that cannot
+    be protected: outside the checkout, under .git, or unreadable.
+    """
+    try:
+        mode = os.stat(target).st_mode
+    except PermissionError:
         return None
-    (target,) = targets
-    at = top
-    for part in target.relative_to(top).parts:
-        if part.casefold() == ".git" or part not in os.listdir(at):
+    except (OSError, ValueError):
+        return []
+    if not stat.S_ISREG(mode):
+        return []
+    real = Path(os.path.realpath(target))
+    if not real.is_relative_to(top) or not os.access(real, os.R_OK):
+        return None
+    try:
+        end = _follow(top, real)[1]
+        links = _follow(top, target)[0] if target.is_relative_to(top) else []
+    except (OSError, StopIteration):
+        return None
+    found = [*links, end]
+    for path in found:
+        if ".git" in (part.casefold() for part in path.relative_to(top).parts):
             return None
-        at /= part
-    return target if target.is_file() else None
+    return found
 
 
 def find_imports(directory: Path) -> Imports:
@@ -546,15 +580,20 @@ def find_imports(directory: Path) -> Imports:
             continue
         for found in _import_paths(real.read_text(errors="replace")):
             name = found.replace("\\ ", " ").partition("#")[0]
-            if not IMPORT_START.match(name):
-                continue
+            # Markdown may close around the path: try it without that too.
+            names = {name, *(name[: m.start()] for m in MARKDOWN.finditer(name))}
             # A linked file may be read from either place.
-            target = _import_target(top, {path.parent, real.parent}, name)
-            if target is None:
-                unresolved.add(f"{path.relative_to(top)}: @{found}")
-                continue
-            files.add(target)
-            queue.append((target, True))
+            for base in {path.parent, real.parent}:
+                for text in filter(IMPORT_START.match, names):
+                    raw = os.path.join(base, os.path.expanduser(text))
+                    target = Path(os.path.normpath(raw))
+                    protect = _import_target(top, target)
+                    if protect is None:
+                        unresolved.add(f"{path.relative_to(top)}: @{found}")
+                    elif protect:
+                        files.update(protect)
+                        inside = target.is_relative_to(top)
+                        queue.append((target if inside else protect[-1], True))
     return Imports(sorted(files), sorted(unresolved))
 
 
