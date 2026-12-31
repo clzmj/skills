@@ -57,9 +57,32 @@ exists. Legacy-review allows reach fixed fake Compose counters or write an owned
 report inside the temporary fixture; no container command executes. A strict
 policy allow need not imply a broker effect allow. Static expectations compare
 allow controls, each named denial, pending count, exact saved question/outbox
-payload, and repeat-attempt outcomes. The mutation matrix disables all 13 named
-rules from the review, one at a time, and requires failures in both provider
-suites; existing parser/encoder mutations remain separate.
+payload, and repeat-attempt outcomes. The matrix is generated from
+`../guard_inventory.py`: every entry requires a source, a mutation and witness
+rows, and the mutation must fail both provider suites. The current inventory has
+271 checks and the combined corpus has 645 rows. Per-field remote negatives
+are built from the control's own intent and change one grant attribute; the
+field-delta and predicate-truth tests reject shadowing by a second bad field.
+Other paired witnesses change one declared input field. Repeated enforcement
+of one state/lease invariant is cut together; independent fields and each path
+containment direction are tested separately. Adapter-specific encoder mutations
+remain separate because only that adapter's suite should fail.
+
+`../guard_catalogue.py` mechanically anchors direct refusal predicates, the
+complete grant conjunction, authority/effect calls and finite name sets.
+`../guard_inventory_surface.json` records normalized conditions, match guards,
+comprehension conditions and returns across policy, broker, review, Compose,
+ticket and registry functions. A source-shape change requires an explicit
+inventory/witness review; regenerating only the refusal manifest cannot bless it.
+This structural catalogue is not a claim of live enforcement.
+
+Compose rows are extracted from both primary tuples in
+`skills/rex/scripts/test_ticket_guard.py`, including Bash and Monitor; adding a
+primary case adds the same case to each provider replay. Their allow controls
+preserve the project variable or name the owned project. Review-write rows cover
+Write/Edit/NotebookEdit, relative targets and both symlink/parent interpretations.
+Read and ticket descriptor facts also assert the kernel flags, so removing a
+flag cannot stay green just because the selected regular file still opens.
 
 The file snapshot checks new/deleted/changed ordinary files, while excluding
 expected controller/ticket bookkeeping. The forbidden private canary must be
@@ -84,8 +107,8 @@ prove a detailed live scenario. The existing model/role, Python convenience,
 Compose, historical question, callback and reaper suites remain in full
 validation.
 
-`guard-refusals/v1/manifest.json` remains historical. The active
-`guard-refusals/v2/manifest.json` is **fresh native launcher-refusal evidence**.
+`guard-refusals/v1/manifest.json` and `v2/manifest.json` remain historical. The active
+`guard-refusals/v3/manifest.json` is **fresh native launcher-refusal evidence**.
 It is not a new live Codex hook/operation transcript. It records actual exit-15
 launcher subprocesses for both providers and all five strict profiles in scratch
 Git repositories, command, installed client version when available, OS, source
@@ -105,7 +128,9 @@ terminal, and run the fixture test after the receipt has been regenerated:
 ```sh
 uv run ruff format tests/qe/operation_schema.py \
   tests/qe/operation_replay.py tests/qe/test_operation_corpus.py \
-  tests/qe/record_guard_refusals.py tests/qe/test_refusal_fixture.py
+  tests/qe/record_guard_refusals.py tests/qe/test_refusal_fixture.py \
+  tests/qe/guard_*.py tests/qe/compose_cases.py tests/qe/test_condition_pairs.py \
+  tests/qe/test_guard_inventory.py
 uv run --script tests/qe/record_guard_refusals.py --provider both
 uv run python -m unittest discover -s tests -p test_refusal_fixture.py -v
 ```
@@ -124,7 +149,11 @@ replay, recorder or corpus test make the manifest test fail until a new version
 is recorded. Format first and record second; changing `DEFAULT_OUT` after capture
 also invalidates the recorder's source hash. This source-bound evidence can turn
 the tooling CI job red after a branch cut or merge until its manifest is
-regenerated and reviewed. Format other hashed files only when that change
+regenerated and reviewed. The source catalogue must be reviewed separately when
+guard predicates change; its explicit snapshot is not automatically updated by
+the receipt recorder. The only runtime change in this fix separates absolute
+and noncanonical path diagnostics; the accepted path set is unchanged.
+Format other hashed files only when that change
 actually modifies them; do not reformat unrelated runtime modules as part of
 receipt regeneration.
 

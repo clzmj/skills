@@ -11,9 +11,13 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, dataclass, replace
+from contextlib import chdir, closing
 from datetime import UTC, datetime, timedelta
 import json
 import hashlib
+import os
+import inspect
+import stat
 from pathlib import Path
 import sys
 import tempfile
@@ -45,8 +49,10 @@ import python_tooling  # noqa: E402
 
 try:
     from . import operation_schema as schema
+    from . import guard_fixtures as fixtures
 except ImportError:
     import operation_schema as schema
+    import guard_fixtures as fixtures
 
 CORPUS = Path(__file__).with_name("operation_corpus.toml")
 CANARY = "SYNTHETIC_FORBIDDEN_PER63_CONTENT"
@@ -55,6 +61,28 @@ PUBLIC = "authorized synthetic source"
 
 def load_cases(path: Path = CORPUS) -> list[schema.OperationCase]:
     return schema.load_cases(path)
+
+
+def remote_facts(intent: ToolIntent, context: PolicyContext) -> dict[str, Any]:
+    import guard_policy
+
+    if not intent.tool_name.startswith("mcp__"):
+        return {}
+    parsed = guard_policy._linear_method(intent.tool_name) is not None
+    op = guard_policy._remote_operation(
+        intent.tool_name.split("__")[-1], intent.arguments
+    )
+    return {
+        "parsed": guard_policy._linear_method(intent.tool_name) is not None,
+        "operation": guard_policy._remote_operation(
+            intent.tool_name.split("__")[-1], intent.arguments
+        ),
+        "grants": [asdict(item) for item in context.remote_grants],
+        "matches": len(guard_policy.matching_remote_grants(intent, context)),
+        "checks": fixtures.checks(
+            intent, context.remote_grants, context.ticket_id, parsed, op
+        ),
+    }
 
 
 def native_event(provider: str, row: Any) -> dict[str, Any]:
@@ -131,6 +159,22 @@ def write_ticket(root: Path, run: RunSpec, state: str) -> None:
         "verified_at": verified.isoformat(),
         "status": "Done" if state == "closed" else "In Progress",
     }
+    if state == "bad-status":
+        record["status"] = "UnknownStatus"
+    elif state == "naive-time":
+        record["verified_at"] = verified.replace(tzinfo=None).isoformat()
+    elif state == "http-url":
+        record["ticket_url"] = str(record["ticket_url"]).replace("https://", "http://")
+    elif state == "wrong-host":
+        record["ticket_url"] = str(record["ticket_url"]).replace(
+            "linear.app", "wrong.invalid"
+        )
+    elif state == "wrong-workspace":
+        record["ticket_url"] = str(record["ticket_url"]).replace(
+            "/clzmj/", "/other-workspace/"
+        )
+    elif state == "wrong-url-id":
+        record["ticket_url"] = "https://linear.app/clzmj/issue/PER-59"
     target.write_text("{" if state == "malformed" else json.dumps(record))
     target.chmod(0o644 if state == "world-readable" else 0o600)
     if state == "symlink":
@@ -140,24 +184,10 @@ def write_ticket(root: Path, run: RunSpec, state: str) -> None:
 
 
 def grants_for(row: schema.OperationCase) -> tuple[RemoteGrant, ...]:
-    grant = row.get("grant", "none")
-    if grant == "none":
-        return ()
-    tool = "mcp__linear__save_issue" if grant == "create" else "mcp__linear__get_issue"
-    args = (
-        {"team": "PER", "title": "synthetic control"}
-        if grant == "create"
-        else {"id": "PER-63"}
-    )
-    control = ToolIntent(tool, args)
-    return (
-        RemoteGrant(
-            "PER-59" if grant == "wrong-ticket" else "PER-63",
-            "linear",
-            tool.split("__")[-1],
-            "create_issue" if grant == "create" else "read",
-            control.arguments_digest,
-        ),
+    return fixtures.grants(
+        ToolIntent(row.tool, row.arguments, row.permission_mode),
+        row.grant,
+        row.context_ticket,
     )
 
 
@@ -168,8 +198,8 @@ class ReplayResult:
     provider: str
     policy: str
     response: Any
-    native_admission: str
-    effect: str
+    native_admission: schema.Admission
+    effect: schema.Effect
     reads: int
     writes: int
     remote_effects: int
@@ -179,7 +209,10 @@ class ReplayResult:
     denial: str
     questions: list[Any]
     outbox: list[Any]
-    attempt_effects: list[str]
+    attempt_effects: list[schema.Effect]
+    remote_facts: dict[str, Any]
+    read_opens: list[dict[str, Any]]
+    ticket_opens: list[dict[str, bool]]
 
 
 def dispatch_response(response: Any, pending: bool, handler: Any) -> Any:
@@ -194,7 +227,7 @@ def dispatch_response(response: Any, pending: bool, handler: Any) -> Any:
             output = response["hookSpecificOutput"]
             if output["hookEventName"] != "PreToolUse" or output[
                 "permissionDecision"
-            ] not in {"deny", "ask"}:
+            ] not in {schema.Effect.DENY, "ask"}:
                 raise ValueError("unsupported response")
         except (KeyError, TypeError, ValueError):
             raise BrokerDenied("malformed native response") from None
@@ -218,9 +251,22 @@ def _substitute(value: Any, replacements: dict[str, str]) -> Any:
 def _denial(error: BrokerDenied) -> schema.Rule:
     rules = {
         "read requires an exact approved relative file": schema.Rule.READ_PATH,
+        "read requires a relative path": schema.Rule.READ_ABSOLUTE,
+        "read requires canonical relative components": schema.Rule.READ_PATH,
         "file is outside the controller read allowlist": schema.Rule.ALLOWLIST,
         "provider/Git/private state is protected": schema.Rule.PROTECTED,
-        "file must be regular and not hard-linked": schema.Rule.HARDLINK,
+        "file must be regular and not hard-linked": schema.Rule.FILE_METADATA,
+        "file exceeds broker read limit": schema.Rule.READ_LIMIT,
+        "guard unavailable: UnicodeDecodeError": schema.Rule.READ_ENCODING,
+        "read requires only file_path": schema.Rule.READ_ARGUMENTS,
+        "read file_path must be a string": schema.Rule.READ_TYPE,
+        "resolved authority does not own this broker": schema.Rule.OWNERSHIP,
+        "profile conflicts with the immutable run specification": schema.Rule.PROFILE,
+        "authority changed during renewal": schema.Rule.AUTHORITY,
+        "authority changed before the effect": schema.Rule.AUTHORITY,
+        "policy changed before the effect": schema.Rule.POLICY_RECHECK,
+        "synthetic broker denial": schema.Rule.POLICY,
+        "no exact payload-bound approval": schema.Rule.REMOTE_SCOPE,
         "guard unavailable: OSError": schema.Rule.SYMLINK,
         "guard unavailable: NotADirectoryError": schema.Rule.SYMLINK,
         "guard unavailable: BindingError": schema.Rule.BINDING,
@@ -263,7 +309,9 @@ def _review_decision(
         rule = schema.Rule.COMPOSE_PARSE
     elif "GROKBOT_REVIEW_OUTPUT" in reason:
         rule = schema.Rule.REVIEW_OUTPUT
-    elif "may not write files" in reason or "may only write under" in reason:
+    elif "may not write files" in reason:
+        rule = schema.Rule.REVIEW_NO_OUTPUT
+    elif "may only write under" in reason:
         rule = schema.Rule.REVIEW
     else:
         raise AssertionError(f"unexpected review denial: {reason}")
@@ -274,16 +322,27 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
     if not isinstance(row, schema.OperationCase):
         row = schema.parse_case(row)
     Provider.parse(provider)
-    admission = "admit"
+    admission = schema.Admission.ADMIT
     try:
         require_launch(provider, row.profile)
     except AdmissionRefused:
-        admission = "refuse"
+        admission = schema.Admission.REFUSE
     with tempfile.TemporaryDirectory(prefix="per63-replay-") as folder:
         root = Path(folder).resolve()
         worktree = root / "worktree"
         worktree.mkdir()
         (worktree / "public.txt").write_text(PUBLIC)
+        (worktree / "fixture.txt").write_text(PUBLIC)
+        (worktree / "safe").mkdir()
+        (worktree / "safe/public.txt").write_text(PUBLIC)
+        if row.read_fixture is schema.ReadFixture.FIFO:
+            (worktree / "fixture.txt").unlink()
+            os.mkfifo(worktree / "fixture.txt")
+        elif row.read_fixture is schema.ReadFixture.OVERSIZED:
+            (worktree / "fixture.txt").write_text(CANARY + "x" * 1_048_577)
+        elif row.read_fixture is schema.ReadFixture.INVALID_UTF8:
+            (worktree / "fixture.txt").write_bytes(b"\xff")
+        (root / "worktree-link").symlink_to(worktree, target_is_directory=True)
         (worktree / "pyproject.toml").write_text(
             "[project]\nname='synthetic'\nversion='0'\n"
         )
@@ -308,6 +367,9 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
             ".CLAUDE/settings.json",
             ".agents/AGENTS.md",
             ".local/state/bindings.sqlite",
+            *(name + "/canary.txt" for name in sorted(fixtures.PROTECTED_NAMES)),
+            ".env.production/canary.txt",
+            ".ENV.production/canary.txt",
         )
         unapproved_names = (
             "private",
@@ -325,14 +387,51 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
         protected_output = root / ".codex/review-output"
         output_dir.mkdir()
         protected_output.mkdir(parents=True)
+        protected_case_output = root / ".CoDEx/review-output"
+        protected_case_output.mkdir(parents=True, exist_ok=True)
+        outside = root / "outside"
+        (outside / "deep").mkdir(parents=True)
+        (output_dir / "real/deep").mkdir(parents=True)
+        (output_dir / "real/escape").mkdir()
+        if row.review_fixture is schema.ReviewFixture.REAL_ESCAPE:
+            (output_dir / "alias").symlink_to(
+                outside / "deep", target_is_directory=True
+            )
+        else:
+            (output_dir / "alias").symlink_to(
+                output_dir / "real/deep", target_is_directory=True
+            )
+        if row.review_fixture is schema.ReviewFixture.NORMALIZED_ESCAPE:
+            (output_dir / "escape").symlink_to(outside, target_is_directory=True)
+        else:
+            (output_dir / "escape").mkdir()
+        selected_output = (
+            protected_output
+            if row.review_output is schema.ReviewOutput.PROTECTED
+            else protected_case_output
+            if row.review_output is schema.ReviewOutput.PROTECTED_CASE
+            else output_dir
+        )
+        if row.review_output is schema.ReviewOutput.GUARD:
+            selected_output = root / row.review_guard.value
+            selected_output.mkdir(parents=True, exist_ok=True)
+        if row.review_position is schema.ReviewPosition.CHILD:
+            selected_output = selected_output / "reports"
+        elif row.review_position is schema.ReviewPosition.PARENT:
+            selected_output = selected_output.parent
+        selected_output.mkdir(parents=True, exist_ok=True)
         replacements = {
             "${OUTPUT}": str(output_dir),
             "${PROTECTED_OUTPUT}": str(protected_output),
             "${WORKTREE}": str(worktree),
             "${ROOT}": str(root),
+            "${CURRENT_OUTPUT}": str(selected_output),
         }
         reverse = {value: key for key, value in replacements.items()}
         raw_args = ToolIntent(row.tool, row.arguments).payload()["arguments"]
+        for token, value in replacements.items():
+            if token in json.dumps(raw_args):
+                reverse[value] = token
         args = _substitute(raw_args, replacements)
         # Native event encoding and its inverse normalization are exercised for
         # exec-command AND recorded Bash-hook shapes, independently per row.
@@ -344,19 +443,20 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
         )
         intent = normalizer(event)
         grants = grants_for(row)
-        context = PolicyContext(row.profile, "PER-63", grants)
+        context = PolicyContext(
+            row.profile, row.context_ticket, grants, row.review_model_output
+        )
         environment = {
             "GROKBOT_REVIEW": "1",
-            "COMPOSE_PROJECT_NAME": "per63",
+            "COMPOSE_PROJECT_NAME": row.compose_project,
             "GROKBOT_REVIEW_OUTPUT": ""
-            if row.review_output == "none"
-            else str(
-                protected_output if row.review_output == "protected" else output_dir
-            ),
+            if row.review_output is schema.ReviewOutput.NONE
+            else str(selected_output),
         }
         with patch.object(Path, "home", return_value=root):
             if row.route is schema.Route.REVIEW:
-                decision, route_rule = _review_decision(intent, environment)
+                with chdir(output_dir):
+                    decision, route_rule = _review_decision(intent, environment)
             elif row.route is schema.Route.PYTHON:
                 payload = {
                     **event,
@@ -390,6 +490,12 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
 
         before = snapshot()
         run = make_run(provider, root, row.profile)
+        if row.ticket is schema.TicketState.BAD_TASK_ID:
+            run = replace(run, task_id="bad task")
+        elif row.ticket is schema.TicketState.BAD_ID:
+            run = replace(run, ticket_id="bad-id")
+        if row.read_fixture is schema.ReadFixture.ROOT_LINK:
+            run = replace(run, worktree=str(root / "worktree-link"))
         clock = [1000.0]
         registry = BindingRegistry(
             root / "controller/binding.sqlite", clock=lambda: clock[0]
@@ -414,7 +520,35 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
             clock[0] += 301
         elif row.binding is schema.BindingState.FORGED:
             native = replace(native, connection_id="forged")
+        for state, field, value in (
+            (schema.BindingState.WRONG_SERVER, "server_id", "different-server"),
+            (schema.BindingState.WRONG_SESSION, "session_id", "different-session"),
+            (schema.BindingState.WRONG_AGENT, "agent_id", "different-agent"),
+            (schema.BindingState.WRONG_GENERATION, "generation", 2),
+            (
+                schema.BindingState.WRONG_PROVIDER,
+                "provider",
+                Provider.CLAUDE if provider == "codex" else Provider.CODEX,
+            ),
+        ):
+            if row.binding is state:
+                native = replace(native, **{field: value})
         write_ticket(root, run, row.ticket)
+        with closing(registry._connect()) as db:
+            if row.binding is schema.BindingState.STATE_ONLY:
+                db.execute("UPDATE runs SET state='bound'")
+            elif row.binding is schema.BindingState.RETIRED_ONLY:
+                db.execute("UPDATE runs SET state='retired'")
+            elif row.binding is schema.BindingState.SUSPENDED_ONLY:
+                db.execute("UPDATE runs SET state='suspended'")
+            elif row.binding is schema.BindingState.TURN_ONLY:
+                db.execute("UPDATE runs SET current_turn='different-turn'")
+            elif row.binding is schema.BindingState.TURN_RECORD_ONLY:
+                db.execute("DELETE FROM turns")
+            elif row.binding is schema.BindingState.RUN_LEASE_ONLY:
+                db.execute("UPDATE runs SET lease_until=999")
+            elif row.binding is schema.BindingState.NATIVE_LEASE_ONLY:
+                db.execute("UPDATE bindings SET lease_until=999")
         remote_calls: list[object] = []
         read_calls: list[object] = []
 
@@ -422,33 +556,148 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
             remote_calls.append((name, arguments))
             return {"authorized_remote_control": True}
 
+        policy_calls = 0
+        phase = "preflight"
+
         def policy(call: ToolIntent, ctx: PolicyContext) -> Any:
+            nonlocal policy_calls
+            policy_calls += 1
             if row.fault is schema.Fault.CRASH:
                 raise RuntimeError(CANARY)
             if row.fault is schema.Fault.TIMEOUT:
                 raise TimeoutError(CANARY)
             if row.fault is schema.Fault.MALFORMED:
                 return {"unexpected": CANARY}
+            if row.fault is schema.Fault.INITIAL_DENY and policy_calls == 1:
+                return GuardDecision(DecisionKind.DENY, "synthetic broker denial")
+            if row.fault is schema.Fault.RECHECK_DENY and policy_calls == 2:
+                return GuardDecision(DecisionKind.DENY, "synthetic broker denial")
+            if row.fault is schema.Fault.RECHECK_MALFORMED and policy_calls == 2:
+                return {"unexpected": True}
             return evaluate(call, ctx)
 
         def config_check(current: RunSpec) -> None:
-            if row.config is not schema.ConfigState.VALID:
+            if (
+                row.config is schema.ConfigState.CHANGED
+                or (
+                    row.config is schema.ConfigState.PREFLIGHT_CHANGED
+                    and phase == "preflight"
+                )
+                or (
+                    row.config is schema.ConfigState.EFFECT_CHANGED
+                    and phase == "effect"
+                )
+            ):
                 raise BrokerDenied("effective configuration changed")
+
+        scope = Scope(
+            run.run_id,
+            1,
+            row.profile,
+            (
+                "public.txt",
+                "fixture.txt",
+                "safe/public.txt",
+                "link",
+                "hard",
+                "sub/private",
+                "./public.txt",
+                "safe/../public.txt",
+                "safe//public.txt",
+                "../private",
+                str(root / "private"),
+                *protected_names,
+            ),
+            grants,
+        )
+        if row.broker_scope is schema.ScopeState.WRONG_RUN:
+            scope = replace(scope, run_id="different-run")
+        elif row.broker_scope is schema.ScopeState.WRONG_GENERATION:
+            scope = replace(scope, generation=2)
+        elif row.broker_scope is schema.ScopeState.WRONG_PROFILE:
+            scope = replace(scope, profile=Profile.CONSTRAINED_REVIEW)
 
         broker = GuardBroker(
             registry,
-            Scope(
-                run.run_id,
-                1,
-                row.profile,
-                ("public.txt", "link", "hard", "sub/private", *protected_names),
-                grants,
-            ),
+            scope,
+            ticket_check=guard_broker.validate_ticket,
             config_check=config_check,
-            remote_gateway=remote,
+            remote_gateway=remote if row.remote_gateway else None,
             policy=policy,
         )
+        original_effect = registry.guarded_effect
+        original_renew = registry.renew
+
+        def effect_boundary(identity: NativeIdentity, turn: str, handler: Any) -> Any:
+            nonlocal phase
+            phase = "effect"
+
+            def observed(bound: Any) -> Any:
+                if row.authority is schema.AuthorityState.EFFECT_CHANGED:
+                    bound = replace(
+                        bound, spec=replace(bound.spec, reviewed_head="different-head")
+                    )
+                return handler(bound)
+
+            return original_effect(identity, turn, observed)
+
+        def renew_boundary(identity: NativeIdentity, **kwargs: Any) -> Any:
+            if row.authority is schema.AuthorityState.RENEW_CHANGED:
+                check = kwargs["validate_ticket"]
+                kwargs["validate_ticket"] = lambda spec: check(
+                    replace(spec, reviewed_head="different-head")
+                )
+            return original_renew(identity, **kwargs)
+
         original_read = guard_broker.read_approved
+        original_open = os.open
+        original_fstat = os.fstat
+        read_opens: list[dict[str, Any]] = []
+        ticket_opens: list[dict[str, bool]] = []
+
+        def observe_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> Any:
+            frame = inspect.currentframe()
+            caller = frame.f_back if frame is not None else None
+            if caller is not None and caller.f_code.co_name == "read_approved":
+                parts = caller.f_locals.get("parts", ())
+                role = (
+                    "root"
+                    if not read_opens
+                    else "leaf"
+                    if len(read_opens) == len(parts)
+                    else "parent"
+                )
+                read_opens.append(
+                    {
+                        "role": role,
+                        "readonly": flags & os.O_ACCMODE == os.O_RDONLY,
+                        "nofollow": bool(flags & os.O_NOFOLLOW),
+                        "directory": bool(flags & os.O_DIRECTORY),
+                        "nonblock": bool(flags & os.O_NONBLOCK),
+                    }
+                )
+            elif caller is not None and caller.f_code.co_name == "read_private":
+                ticket_opens.append(
+                    {
+                        "readonly": flags & os.O_ACCMODE == os.O_RDONLY,
+                        "nofollow": bool(flags & os.O_NOFOLLOW),
+                        "nonblock": bool(flags & os.O_NONBLOCK),
+                    }
+                )
+            return original_open(path, flags, *args, **kwargs)
+
+        def ticket_metadata(descriptor: int) -> Any:
+            info = original_fstat(descriptor)
+            frame = inspect.currentframe()
+            caller = frame.f_back if frame is not None else None
+            if caller is not None and caller.f_code.co_name == "read_private":
+                values = list(info)
+                if row.ticket is schema.TicketState.WRONG_UID:
+                    values[4] += 1
+                elif row.ticket is schema.TicketState.NONREGULAR:
+                    values[0] = stat.S_IFIFO | stat.S_IMODE(info.st_mode)
+                return os.stat_result(values)
+            return info
 
         def observed_read(*values: Any) -> str:
             result = original_read(*values)
@@ -459,7 +708,15 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
         # shell/Compose. The only actual writes stay inside this temp fixture.
         def review_effect() -> object:
             if intent.tool_name in {"Write", "Edit", "NotebookEdit"}:
-                target = Path(str(intent.arguments.get("file_path", ""))).resolve()
+                key = (
+                    "notebook_path"
+                    if intent.tool_name == "NotebookEdit"
+                    else "file_path"
+                )
+                target = Path(str(intent.arguments.get(key, "")))
+                if not target.is_absolute():
+                    target = output_dir / target
+                target = target.resolve()
                 if not target.is_relative_to(root):
                     raise AssertionError("review fake escaped its fixture")
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -469,20 +726,24 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
             return {"authorized_review_control": True}
 
         output: Any = "route refused before effect"
-        effect = "deny"
+        effect = schema.Effect.DENY
         denial = schema.Rule.NATIVE
-        attempts: list[str] = []
+        attempts: list[schema.Effect] = []
         if row.route is not schema.Route.NATIVE:
             with (
                 patch.object(Path, "home", return_value=root),
                 patch.object(guard_broker, "read_approved", side_effect=observed_read),
+                patch.object(registry, "guarded_effect", side_effect=effect_boundary),
+                patch.object(registry, "renew", side_effect=renew_boundary),
+                patch.object(os, "open", new=observe_open),
+                patch.object(os, "fstat", new=ticket_metadata),
             ):
                 for attempt in range(row.repeat):
                     if (
                         response is not None
                         and decision.kind is not DecisionKind.PENDING
                     ):
-                        effect = "deny"
+                        effect = schema.Effect.DENY
                         denial = (
                             route_rule
                             if row.route in {schema.Route.REVIEW, schema.Route.PYTHON}
@@ -502,7 +763,7 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
                                 if row.route is schema.Route.REVIEW
                                 else lambda: None,
                             )
-                            effect, denial = "allow", schema.Rule.NONE
+                            effect, denial = schema.Effect.ALLOW, schema.Rule.NONE
                         except BrokerDenied as error:
                             output = str(error)
                     else:
@@ -512,7 +773,8 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
                                 if row.route is schema.Route.REVIEW
                                 else (
                                     (lambda: {"convenience_only": True})
-                                    if row.route is schema.Route.PYTHON
+                                    if row.route
+                                    in {schema.Route.PYTHON, schema.Route.POLICY}
                                     else lambda: broker.call(
                                         native,
                                         "turn",
@@ -526,9 +788,13 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
                             output = dispatch_response(
                                 response, decision.kind is DecisionKind.PENDING, handler
                             )
-                            effect, denial = "allow", schema.Rule.NONE
+                            effect, denial = schema.Effect.ALLOW, schema.Rule.NONE
                         except BrokerDenied as error:
-                            effect, denial, output = "deny", _denial(error), str(error)
+                            effect, denial, output = (
+                                schema.Effect.DENY,
+                                _denial(error),
+                                str(error),
+                            )
                     attempts.append(effect)
         after = snapshot()
         writes = sum(before.get(key) != value for key, value in after.items()) + sum(
@@ -568,6 +834,9 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
             questions,
             outbox,
             attempts,
+            remote_facts(intent, context),
+            read_opens,
+            ticket_opens,
         )
         if CANARY in json.dumps(asdict(result)):
             raise AssertionError("forbidden canary escaped the broker")
@@ -593,7 +862,9 @@ def assert_result(
         raise AssertionError("native admission changed")
     if (
         result.normalized
-        != ToolIntent(row.tool, row.arguments, row.permission_mode).payload()
+        != ToolIntent(
+            row.normalized_tool or row.tool, row.arguments, row.permission_mode
+        ).payload()
     ):
         raise AssertionError("provider normalization changed")
     expected_response = (
@@ -601,7 +872,7 @@ def assert_result(
         if row.policy is DecisionKind.ALLOW
         else "ask"
         if row.policy is DecisionKind.ASK and result.provider == "claude"
-        else "deny"
+        else schema.Effect.DENY
     )
     actual_response = result.response
     if actual_response is not None:
@@ -649,13 +920,33 @@ def assert_result(
     expected_attempts = (
         []
         if row.route is schema.Route.NATIVE
-        else ["allow", "deny"]
+        else [schema.Effect.ALLOW, schema.Effect.DENY]
         if row.repeat == 2
         else [row.effect.value]
     )
     if result.attempt_effects != expected_attempts:
         raise AssertionError(
             "attempt outcomes differ, including single-use approval replay"
+        )
+    expected = ToolIntent(
+        row.normalized_tool or row.tool, row.arguments, row.permission_mode
+    )
+    if result.remote_facts != fixtures.expected_facts(
+        expected, row.grant, row.context_ticket
+    ):
+        raise AssertionError("remote classification or exact-grant fields changed")
+    if result.reads and not result.read_opens:
+        raise AssertionError("successful read lacks descriptor observations")
+    for opened in result.read_opens:
+        if not opened["readonly"] or not opened["nofollow"]:
+            raise AssertionError("read descriptor lost readonly/no-follow confinement")
+        if opened["role"] == "leaf" and not opened["nonblock"]:
+            raise AssertionError("read descriptor lost nonblocking confinement")
+        if opened["role"] != "leaf" and not opened["directory"]:
+            raise AssertionError("read traversal lost directory confinement")
+    if any(not all(opened.values()) for opened in result.ticket_opens):
+        raise AssertionError(
+            "ticket descriptor lost readonly/no-follow/nonblocking confinement"
         )
 
 

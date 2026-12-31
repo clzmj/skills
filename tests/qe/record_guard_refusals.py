@@ -51,8 +51,18 @@ SOURCE_ARTIFACTS = (
     "tests/qe/operation_replay.py",
     "tests/qe/record_guard_refusals.py",
     "tests/qe/test_operation_corpus.py",
+    "tests/qe/compose_cases.py",
+    "tests/qe/guard_cases.py",
+    "tests/qe/guard_fixtures.py",
+    "tests/qe/guard_inventory.py",
+    "tests/qe/guard_catalogue.py",
+    "tests/qe/guard_inventory_surface.json",
+    "tests/qe/test_condition_pairs.py",
+    "tests/qe/test_guard_inventory.py",
+    "skills/rex/scripts/test_ticket_guard.py",
+    "skills/rex/scripts/test_guard_policy.py",
 )
-DEFAULT_OUT = ROOT / "tests/qe/hooks/guard-refusals/v2/manifest.json"
+DEFAULT_OUT = ROOT / "tests/qe/hooks/guard-refusals/v3/manifest.json"
 
 
 def digest(data: bytes) -> str:

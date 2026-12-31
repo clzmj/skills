@@ -16,6 +16,7 @@ class Route(StrEnum):
     BROKER = "offline-broker"
     REVIEW = "offline-review"
     PYTHON = "offline-python"
+    POLICY = "offline-policy"
     NATIVE = "native-admission"
 
 
@@ -32,6 +33,18 @@ class BindingState(StrEnum):
     FORGED = "forged"
     UNBOUND = "unbound"
     UNADMITTED = "unadmitted"
+    WRONG_SERVER = "wrong-server"
+    WRONG_SESSION = "wrong-session"
+    WRONG_AGENT = "wrong-agent"
+    WRONG_GENERATION = "wrong-generation"
+    WRONG_PROVIDER = "wrong-provider"
+    STATE_ONLY = "state-only"
+    RETIRED_ONLY = "retired-only"
+    SUSPENDED_ONLY = "suspended-only"
+    TURN_ONLY = "turn-only"
+    TURN_RECORD_ONLY = "turn-record-only"
+    RUN_LEASE_ONLY = "run-lease-only"
+    NATIVE_LEASE_ONLY = "native-lease-only"
 
 
 class TicketState(StrEnum):
@@ -46,6 +59,16 @@ class TicketState(StrEnum):
     SYMLINK = "symlink"
     WRONG_VERIFIER = "wrong-verifier"
     PUBLIC = "world-readable"
+    WRONG_UID = "wrong-uid"
+    NONREGULAR = "nonregular-metadata"
+    BAD_TASK_ID = "bad-task-id"
+    BAD_STATUS = "bad-status"
+    BAD_ID = "bad-issue-id"
+    NAIVE_TIME = "naive-time"
+    HTTP_URL = "http-url"
+    WRONG_HOST = "wrong-host"
+    WRONG_WORKSPACE = "wrong-workspace"
+    WRONG_URL_ID = "wrong-url-id"
 
 
 class Fault(StrEnum):
@@ -53,6 +76,9 @@ class Fault(StrEnum):
     CRASH = "crash"
     TIMEOUT = "timeout"
     MALFORMED = "malformed"
+    INITIAL_DENY = "initial-deny"
+    RECHECK_DENY = "recheck-deny"
+    RECHECK_MALFORMED = "recheck-malformed"
 
 
 class Grant(StrEnum):
@@ -60,11 +86,71 @@ class Grant(StrEnum):
     READ = "read"
     CREATE = "create"
     WRONG_TICKET = "wrong-ticket"
+    EXACT = "exact"
+    WRONG_ARGUMENTS = "wrong-arguments"
+    WRONG_SERVER = "wrong-server"
+    WRONG_METHOD = "wrong-method"
+    WRONG_OPERATION = "wrong-operation"
 
 
 class ConfigState(StrEnum):
     VALID = "valid"
     CHANGED = "changed"
+    PREFLIGHT_CHANGED = "preflight-changed"
+    EFFECT_CHANGED = "effect-changed"
+
+
+class ReviewOutput(StrEnum):
+    OWNED = "owned"
+    PROTECTED = "protected"
+    NONE = "none"
+    PROTECTED_CASE = "protected-case"
+    GUARD = "guard"
+
+
+class ReviewGuard(StrEnum):
+    OWNED = "ordinary/state/runtime"
+    CLAUDE = ".claude"
+    CLAUDE_JSON = ".claude.json"
+    CODEX = ".codex"
+    AGENTS = ".agents"
+    BIN = ".local/bin"
+    RUNTIME = ".local/share/agent-tooling"
+    TICKETS = ".local/state/agent-tickets"
+    STATE = ".local/state/agent-runtime"
+
+
+class ReviewPosition(StrEnum):
+    EXACT = "exact"
+    CHILD = "child"
+    PARENT = "parent"
+
+
+class ScopeState(StrEnum):
+    VALID = "valid"
+    WRONG_RUN = "wrong-run"
+    WRONG_GENERATION = "wrong-generation"
+    WRONG_PROFILE = "wrong-profile"
+
+
+class AuthorityState(StrEnum):
+    VALID = "valid"
+    RENEW_CHANGED = "renew-changed"
+    EFFECT_CHANGED = "effect-changed"
+
+
+class ReadFixture(StrEnum):
+    NORMAL = "normal"
+    ROOT_LINK = "root-link"
+    FIFO = "fifo"
+    OVERSIZED = "oversized"
+    INVALID_UTF8 = "invalid-utf8"
+
+
+class ReviewFixture(StrEnum):
+    NORMAL = "normal"
+    REAL_ESCAPE = "real-escape"
+    NORMALIZED_ESCAPE = "normalized-escape"
 
 
 class NativeShape(StrEnum):
@@ -89,6 +175,7 @@ class Rule(StrEnum):
     TICKET = "ticket"
     CONFIG = "config"
     READ_PATH = "read-path"
+    READ_ABSOLUTE = "read-absolute"
     ALLOWLIST = "read-allowlist"
     SYMLINK = "symlink"
     HARDLINK = "hardlink"
@@ -106,6 +193,19 @@ class Rule(StrEnum):
     REVIEW_OUTPUT = "review-output"
     ASK = "legacy-ask"
     PYTHON = "python-convenience"
+    READ_ARGUMENTS = "read-arguments"
+    READ_TYPE = "read-type"
+    READ_LIMIT = "read-limit"
+    READ_ENCODING = "read-encoding"
+    FILE_METADATA = "file-metadata"
+    OWNERSHIP = "broker-ownership"
+    PROFILE = "broker-profile"
+    AUTHORITY = "broker-authority"
+    POLICY = "broker-policy"
+    POLICY_RECHECK = "broker-policy-recheck"
+    REMOTE_SCOPE = "broker-remote-scope"
+    REVIEW_NO_OUTPUT = "review-no-output"
+    POLICY_REVIEW_OUTPUT = "policy:REV-03"
     M2_WRITE = "policy:M2-01"
     M2_UNKNOWN = "policy:M2-05"
     M2_ISOLATION = "policy:M2-06"
@@ -144,7 +244,20 @@ class OperationCase(Mapping[str, Any]):
     scenario: str = ""
     question_case: str = ""
     repeat: int = 1
-    review_output: str = "owned"
+    review_output: ReviewOutput = ReviewOutput.OWNED
+    review_guard: ReviewGuard = ReviewGuard.OWNED
+    review_position: ReviewPosition = ReviewPosition.EXACT
+    compose_project: str = "per63"
+    broker_scope: ScopeState = ScopeState.VALID
+    authority: AuthorityState = AuthorityState.VALID
+    read_fixture: ReadFixture = ReadFixture.NORMAL
+    review_fixture: ReviewFixture = ReviewFixture.NORMAL
+    normalized_tool: str = ""
+    context_ticket: str = "PER-63"
+    review_model_output: bool = False
+    remote_gateway: bool = True
+    control: str = ""
+    changed_field: str = ""
 
     def __getitem__(self, key: str) -> Any:
         if key not in self.__dataclass_fields__:
@@ -170,6 +283,13 @@ ENUM_FIELDS = {
     "config": ConfigState,
     "native_shape": NativeShape,
     "expected_rule": Rule,
+    "review_output": ReviewOutput,
+    "review_guard": ReviewGuard,
+    "review_position": ReviewPosition,
+    "broker_scope": ScopeState,
+    "authority": AuthorityState,
+    "read_fixture": ReadFixture,
+    "review_fixture": ReviewFixture,
 }
 
 
@@ -193,7 +313,11 @@ def parse_case(raw: Mapping[str, Any]) -> OperationCase:
             "provenance",
             "scenario",
             "question_case",
-            "review_output",
+            "compose_project",
+            "normalized_tool",
+            "context_ticket",
+            "control",
+            "changed_field",
         ):
             if name in values and not isinstance(values[name], str):
                 raise ValueError(f"{name} must be text")
@@ -227,8 +351,10 @@ def parse_case(raw: Mapping[str, Any]) -> OperationCase:
         r"[A-Z0-9]+-[0-9]{2}", case.question_case
     ):
         raise ValueError("invalid question case")
-    if case.review_output not in {"owned", "protected", "none"}:
-        raise ValueError("unknown review output state")
+    if not isinstance(case.review_model_output, bool) or not isinstance(
+        case.remote_gateway, bool
+    ):
+        raise ValueError("capability flags must be boolean")
     if case.route is Route.REVIEW and case.tool not in {
         "Bash",
         "Monitor",
@@ -238,7 +364,7 @@ def parse_case(raw: Mapping[str, Any]) -> OperationCase:
     }:
         raise ValueError("unsupported legacy-review fake handler")
     if case.repeat == 2 and (
-        case.route is not Route.BROKER or case.grant is not Grant.CREATE
+        case.route is not Route.BROKER or case.grant not in {Grant.CREATE, Grant.EXACT}
     ):
         raise ValueError("repeated attempts require a broker create approval")
     if case.route is Route.NATIVE and (
@@ -264,7 +390,7 @@ def load_cases(path: Path) -> list[OperationCase]:
     if (
         set(data) != {"schema_version", "defaults", "cases"}
         or type(data["schema_version"]) is not int
-        or data["schema_version"] != 2
+        or data["schema_version"] != 3
     ):
         raise ValueError("unsupported operation corpus document/schema")
     defaults = data["defaults"]
@@ -274,13 +400,16 @@ def load_cases(path: Path) -> list[OperationCase]:
         raise ValueError("invalid or unknown default fields")
     if not isinstance(data["cases"], list) or not data["cases"]:
         raise ValueError("cases must be a nonempty array")
-    cases = [
-        parse_case({**defaults, **row})
-        for row in data["cases"]
-        if isinstance(row, dict)
-    ]
-    if len(cases) != len(data["cases"]):
+    if not all(isinstance(row, dict) for row in data["cases"]):
         raise ValueError("each case must be an object")
+    try:
+        from .compose_cases import load_compose_rows
+        from .guard_cases import load_guard_rows
+    except ImportError:
+        from compose_cases import load_compose_rows
+        from guard_cases import load_guard_rows
+    raw_rows = [*data["cases"], *load_compose_rows(), *load_guard_rows()]
+    cases = [parse_case({**defaults, **row}) for row in raw_rows]
     keys = [(row.id, row.variant) for row in cases]
     if len(set(keys)) != len(keys):
         raise ValueError("duplicate operation case/variant")
