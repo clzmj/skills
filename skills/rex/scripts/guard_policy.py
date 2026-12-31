@@ -158,7 +158,7 @@ def _remote_allowed(intent: ToolIntent, context: PolicyContext) -> bool:
         return False
     server, method = parsed
     operation = _remote_operation(method, intent.arguments)
-    if operation == "unknown":
+    if operation not in {"read", "create_issue"}:
         return False
     return any(
         grant.ticket_id == context.ticket_id

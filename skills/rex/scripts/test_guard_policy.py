@@ -147,6 +147,12 @@ class GuardPolicyTests(unittest.TestCase):
         context = self.strict(grants)
         self.assertEqual(self.decision(create, context), DecisionKind.ALLOW)
         self.assertEqual(self.decision(update, context), DecisionKind.DENY)
+        update_grant = RemoteGrant(
+            "PER-60", "linear", "save_issue", "update_issue", update.arguments_digest
+        )
+        self.assertEqual(
+            self.decision(update, self.strict([update_grant])), DecisionKind.DENY
+        )
         self.assertEqual(
             self.decision(ToolIntent("mcp__linear__CreateIssueTypo", {}), context),
             DecisionKind.DENY,
