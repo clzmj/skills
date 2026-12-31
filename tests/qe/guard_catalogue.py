@@ -12,13 +12,31 @@ from pathlib import Path
 
 import guard_broker
 import guard_policy
-import guard_binding
 import ticket_guard
-import run_sandbox
 
 SURFACE_PATH = Path(__file__).with_name("guard_inventory_surface.json")
 SURFACE_GROUPS = {
     "policy.": (guard_policy.evaluate,),
+    "shell.": (
+        ticket_guard.simple_commands,
+        ticket_guard.BadFlags.found_in,
+        ticket_guard._utility_reads,
+        ticket_guard._lists_only,
+        ticket_guard._remote_reads,
+        ticket_guard._verifies,
+        ticket_guard._git_reads,
+        ticket_guard._simple_read,
+        ticket_guard.read_only,
+    ),
+    "hook.": (
+        ticket_guard.enforced,
+        ticket_guard.session_ticket,
+        ticket_guard.hook,
+        ticket_guard.main,
+        ticket_guard._read_only_call,
+        ticket_guard.safe_shell_options,
+        ticket_guard.unticketed_decision,
+    ),
     "remote-": (
         guard_policy.matching_remote_grants,
         guard_policy._linear_method,
@@ -46,12 +64,6 @@ SURFACE_GROUPS = {
         ticket_guard._overrides,
         ticket_guard.leaves_compose_project,
     ),
-    "binding.": (
-        guard_binding.BindingRegistry._lookup,
-        guard_binding.BindingRegistry.resolve,
-        guard_binding.BindingRegistry.renew,
-        guard_binding.BindingRegistry.guarded_effect,
-    ),
     "ticket.": (
         ticket_guard.load,
         ticket_guard.issue_id,
@@ -71,17 +83,6 @@ SURFACE_GROUPS = {
         ticket_guard.is_review,
         ticket_guard._written_path,
         ticket_guard._is_inside,
-    ),
-    "sandbox.": (
-        run_sandbox._run_settings,
-        run_sandbox.settings,
-        run_sandbox.find_imports,
-        run_sandbox._import_target,
-        run_sandbox.write_integrity_spec,
-        run_sandbox.pending_restore,
-        run_sandbox.restore_protected,
-        run_sandbox._quarantine,
-        run_sandbox.quarantined,
     ),
 }
 
@@ -218,12 +219,9 @@ CALL_CHECKS = {
         "broker.policy.recheck-type",
         "broker.policy.recheck-allow",
     },
-    "self.registry.resolve": {
-        "binding.state",
-        "binding.current-turn",
-        "binding.known-turn",
-    },
-    "self.registry.renew": {"binding.lease.run", "binding.lease.native"},
+    # Session admission and lease guards have external owners in guard_scope.json.
+    "self.registry.resolve": set(),
+    "self.registry.renew": set(),
     "self.registry.enqueue_question": {
         "broker.pending.persistence",
         "broker.pending.exact-payload",
@@ -267,17 +265,6 @@ FIXED_CHECKS = {
     "review.write.realpath",
     "review.write.normalized-path",
     "review.output.casefold",
-    *(
-        "binding.identity." + field
-        for field in (
-            "provider",
-            "server_id",
-            "connection_id",
-            "session_id",
-            "agent_id",
-            "generation",
-        )
-    ),
     *(
         "ticket." + field
         for field in (

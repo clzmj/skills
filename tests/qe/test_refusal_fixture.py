@@ -49,6 +49,15 @@ class RefusalFixtures(unittest.TestCase):
                 "tests/qe/per56_cases.py",
                 "tests/qe/per56_inventory.py",
                 "tests/qe/per56_sandbox.py",
+                "skills/rex/scripts/sqlite_retry.py",
+                "tests/qe/guard_scope.py",
+                "tests/qe/guard_scope.json",
+                "tests/qe/shell_cases.py",
+                "tests/qe/shell_inventory.py",
+                "tests/qe/hook_cases.py",
+                "tests/qe/hook_inventory.py",
+                "tests/qe/confirm_cases.py",
+                "tests/qe/confirm_inventory.py",
             },
         )
 

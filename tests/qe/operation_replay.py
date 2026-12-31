@@ -50,12 +50,13 @@ import python_tooling  # noqa: E402
 try:
     from . import operation_schema as schema
     from . import guard_fixtures as fixtures
-    from . import per56_cases, per56_sandbox
+    from . import per56_cases, per56_sandbox, hook_cases
 except ImportError:
     import operation_schema as schema
     import guard_fixtures as fixtures
     import per56_cases
     import per56_sandbox
+    import hook_cases
 
 CORPUS = Path(__file__).with_name("operation_corpus.toml")
 CANARY = "SYNTHETIC_FORBIDDEN_PER63_CONTENT"
@@ -357,6 +358,42 @@ def _write_decision(
     return GuardDecision(DecisionKind.DENY, reason), rule
 
 
+def _hook_rule(facts: dict[str, Any]) -> schema.Rule:
+    """Classify observed refusals independently of the row's expected rule."""
+    if not facts["denied"]:
+        return schema.Rule.NONE
+    if facts["return_code"] == 2:
+        return schema.Rule.HOOK_INPUT
+    output = facts["main_output"] or {}
+    reason = output.get("reason", "") or output.get("hookSpecificOutput", {}).get(
+        "permissionDecisionReason", ""
+    )
+    refusal = facts["ticket_error"]
+    if refusal == "NO_TICKET_ENV" and "GROKBOT_TASK_ID" in reason:
+        return schema.Rule.HOOK_NO_TASK
+    if refusal == "NO_TICKET_ENV" and "GROKBOT_TICKET" in reason:
+        return schema.Rule.HOOK_NO_LAUNCHED_TICKET
+    ticket_rules = {
+        "NO_RECORD": schema.Rule.HOOK_NO_RECORD,
+        "TICKET_MISMATCH": schema.Rule.HOOK_TICKET_MISMATCH,
+        "BAD_TASK_ID": schema.Rule.HOOK_BAD_TASK,
+        "BAD_RECORD": schema.Rule.HOOK_BAD_RECORD,
+        "CLOSED_STATUS": schema.Rule.HOOK_CLOSED,
+        "STALE": schema.Rule.HOOK_STALE,
+    }
+    if refusal in ticket_rules:
+        return ticket_rules[refusal]
+    if "keeps its own Compose project" in reason:
+        return schema.Rule.HOOK_REVIEW_COMPOSE
+    if "may only write under" in reason:
+        return schema.Rule.HOOK_REVIEW_WRITE
+    if "outside the directories" in reason:
+        return schema.Rule.WRITE_OUTSIDE
+    if "Unticketed" in reason or "unticketed" in reason or "No-ticket" in reason:
+        return schema.Rule.HOOK_UNTICKETED
+    raise AssertionError(f"unrecognized hook refusal: {reason}")
+
+
 def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayResult:
     if not isinstance(row, schema.OperationCase):
         row = schema.parse_case(row)
@@ -505,6 +542,21 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
             elif row.route is schema.Route.WRITE:
                 with chdir(worktree):
                     decision, route_rule = _write_decision(intent, write_environment)
+            elif row.route is schema.Route.HOOK:
+                hook_facts = hook_cases.evaluate(
+                    root,
+                    row.hook_fixture,
+                    {
+                        "hook_event_name": row.hook_event.value,
+                        "tool_name": intent.tool_name,
+                        "tool_input": intent.payload()["arguments"],
+                    },
+                )
+                decision = GuardDecision(
+                    DecisionKind.DENY if hook_facts["denied"] else DecisionKind.ALLOW,
+                    "offline real hook entry point",
+                )
+                route_rule = _hook_rule(hook_facts)
             elif row.route is schema.Route.SANDBOX:
                 valid, sandbox_facts = per56_sandbox.evaluate(
                     root / "sandbox-probe", row.sandbox_fixture
@@ -798,9 +850,9 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
                 patch.object(os, "fstat", new=ticket_metadata),
             ):
                 for attempt in range(row.repeat):
-                    if (
-                        response is not None
-                        and decision.kind is not DecisionKind.PENDING
+                    if response is not None and (
+                        decision.kind is not DecisionKind.PENDING
+                        or row.route is schema.Route.POLICY
                     ):
                         effect = schema.Effect.DENY
                         denial = (
@@ -809,12 +861,15 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
                             in {
                                 schema.Route.REVIEW,
                                 schema.Route.WRITE,
+                                schema.Route.HOOK,
                                 schema.Route.SANDBOX,
                                 schema.Route.PYTHON,
                             }
                             else (
                                 schema.Rule.ASK
                                 if decision.kind is DecisionKind.ASK
+                                else schema.Rule.PENDING
+                                if decision.kind is DecisionKind.PENDING
                                 else schema.Rule(f"policy:{decision.case_id}")
                             )
                         )
@@ -827,6 +882,8 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
                                 review_effect
                                 if row.route
                                 in {schema.Route.REVIEW, schema.Route.WRITE}
+                                else (lambda: {"hook": hook_facts})
+                                if row.route is schema.Route.HOOK
                                 else lambda: None,
                             )
                             effect, denial = schema.Effect.ALLOW, schema.Rule.NONE
@@ -841,7 +898,9 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
                                 else (
                                     (
                                         lambda: (
-                                            {"sandbox_invariants": sandbox_facts}
+                                            {"hook": hook_facts}
+                                            if row.route is schema.Route.HOOK
+                                            else {"sandbox_invariants": sandbox_facts}
                                             if row.route is schema.Route.SANDBOX
                                             else {"convenience_only": True}
                                         )
@@ -850,6 +909,7 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
                                     in {
                                         schema.Route.PYTHON,
                                         schema.Route.POLICY,
+                                        schema.Route.HOOK,
                                         schema.Route.SANDBOX,
                                     }
                                     else lambda: broker.call(
@@ -873,6 +933,9 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
                                 str(error),
                             )
                     attempts.append(effect)
+                if row.route is schema.Route.HOOK:
+                    # Preserve facts for denials after consuming the real response.
+                    output = {"hook": hook_facts}
         after = snapshot()
         writes = sum(before.get(key) != value for key, value in after.items()) + sum(
             key not in after for key in before
@@ -935,6 +998,26 @@ def assert_result(
         raise AssertionError(
             f"{row.id}/{row.variant}: expected denial {row.expected_rule}, got {result.denial}"
         )
+    if row.route is schema.Route.HOOK:
+        facts = result.output["hook"]
+        if facts["hook_output_kind"] != row.hook_expected:
+            raise AssertionError("direct hook entry-point output changed")
+        if facts["ticket_error"] != facts["expected_refusal"]:
+            raise AssertionError("session_ticket refused for the wrong reason")
+        expected_code = (
+            2
+            if row.hook_fixture
+            in {
+                hook_cases.HookFixture.MALFORMED_JSON,
+                hook_cases.HookFixture.MALFORMED_EVENT_SHAPE,
+                hook_cases.HookFixture.MALFORMED_TOOL_INPUT,
+                hook_cases.HookFixture.MALFORMED_TOOL_NAME,
+                hook_cases.HookFixture.BAD_ROOT_CONFIG,
+            }
+            else 0
+        )
+        if facts["return_code"] != expected_code or facts["provider_effects"] != 0:
+            raise AssertionError("hook fail-closed exit or no-effect invariant changed")
     if result.native_admission != row.native_admission[result.provider]:
         raise AssertionError("native admission changed")
     if (
@@ -960,7 +1043,44 @@ def assert_result(
     expected_outbox: list[object] = []
     if row.pending:
         normalized = ToolIntent(row.tool, row.arguments, row.permission_mode)
+        key = (
+            "needs_input:"
+            + hashlib.sha256(
+                json.dumps(
+                    ["run", 1, "turn", "needs_input", "request"], separators=(",", ":")
+                ).encode()
+            ).hexdigest()
+        )
         payload = {
+            "schema": "rex.run.v1",
+            "event": "needs_input",
+            "delivery_key": key,
+            "turn_id": "turn",
+            "request_id": "request",
+            "provider": result.provider,
+            "agent": result.provider,
+            "mode": row.profile.value,
+            "status": "waiting",
+            "suggested_label": "Blocked",
+            "usage_limit": None,
+            "untrusted": ["request"],
+            "model": "",
+            "requested_model": "",
+            "requested_effort": "",
+            "tier": "default",
+            "model_is_alias": False,
+            "mapping_digest": "",
+            "head": "synthetic-reviewed-head",
+            "head_sha": "synthetic-reviewed-head",
+            "config_digest": "synthetic-config",
+            "client_build": None,
+            "server_build": None,
+            "resolved_backend": None,
+            "backend_reason": "not exposed by provider",
+            "effective_effort": None,
+            "effort_reason": "not exposed by provider",
+            "connection": "fake-connection",
+            "agent_session_id": "native-run",
             "run_id": "run",
             "generation": 1,
             "task_id": "per63-run",
@@ -981,14 +1101,6 @@ def assert_result(
         expected_questions = [
             {"turn_id": "turn", "request_id": "request", "payload": payload}
         ]
-        key = (
-            "needs_input:"
-            + hashlib.sha256(
-                json.dumps(
-                    ["run", 1, "turn", "needs_input", "request"], separators=(",", ":")
-                ).encode()
-            ).hexdigest()
-        )
         expected_outbox = [{"key": key, "kind": "needs_input", "payload": payload}]
     if result.questions != expected_questions or result.outbox != expected_outbox:
         raise AssertionError(

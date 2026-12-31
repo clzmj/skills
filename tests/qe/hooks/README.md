@@ -59,20 +59,24 @@ policy allow need not imply a broker effect allow. Static expectations compare
 allow controls, each named denial, pending count, exact saved question/outbox
 payload, and repeat-attempt outcomes. The matrix is generated from
 `../guard_inventory.py`: every entry requires a source, a mutation and witness
-rows, and the mutation must fail both provider suites. The current inventory has
-321 checks and the combined corpus has 707 rows. Per-field remote negatives
+rows, and the mutation must fail both provider suites. There are 472 included
+entries and 885 rows per provider. The matrix prints every included entry and
+its failing witnesses for each provider. Per-field remote negatives
 are built from the control's own intent and change one grant attribute; the
 field-delta and predicate-truth tests reject shadowing by a second bad field.
 Other paired witnesses change one declared input field. Repeated enforcement
-of one state/lease invariant is cut together; independent fields and each path
+of one invariant is cut together; independent fields and each path
 containment direction are tested separately. Adapter-specific encoder mutations
 remain separate because only that adapter's suite should fail.
+Overlapping bad-flag prefixes are cut with their longer aliases, and compound
+operator rejection is cut with its redundant parser fallback; otherwise the
+same invariant's second enforcement would mask its witness.
 
 `../guard_catalogue.py` mechanically anchors direct refusal predicates, the
 complete grant conjunction, authority/effect calls and finite name sets.
 `../guard_inventory_surface.json` records normalized conditions, match guards,
 comprehension conditions and returns across policy, broker, review, Compose,
-ticket and registry functions. A source-shape change requires an explicit
+ticket and shell/hook functions. A source-shape change requires an explicit
 inventory/witness review; regenerating only the refusal manifest cannot bless it.
 This structural catalogue is not a claim of live enforcement. PER-56's merged
 file-tool APIs are evaluated through `offline-write` and `offline-review`: `root_refusal`,
@@ -80,12 +84,28 @@ file-tool APIs are evaluated through `offline-write` and `offline-review`: `root
 protected-name helpers. `MultiEdit` is covered alongside Write/Edit/NotebookEdit.
 The removed pre-PER-56 symbol is not restored.
 
-`offline-sandbox` rows are invariant probes of the actual settings, import and
-integrity helpers on temporary fixtures. For these rows, allow means that the
-measured invariant holds, not that a provider write was authorized. They check
-fail-closed settings, protected/imported targets, missing-import recording,
-drift detection, restoration and quarantine. Restoration is not counted as
-preventing an attempted write. No native sandbox or provider is launched.
+`offline-hook` rows pass both providers' normalized intents through the real
+`session_ticket`, `hook` and `main` entry points. They assert exact ticket
+refusal names, direct hook output, main's encoded refusal and fail-closed exit,
+with malformed inputs, explicit unticketed controls and review/write routing.
+These are in-process hook calls with temporary private records, not installed
+client hook transcripts. Shell classification rows never execute their command.
+
+`../guard_scope.json` explicitly disposes every function, method and nested
+function in the guard modules and PER-62 runtime additions. Included functions
+link to enforced mutations. Excluded functions name their owning tests and
+tickets, with a reason. Normalized whole-body hashes also catch changed list
+building and other statements outside the predicate catalogue; new modules or
+functions cannot silently inherit an exclusion.
+
+Dinesh's final turn-5 ruling excludes OS sandbox enforcement from these provider
+suites: `run_sandbox` and protected/quarantined launch checks belong to PER-56's
+`test_run_sandbox` and Linux write sandbox CI job. Session binding belongs to
+PER-62/PER-64 and `test_guard_binding`. `excluded_inventory()` preserves the
+formerly counted binding/sandbox entries with those owners and no mutation
+requirement here. Existing broker/registry scenarios remain cooperative offline
+fixtures; their presence does not qualify native session binding. The former
+seven sandbox probes are no longer generated as provider corpus rows.
 
 Compose rows are extracted from both primary tuples in
 `skills/rex/scripts/test_ticket_guard.py`, including Bash and Monitor; adding a
@@ -112,15 +132,15 @@ strict Claude profile and every Codex profile is refused by main's admission
 gate. This ticket's accepted scope is the offline corpus, with each native row
 marked refused or unqualified. Dinesh's ruling moves recorded fixtures from
 admitted live runs, native BND/TX/LIM, receiver deduplication and cleanup to a
-follow-up requiring PER-62 native transport and qualification of the now-merged
-PER-56 write/integrity implementation for that transport.
+PER-64 follow-up qualifying the merged PER-62 native transport and PER-56
+write/integrity implementation together.
 Cataloguing those IDs with a U result tests refusal; it does not implement or
 prove a detailed live scenario. The existing model/role, Python convenience,
 Compose, historical question, callback and reaper suites remain in full
 validation.
 
-`guard-refusals/v1/manifest.json` through `v3/manifest.json` remain historical. The active
-`guard-refusals/v4/manifest.json` is **fresh native launcher-refusal evidence**.
+`guard-refusals/v1/manifest.json` through `v4/manifest.json` remain historical. The active
+`guard-refusals/v5/manifest.json` is **fresh native launcher-refusal evidence**.
 It is not a new live Codex hook/operation transcript. It records actual exit-15
 launcher subprocesses for both providers and all five strict profiles in scratch
 Git repositories, command, installed client version when available, OS, source

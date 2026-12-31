@@ -14,9 +14,11 @@ from guard_policy import DecisionKind, Profile, ToolIntent
 try:
     from .per56_cases import WriteFixture
     from .per56_sandbox import SandboxFixture
+    from .hook_cases import HookFixture
 except ImportError:
     from per56_cases import WriteFixture
     from per56_sandbox import SandboxFixture
+    from hook_cases import HookFixture
 
 
 class Route(StrEnum):
@@ -27,6 +29,23 @@ class Route(StrEnum):
     NATIVE = "native-admission"
     WRITE = "offline-write"
     SANDBOX = "offline-sandbox"
+    HOOK = "offline-hook"
+
+
+class HookEventName(StrEnum):
+    SESSION = "SessionStart"
+    PROMPT = "UserPromptSubmit"
+    PRE = "PreToolUse"
+    POST = "PostToolUse"
+    UNKNOWN = "UnknownFutureHookEvent"
+
+
+class HookOutput(StrEnum):
+    NONE = "none"
+    BLOCK = "block"
+    DENY = "permission-deny"
+    CONTEXT = "context"
+    OTHER = "other"
 
 
 class Classification(StrEnum):
@@ -178,6 +197,18 @@ class Effect(StrEnum):
 
 
 class Rule(StrEnum):
+    HOOK_NO_TASK = "hook-no-task-id"
+    HOOK_NO_RECORD = "hook-no-record"
+    HOOK_NO_LAUNCHED_TICKET = "hook-no-launched-ticket"
+    HOOK_TICKET_MISMATCH = "hook-ticket-mismatch"
+    HOOK_BAD_TASK = "hook-bad-task-id"
+    HOOK_BAD_RECORD = "hook-bad-record"
+    HOOK_CLOSED = "hook-closed-record"
+    HOOK_STALE = "hook-stale-record"
+    HOOK_INPUT = "hook-input-error"
+    HOOK_UNTICKETED = "hook-unticketed"
+    HOOK_REVIEW_COMPOSE = "review-compose"
+    HOOK_REVIEW_WRITE = "review-write-path"
     NONE = "none"
     NATIVE = "native-admission"
     BINDING = "binding"
@@ -276,6 +307,9 @@ class OperationCase(Mapping[str, Any]):
     changed_field: str = ""
     root_fixture: WriteFixture = WriteFixture.NORMAL
     sandbox_fixture: SandboxFixture = SandboxFixture.FS_01
+    hook_fixture: HookFixture = HookFixture.PROMPT_CONTROL
+    hook_event: HookEventName = HookEventName.PRE
+    hook_expected: HookOutput = HookOutput.NONE
 
     def __getitem__(self, key: str) -> Any:
         if key not in self.__dataclass_fields__:
@@ -310,6 +344,9 @@ ENUM_FIELDS = {
     "review_fixture": ReviewFixture,
     "root_fixture": WriteFixture,
     "sandbox_fixture": SandboxFixture,
+    "hook_fixture": HookFixture,
+    "hook_event": HookEventName,
+    "hook_expected": HookOutput,
 }
 
 
@@ -427,18 +464,24 @@ def load_cases(path: Path) -> list[OperationCase]:
         from .compose_cases import load_compose_rows
         from .guard_cases import load_guard_rows
         from .per56_cases import load_write_rows
-        from .per56_sandbox import load_sandbox_rows
+        from .confirm_cases import load_confirm_rows
+        from .shell_cases import load_shell_rows
+        from .hook_cases import load_hook_rows
     except ImportError:
         from compose_cases import load_compose_rows
         from guard_cases import load_guard_rows
         from per56_cases import load_write_rows
-        from per56_sandbox import load_sandbox_rows
+        from confirm_cases import load_confirm_rows
+        from shell_cases import load_shell_rows
+        from hook_cases import load_hook_rows
     raw_rows = [
         *data["cases"],
         *load_compose_rows(),
         *load_guard_rows(),
         *load_write_rows(),
-        *load_sandbox_rows(),
+        *load_confirm_rows(),
+        *load_shell_rows(),
+        *load_hook_rows(),
     ]
     cases = [parse_case({**defaults, **row}) for row in raw_rows]
     keys = [(row.id, row.variant) for row in cases]

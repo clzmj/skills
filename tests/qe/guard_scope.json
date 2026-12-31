@@ -1,0 +1,3110 @@
+{
+  "functions": {
+    "callback_receiver.ReceiverStore.__init__": {
+      "scope": "callback_receiver-1",
+      "sha256": "3ffb50ce96fa2c4e2e3a649059363bdf5225c00a8d8b1a74f463e01315ae2cbb"
+    },
+    "callback_receiver.ReceiverStore._connect": {
+      "scope": "callback_receiver-1",
+      "sha256": "9736ca4b49390da06aab65b61133d613ae7cf4a9c3dea5ab01db594786a5a4ae"
+    },
+    "callback_receiver.ReceiverStore._should_notify": {
+      "scope": "callback_receiver-1",
+      "sha256": "75c27dde6bde78170d3d5753d894704c3fd063212fca31a237f3de0b817a9222"
+    },
+    "callback_receiver.ReceiverStore.accept": {
+      "scope": "callback_receiver-1",
+      "sha256": "8720d701790dbeb858b79acffb0dcfc4c4059539b95e42391a601a40a21f5708"
+    },
+    "callback_receiver.ReceiverStore.advance_dispatch_cursor": {
+      "scope": "callback_receiver-1",
+      "sha256": "b4a6bf6ca4533ee2f92ff9ca993eed229a05aba8a6e558962926a095a91185e5"
+    },
+    "callback_receiver.ReceiverStore.dispatch_batch": {
+      "scope": "callback_receiver-1",
+      "sha256": "b5fe2c8de73bf9233d3280a8b4d47edb1de9d455297f2b3c4384594d15fde391"
+    },
+    "callback_receiver.ReceiverStore.mark_delivered": {
+      "scope": "callback_receiver-1",
+      "sha256": "cf209c03fb95328fc2c45186311d2ecaf81003ddf75aa98f078bc3ae4412c86c"
+    },
+    "callback_receiver.ReceiverStore.pending": {
+      "scope": "callback_receiver-1",
+      "sha256": "a6a26e0cc95dd84dea51cf4e7f0eeb8f9606f40965905e4d05e41ef108feb14a"
+    },
+    "callback_receiver.dispatch_pending": {
+      "scope": "callback_receiver-1",
+      "sha256": "57bc755184be6775c978069a38a71e452c37eb987fb0a6b5a3907a1ab706dc6d"
+    },
+    "callback_receiver.main": {
+      "scope": "callback_receiver-1",
+      "sha256": "caf262b2c3d74dcdec4dfd5f03e02ddc545185c0b5a5f3c558a3d82cb6fc5a2e"
+    },
+    "callback_receiver.main.dispatcher": {
+      "scope": "callback_receiver-1",
+      "sha256": "0c2427f79edf11fce3d55bbf0c7e4c55ee25bd879f32b6744de10ed369979ea8"
+    },
+    "callback_receiver.make_handler": {
+      "scope": "callback_receiver-1",
+      "sha256": "b3f2e254dfb6acb05bf20de5ad628ceda6e14e01169a0a6bc1ff101e621fc030"
+    },
+    "callback_receiver.make_handler.Handler.do_POST": {
+      "scope": "callback_receiver-1",
+      "sha256": "5bc1934ceec38ddd06deaccb8f4206550cae2c50c087a2897c25fa385aa154eb"
+    },
+    "callback_receiver.make_handler.Handler.log_message": {
+      "scope": "callback_receiver-1",
+      "sha256": "92f6d410272cfee2012631a4b3158a71015903a35d40391547f50d0cc7d368ed"
+    },
+    "callback_receiver.read_secret": {
+      "scope": "callback_receiver-1",
+      "sha256": "0eeae18196fbb244ec5ddcca2506c3c2d56fcebf581ed687624db65d5933a84b"
+    },
+    "guard_adapters._arguments": {
+      "scope": "guard_adapters-2",
+      "sha256": "5c712c25144c566c5027e3e2cb3dafa9317ff00a7de7df6bcbe052f08c7f1c61"
+    },
+    "guard_adapters._exec_arguments": {
+      "scope": "guard_adapters-2",
+      "sha256": "6c27c742402f96d37b0481d8d41378bd16ce50688098a3524f5bbc1f48fbd360"
+    },
+    "guard_adapters._intent": {
+      "scope": "guard_adapters-2",
+      "sha256": "5b08ca2cb7248cd43e076ac7a4ee797d41e190a71ad455302c5ffb931e54949f"
+    },
+    "guard_adapters.encode": {
+      "scope": "guard_adapters-2",
+      "sha256": "ada96888a1bdcbd3dd9dd5ca9f5d4282e1949d774177d436c22eef5bd1314b34"
+    },
+    "guard_adapters.encode_claude": {
+      "scope": "guard_adapters-2",
+      "sha256": "c592de42998a93e19be3e1675fe3413c3144fdf4fc2126226180fb29042491e4"
+    },
+    "guard_adapters.encode_codex": {
+      "scope": "guard_adapters-2",
+      "sha256": "91713326c5877be92ccfd5d86a98cb02601304a6dd8cbc84f5d2feb8aabac12e"
+    },
+    "guard_adapters.malformed_intent": {
+      "scope": "guard_adapters-2",
+      "sha256": "655555f028517515a8d6d9c3ce602882de2fdd204f112bbb93da87490ce9e22a"
+    },
+    "guard_adapters.normalize_claude": {
+      "scope": "guard_adapters-2",
+      "sha256": "9693d82061819ee57515ab7836dac863329799a28d3fec33a0691617948db313"
+    },
+    "guard_adapters.normalize_codex": {
+      "scope": "guard_adapters-2",
+      "sha256": "187d51c97d453d8051c66913c249710262f2ac00618bceff5a734ee615e8e876"
+    },
+    "guard_binding.BindingRegistry.__init__": {
+      "scope": "guard_binding-3",
+      "sha256": "63909b32413d4c2002c8869799e3c31d03eb21cf421c74165dd5f30f71410257"
+    },
+    "guard_binding.BindingRegistry._connect": {
+      "scope": "guard_binding-3",
+      "sha256": "2952026f9f70c0bda138fa8466d94b003e6847ea41c6a66788dc2fe3ea712b44"
+    },
+    "guard_binding.BindingRegistry._identity_tuple": {
+      "scope": "guard_binding-3",
+      "sha256": "2e47ba65d9f0ea34caa661eb095b884d835c101969d69a6aabfeb5b488975818"
+    },
+    "guard_binding.BindingRegistry._initialize": {
+      "scope": "guard_binding-3",
+      "sha256": "1a4fdb959e980d590ece050fbd26d5c9f4a3c04eb0e94325f858a177fa19327c"
+    },
+    "guard_binding.BindingRegistry._lookup": {
+      "scope": "guard_binding-3",
+      "sha256": "66634ae28964be11a8457bbfd2422d16050b97b39880ed05c1721349ef66c793"
+    },
+    "guard_binding.BindingRegistry._question_metadata": {
+      "scope": "guard_binding-3",
+      "sha256": "deff43c951c0473dffc0368e55ab010ea29629b2f396cf3395b7ba5be2d5e489"
+    },
+    "guard_binding.BindingRegistry._renew_rows": {
+      "scope": "guard_binding-3",
+      "sha256": "2400caf4a7694a90e86a60908d9a9c4cc874d48a873c53686c0c968c17525772"
+    },
+    "guard_binding.BindingRegistry._resume_dependency_turn": {
+      "scope": "guard_binding-3",
+      "sha256": "daa67760c0e58d4a4a4eb555b87e3f195911a445816abece74c4b1e78b98946a"
+    },
+    "guard_binding.BindingRegistry.acknowledge_question_delivery": {
+      "scope": "guard_binding-3",
+      "sha256": "714c016444fcfa0e5dcbcf3d37089665e1b53bbcf9b1799f9e123e837689513f"
+    },
+    "guard_binding.BindingRegistry.admit_turn": {
+      "scope": "guard_binding-3",
+      "sha256": "804adb73484ae3d0190935c947d008f7c3d44ef0d0212206ad0473751ab69c4f"
+    },
+    "guard_binding.BindingRegistry.answer_question": {
+      "scope": "guard_binding-3",
+      "sha256": "ca642cdc111557b8ee293cdf3c00967a511012fe9f621f15bb08f229dd61059f"
+    },
+    "guard_binding.BindingRegistry.bind": {
+      "scope": "guard_binding-3",
+      "sha256": "6c1888e965de9e645fb6d97dfd3dff185d03c6dd2648905037be4c0ee0192fdf"
+    },
+    "guard_binding.BindingRegistry.consume_approval": {
+      "scope": "guard_binding-3",
+      "sha256": "b4f0d4264ba04bbe5f3aefeecc5b9955a52b2447c6660212634f798dadbecca6"
+    },
+    "guard_binding.BindingRegistry.enqueue_question": {
+      "scope": "guard_binding-3",
+      "sha256": "3422af5d2b70963a814a1920860a9befc8a0625a8a9c960dd1eb08479aabf12a"
+    },
+    "guard_binding.BindingRegistry.fence_all": {
+      "scope": "guard_binding-3",
+      "sha256": "e5963f4dd70e39b77fac3cff4e5843f3b7aaa9f56ce6eb069b0e92b372e464a4"
+    },
+    "guard_binding.BindingRegistry.finish_turn": {
+      "scope": "guard_binding-3",
+      "sha256": "a3682cc07bb209cf1b1860c43af3040c32a87bd1bc84d7fe695955a7adaac85a"
+    },
+    "guard_binding.BindingRegistry.guarded_effect": {
+      "scope": "guard_binding-3",
+      "sha256": "3e49bc266b21bbd2d5b70ca933120d1458f009dddb8e13662e489cda3c9f4fd3"
+    },
+    "guard_binding.BindingRegistry.lease_deadline": {
+      "scope": "guard_binding-3",
+      "sha256": "79d78c6cbae4606fa4c03566a59b53e5bcb8f0c47076941f4446f7587d6478d8"
+    },
+    "guard_binding.BindingRegistry.pending_outbox": {
+      "scope": "guard_binding-3",
+      "sha256": "b708b93f6815a5ef44e263df3f230dcca02305025fc945a61174c58b402bd281"
+    },
+    "guard_binding.BindingRegistry.pending_questions": {
+      "scope": "guard_binding-3",
+      "sha256": "66e04cff5780e98ac376441a41a03444472ef72f5a28becce37471538b8b2e11"
+    },
+    "guard_binding.BindingRegistry.prepare": {
+      "scope": "guard_binding-3",
+      "sha256": "2c8e7451159b47a4b9a10402b5febb3e292478de3131ed228d4eed65af50a305"
+    },
+    "guard_binding.BindingRegistry.renew": {
+      "scope": "guard_binding-3",
+      "sha256": "e77cfb21ca522b400985903b88cee9da924cede14e90b3f44f2865b454ce8a36"
+    },
+    "guard_binding.BindingRegistry.resolve": {
+      "scope": "guard_binding-3",
+      "sha256": "1a9da5da845a7bd73360a03df007d813e8b8eb3ad49205958b942f4b99aea3ec"
+    },
+    "guard_binding.BindingRegistry.resume": {
+      "scope": "guard_binding-3",
+      "sha256": "10f9cecb28d8f0d5ed2d97f3886870ed79156e663e3bbe57a3909744e740f9f6"
+    },
+    "guard_binding.BindingRegistry.retire": {
+      "scope": "guard_binding-3",
+      "sha256": "2193d642ef86e4fbbe8185c35ce86c633bf628a75abbf2b3a9fd838d74b862e1"
+    },
+    "guard_binding.BindingRegistry.suspend": {
+      "scope": "guard_binding-3",
+      "sha256": "8c4bfd3f35733d785bd732390e408d715d87ce2a0a20f63be89ccb84f2e8cb15"
+    },
+    "guard_binding.NativeIdentity.__post_init__": {
+      "scope": "guard_binding-3",
+      "sha256": "d18771c4fc9c2e9b96f1c208530b66f38747f424f7dc79343a4387228d354ce8"
+    },
+    "guard_binding.RunSpec.__post_init__": {
+      "scope": "guard_binding-3",
+      "sha256": "5c60c308779cbe2790aea98b1f0a7ab74f8c5d066d0eff0229a2bc588945244d"
+    },
+    "guard_binding._dump": {
+      "scope": "guard_binding-3",
+      "sha256": "ec23d65c7483d365c9b614a76cbde3034c5de534b46892c826905d993c8a87f4"
+    },
+    "guard_binding._provider_name": {
+      "scope": "guard_binding-3",
+      "sha256": "9ce977e6d87b699952cdfb8626fafb6f9b3c1e918470d1ff9c30988c28bd39a7"
+    },
+    "guard_binding._spec_from_json": {
+      "scope": "guard_binding-3",
+      "sha256": "904175c6dfc2df6591640059fefdf981fa8cd10cfc7a5a1d80b410552c60d6bf"
+    },
+    "guard_broker.GuardBroker.__init__": {
+      "scope": "guard_broker-4",
+      "sha256": "28475de0c53cec6a93bceed03adc22e9c8d6ddc92367e940cc7da416634ce375"
+    },
+    "guard_broker.GuardBroker.call": {
+      "scope": "guard_broker-5",
+      "sha256": "ec51fc11fbd74b2f5e15a8cc4f42c94a7a94052912513350f3cb407480b645aa"
+    },
+    "guard_broker.GuardBroker.call.config_current": {
+      "scope": "guard_broker-5",
+      "sha256": "8dc4c7c44695f81955e0d18b4f0aae8fee681086bdadcb301f7e3749972869d8"
+    },
+    "guard_broker.GuardBroker.call.perform": {
+      "scope": "guard_broker-5",
+      "sha256": "b031195e8a5c6a4ea867e2cbc77edac9de402c368fd7c4d4301bf8c9f6af72a7"
+    },
+    "guard_broker.GuardBroker.call.ticket_current": {
+      "scope": "guard_broker-5",
+      "sha256": "f9b44ec7ade0855606285048744678ca5f6a3802b9cbc7a860a05ef7e4a56247"
+    },
+    "guard_broker.Scope.__post_init__": {
+      "scope": "guard_broker-4",
+      "sha256": "76fa322f078a656d0b1730febdacc25a7cdbe8d76ddba5198dd196de832d1688"
+    },
+    "guard_broker._parts": {
+      "scope": "guard_broker-5",
+      "sha256": "ec0a694efcf03f114e0e3d22165b77cbe750ab3319eb57e39baeed904c3c9b2e"
+    },
+    "guard_broker.read_approved": {
+      "scope": "guard_broker-5",
+      "sha256": "17862d5fb66e37f8f8bdc32ef0cbf32579d4872914095c22fc9d510ffd751ac4"
+    },
+    "guard_broker.unqualified_config": {
+      "scope": "guard_broker-6",
+      "sha256": "60eab0c3f7fde9ed8cc2e74bd0572ca7eac1f1a0ab5a35b2126af13d2d904c32"
+    },
+    "guard_broker.validate_ticket": {
+      "scope": "guard_broker-7",
+      "sha256": "7345413da5adf08d70323e4f125f2f115943db7d68cb0d02e4fee76cf269c2ad"
+    },
+    "guard_policy.PolicyContext.__post_init__": {
+      "scope": "guard_policy-8",
+      "sha256": "36c066defc4ae8cba10d1e9487c8c004e6030cb27abc004b23a808c0496fdbd1"
+    },
+    "guard_policy.Profile.parse": {
+      "scope": "guard_policy-9",
+      "sha256": "fed37150ab41cf8849e95fe63da3d05fb6f1fec79fe59eee8f5631741cc22d93"
+    },
+    "guard_policy.Provider.parse": {
+      "scope": "guard_policy-9",
+      "sha256": "87f5e854878c31aa655629c0e30e87d5534b587275472903f440fb4daf1a2110"
+    },
+    "guard_policy.ToolIntent.__post_init__": {
+      "scope": "guard_policy-8",
+      "sha256": "c3324dd213df4eb7158a041bb43786960472e81dc9b97317bc40fb77d7bcb579"
+    },
+    "guard_policy.ToolIntent.arguments_digest": {
+      "scope": "guard_policy-8",
+      "sha256": "920b658f48d66a7aabee98b442bc649321cd3bee7a08446c1de2f114ec926aee"
+    },
+    "guard_policy.ToolIntent.payload": {
+      "scope": "guard_policy-8",
+      "sha256": "b83637ed8eb8b84eea56e696fb7ddabdab2ea388743a46e0186429b5ea974e03"
+    },
+    "guard_policy._allow": {
+      "scope": "guard_policy-10",
+      "sha256": "ba445b82f9e70d6fcb0ada2614d42b2f3fa7efe30f8fa1cf88b6f278bc2ae8b7"
+    },
+    "guard_policy._deny": {
+      "scope": "guard_policy-10",
+      "sha256": "3b4ffe05120d8a84093378c8f2f4515325d8f21bf238ddce404b5da50595c80b"
+    },
+    "guard_policy._freeze": {
+      "scope": "guard_policy-8",
+      "sha256": "a4f895c3bb8fc51d0e261f96359066125b12555e3fb907246bfd55246f853215"
+    },
+    "guard_policy._linear_method": {
+      "scope": "guard_policy-11",
+      "sha256": "e95595f440ff47102a22950c93c82befece4816a5fcfef4c48f04d5ec016f5ea"
+    },
+    "guard_policy._remote_allowed": {
+      "scope": "guard_policy-10",
+      "sha256": "7dc4a2f62b890527079675c16370d915b8bcd430494f963fe5223bbc9db1a21b"
+    },
+    "guard_policy._remote_operation": {
+      "scope": "guard_policy-11",
+      "sha256": "fee33feb4e8b286c9898487746e1704328c7f57f976903a5cc7469e520372176"
+    },
+    "guard_policy._thaw": {
+      "scope": "guard_policy-8",
+      "sha256": "c552f255be7b3d582b868531d12bfe984e3a030fbe8472e5fa7a8bac1399342a"
+    },
+    "guard_policy.evaluate": {
+      "scope": "guard_policy-12",
+      "sha256": "540d61bd7eb645b02dda160853c45676447609f4ff8acc0377bbdd7fde93a786"
+    },
+    "guard_policy.matching_remote_grant": {
+      "scope": "guard_policy-10",
+      "sha256": "5c4044409a9a8b3c76932299a55d3bf3907991b42704bd9e7cd4a714367a3a54"
+    },
+    "guard_policy.matching_remote_grants": {
+      "scope": "guard_policy-11",
+      "sha256": "37dfdc6556e82eed1a61646f5edbf044e359988133787a0d0707c47ed4fbe8aa"
+    },
+    "guard_profiles.CapabilityReport.__post_init__": {
+      "scope": "guard_profiles-13",
+      "sha256": "a6d54db48a487eabdfb48794a06f2b43078d3ede38415a2c1d82a4af9ba142f9"
+    },
+    "guard_profiles.CapabilityReport.digest": {
+      "scope": "guard_profiles-13",
+      "sha256": "ce95a4217578dc5a82d0ba38cec8a5471c9dedcccd709ef0aed630990435a242"
+    },
+    "guard_profiles.require_launch": {
+      "scope": "guard_profiles-14",
+      "sha256": "1a4bc650136353c6f4b134f1540f6adbdc46b226b1e528f8dcd23ee26b5fcfea"
+    },
+    "native_answers._text": {
+      "scope": "native_answers-15",
+      "sha256": "07a3281f9d0b743622b69fd4b121c48b842a3943e663400932190aca040fc2a7"
+    },
+    "native_answers.prepare_reply": {
+      "scope": "native_answers-15",
+      "sha256": "91f7aa326bca24126398dcd784310a290558dc37bdadb26435c8316ba9315cc8"
+    },
+    "native_providers.ClaudePrintAdapter._answer_native": {
+      "scope": "native_providers-16",
+      "sha256": "86dd5c2d4c1dc9f019717d94b629a41b4719e95edc7f49c28601c2699cd51e45"
+    },
+    "native_providers.ClaudePrintAdapter._frame": {
+      "scope": "native_providers-16",
+      "sha256": "c06b7dcd16a6887e6088a3ddfc13061f04647fbc1658c2c56e0ddec9c21080d1"
+    },
+    "native_providers.ClaudePrintAdapter._release_native": {
+      "scope": "native_providers-16",
+      "sha256": "55b72035fa7a8b9f838be4596424f7e3578c59b30227963c59f8064c9fcbf896"
+    },
+    "native_providers.ClaudePrintAdapter.open_idle": {
+      "scope": "native_providers-16",
+      "sha256": "bb4f6c02e7ac640f3376bb36cb96999b83a34762265c1bfc8be7c34cd1a69714"
+    },
+    "native_providers.CodexAppServerAdapter.__init__": {
+      "scope": "native_providers-16",
+      "sha256": "ac1cb66346c0d0cdca2733689e815abb2a66460bd24787b7c3969da2a0cb82b1"
+    },
+    "native_providers.CodexAppServerAdapter._answer_native": {
+      "scope": "native_providers-16",
+      "sha256": "a02e4da55464de491ca1efae2dcce194309602ad3f918ec84b352f937b56aca8"
+    },
+    "native_providers.CodexAppServerAdapter._controller_token": {
+      "scope": "native_providers-16",
+      "sha256": "cb98be02d89a17754fd5e0df62050f6f6b0380b5cc76c536e98646c5ff4be113"
+    },
+    "native_providers.CodexAppServerAdapter._correlated_frame": {
+      "scope": "native_providers-16",
+      "sha256": "df08442dfc32db0beb8c5e336bca3dd6707829ea1b3d018382822c5883f7adf1"
+    },
+    "native_providers.CodexAppServerAdapter._frame": {
+      "scope": "native_providers-16",
+      "sha256": "90608da3d825f0034d5e30a531d2114ebee198878b31867e3a131f9bd877f559"
+    },
+    "native_providers.CodexAppServerAdapter._matches_turn": {
+      "scope": "native_providers-16",
+      "sha256": "11c4e5ce8caf8a20a3af68613299cf24d847d84053a3221d731bd40f34295bcd"
+    },
+    "native_providers.CodexAppServerAdapter._release_native": {
+      "scope": "native_providers-16",
+      "sha256": "38197e97aaeed1c9111a185386f1ba58101cbc443b85a28cdda3abdc050f217a"
+    },
+    "native_providers.CodexAppServerAdapter._release_native.correlate": {
+      "scope": "native_providers-16",
+      "sha256": "4539e1f9aff752093f5078ae43f6c10ff12ca1378ee025f5d1ab84f3cc023dc1"
+    },
+    "native_providers.CodexAppServerAdapter.open_idle": {
+      "scope": "native_providers-16",
+      "sha256": "0c8970e5d58b79f070050d434f7ca3090f6e8fb24d37d37cb582e61259019668"
+    },
+    "native_providers.NativeAdapter.__init__": {
+      "scope": "native_providers-16",
+      "sha256": "93aa1d0bf9d654d61c3e9bbfae8e1030bff57ffa4fb2a4b494eaffdc12bab580"
+    },
+    "native_providers.NativeAdapter._answer_native": {
+      "scope": "native_providers-16",
+      "sha256": "0adb41265948c00d472d2e4d11643638489422349d041650175bb17866014e1f"
+    },
+    "native_providers.NativeAdapter._check_identity": {
+      "scope": "native_providers-16",
+      "sha256": "0a2cefce801e3cc3806ee408f3a78a37e387e5f16fb30a873f6e8bbbdf314aac"
+    },
+    "native_providers.NativeAdapter._connection_id": {
+      "scope": "native_providers-16",
+      "sha256": "124cf2dd0db583a3d779d30b400852551c47f527b9271a402845b30f5e3de103"
+    },
+    "native_providers.NativeAdapter._frame": {
+      "scope": "native_providers-16",
+      "sha256": "8480e059f6611f37e1addda48be9d1add879e7846e72227f0f2748ff3b630cef"
+    },
+    "native_providers.NativeAdapter._prepare_native_reply": {
+      "scope": "native_providers-16",
+      "sha256": "a3923703cc816b97a06d177526dbceab40cfb16985cbd93709334b771b793042"
+    },
+    "native_providers.NativeAdapter._register_native_request": {
+      "scope": "native_providers-16",
+      "sha256": "c26f5ea5e081cd69cd5caf597dd3fd4e99c8b4c28060eab5e808f214cf0986ba"
+    },
+    "native_providers.NativeAdapter._release_native": {
+      "scope": "native_providers-16",
+      "sha256": "6175c7ed36efe592ec817ffa5939e373c9b5517fb60c912a493343116a0edc40"
+    },
+    "native_providers.NativeAdapter._rpc": {
+      "scope": "native_providers-16",
+      "sha256": "47c1c34d65f9b4843772d8e748b763ad275fa0cca69a95d26f89496448f3b29e"
+    },
+    "native_providers.NativeAdapter._start": {
+      "scope": "native_providers-16",
+      "sha256": "b16167d0747a53bb9868bc5685a149f451d862d708f8d637593304be6edb679f"
+    },
+    "native_providers.NativeAdapter.abort_bootstrap": {
+      "scope": "native_providers-16",
+      "sha256": "04142f008c37974869bd77997f9be3bfa0d2b84c4a4a9398efd27338df4d9b2f"
+    },
+    "native_providers.NativeAdapter.answer": {
+      "scope": "native_providers-16",
+      "sha256": "91b45f4bb31ba1c1200bf3b1ee4b01341552f3fd8b2faeaffd003ee8d8a26537"
+    },
+    "native_providers.NativeAdapter.client_build": {
+      "scope": "native_providers-16",
+      "sha256": "bb793092c1ed1c638f46b9c2fce5c2858fc78b7f264fb70442ac0d063ecee4d0"
+    },
+    "native_providers.NativeAdapter.halt": {
+      "scope": "native_providers-16",
+      "sha256": "203b9678e95930403c684878bfb0d4c5b782bce857f4321e98f072716ddaa46b"
+    },
+    "native_providers.NativeAdapter.open_idle": {
+      "scope": "native_providers-16",
+      "sha256": "60283ef2cc23fe0da30ee9bb3e71d455543ddd3b73a6f380f5a250ac5932ecd4"
+    },
+    "native_providers.NativeAdapter.poll": {
+      "scope": "native_providers-16",
+      "sha256": "de547facb3d59e015cbc8de874aad8b77f49aa9a6e83566f398968905ac4a503"
+    },
+    "native_providers.NativeAdapter.reconnect": {
+      "scope": "native_providers-16",
+      "sha256": "a5c3b0b69404624239c0ba68259a3a2523a6be29ad769989093d96f5451bd030"
+    },
+    "native_providers.NativeAdapter.release_turn": {
+      "scope": "native_providers-16",
+      "sha256": "9f246ad7e3a943f92f694888d4ba2bbee20b0ff255f5af4b5a078c97e824bc98"
+    },
+    "native_providers.NativeAdapter.reserve_turn": {
+      "scope": "native_providers-16",
+      "sha256": "ec635428071050ff9415ff2ead4c8a49500c8b3beff00f86ea556cf91b0682c7"
+    },
+    "native_providers.NativeAdapter.server_build": {
+      "scope": "native_providers-16",
+      "sha256": "6f805010276c1df9c3add4cf1a2e2167b545581aafa16087287ac95c056b78f1"
+    },
+    "native_providers.StdioProcess.__init__": {
+      "scope": "native_providers-16",
+      "sha256": "b0217f3111b8c07f5c8266d8486bdb5ef6cfd4d01fc205a2129aad3615af92c8"
+    },
+    "native_providers.StdioProcess._put": {
+      "scope": "native_providers-16",
+      "sha256": "ddfc6fa4279359e133cd6c10cbae8410a474646caf26753e8e5e0c8db655b0be"
+    },
+    "native_providers.StdioProcess._read_stderr": {
+      "scope": "native_providers-16",
+      "sha256": "df16bd486366cf2b5392de3a5c56807d21a91244817665cc6363c7e061826baa"
+    },
+    "native_providers.StdioProcess._read_stdout": {
+      "scope": "native_providers-16",
+      "sha256": "dd3fc2b349811da3a4d1408915c26bd25277bf3bb996cd2adcdab3e591f0feef"
+    },
+    "native_providers.StdioProcess.close": {
+      "scope": "native_providers-16",
+      "sha256": "7d0cf60ce54bbb84f3a18fd9faa050144a0e97f12672ef8189ff7e0f6598babd"
+    },
+    "native_providers.StdioProcess.read": {
+      "scope": "native_providers-16",
+      "sha256": "4f347431cdabde3009bd5e6416fb217824e9f6fa1b5f76eed5e6ed262739099d"
+    },
+    "native_providers.StdioProcess.send": {
+      "scope": "native_providers-16",
+      "sha256": "be365d9ff884f103ccd9242f1f0b5f398038fe49eb6a2756e5e0cf7d9f023a53"
+    },
+    "native_providers.object_mapping": {
+      "scope": "native_providers-16",
+      "sha256": "a1a90f7b58abd4964aa0fff92bcee41504be87d779c68bf09f568d4abc593ab3"
+    },
+    "native_providers.subscription_environment": {
+      "scope": "native_providers-16",
+      "sha256": "4faaddd90c2f6a74e4742fdfd3a768ca9059c7c5fe9cb8ae49e7eb21d17dfb0c"
+    },
+    "native_resolver.ResolverClient.__init__": {
+      "scope": "native_resolver-17",
+      "sha256": "496aab2a1d02927ae945446b391c84692dacd298ed9d1ac4a8dbaec5c07ee584"
+    },
+    "native_resolver.ResolverClient._call_once": {
+      "scope": "native_resolver-17",
+      "sha256": "8f5ccd7988864f0330a55c875379897f82dc00ebe07565d21e5bee4a6b04a47e"
+    },
+    "native_resolver.ResolverClient.answer": {
+      "scope": "native_resolver-17",
+      "sha256": "70fa57a1cd9857ac8f5e04a3cd3fcc48e88be87d223438a0c8b7b7979007639b"
+    },
+    "native_resolver.ResolverClient.call": {
+      "scope": "native_resolver-17",
+      "sha256": "6580e93beed959d1fda982fce20c9b5c92d4afe1752d21c926bad49b50b52965"
+    },
+    "native_resolver.ResolverClient.event": {
+      "scope": "native_resolver-17",
+      "sha256": "835ae3548b4c97ae0a45ad61d319b4797ac9cabf4200ebcf794e2ebb58ddd120"
+    },
+    "native_resolver.ResolverClient.mount": {
+      "scope": "native_resolver-17",
+      "sha256": "bd18547e4f07959cae787a3a4a870e645285eaea0d96e236889783b0e94459c5"
+    },
+    "native_resolver.ResolverConfig.load": {
+      "scope": "native_resolver-17",
+      "sha256": "b9e27102beb31d74839b45695a80caece50d768797141c0f1d87fa20961ceed4"
+    },
+    "native_resolver.ResolverHandler.handle": {
+      "scope": "native_resolver-17",
+      "sha256": "9413464e187be6f9d6a8d7ac76b23cc4ac8e6571bc6eb73139480ae1bf19407a"
+    },
+    "native_resolver.ResolverServer.__init__": {
+      "scope": "native_resolver-17",
+      "sha256": "8bc8a5e9beb60b4502ea5d793cdf4ea32ed7a360801ac9408a2d64524fc56d5e"
+    },
+    "native_resolver.ResolverServer._acquire_instance_lock": {
+      "scope": "native_resolver-17",
+      "sha256": "aa987dad73fd22be24b695ebe005b24d100be6779daef52fe4a93dce015907c4"
+    },
+    "native_resolver.ResolverServer._release_instance_lock": {
+      "scope": "native_resolver-17",
+      "sha256": "8d54df41bd926f491aaa6d150774b48152279283556f55b62d0032967e23f4a8"
+    },
+    "native_resolver.ResolverServer._remove_stale_socket": {
+      "scope": "native_resolver-17",
+      "sha256": "fc0e87571cfd33ba2076675dec87dcd7d43f7f667bf004f4ad2379e9f4fc890f"
+    },
+    "native_resolver.ResolverServer.server_close": {
+      "scope": "native_resolver-17",
+      "sha256": "fe172e1aed11f5cb6b05eee51dd310dc4494ec59eaee3cc4e7616a864a41c6bb"
+    },
+    "native_resolver.ResolverService.__init__": {
+      "scope": "native_resolver-17",
+      "sha256": "3a6d76f5085bc5e36736ccea5040003e8348a7baa9714489e9117d54569ee284"
+    },
+    "native_resolver.ResolverService._channel": {
+      "scope": "native_resolver-17",
+      "sha256": "d66b7bb51a58a9a8c8eb9bbc5d0a36f73bcee1a3bef446ed7b638f7974effeb8"
+    },
+    "native_resolver.ResolverService.dispatch": {
+      "scope": "native_resolver-17",
+      "sha256": "c1293992f042da416e685a86dfa5a6ec36917fed43f6a4b8953a9f3714b69373"
+    },
+    "native_resolver.ResolverService.mount": {
+      "scope": "native_resolver-17",
+      "sha256": "746f81d4aa946582f8c09715b363f49508126e1d6d9ee714072998095b509eaf"
+    },
+    "native_resolver.dispatch_loop": {
+      "scope": "native_resolver-17",
+      "sha256": "90238cfc967d25065639a54a1dad25ac8f90597fed2e3692485cfac04cce6f4a"
+    },
+    "native_resolver.event_decode": {
+      "scope": "native_resolver-17",
+      "sha256": "1bb41bb69014bdcc7c47775f873794875f5003c86e75d1da9f5d458c5b8dc298"
+    },
+    "native_resolver.main": {
+      "scope": "native_resolver-17",
+      "sha256": "7e72e8ac392ccf42c1b9d7b1556fc7f1c3adc828f8fd91d4127ce0649414de3c"
+    },
+    "native_resolver.peer_uid": {
+      "scope": "native_resolver-17",
+      "sha256": "787fcbe64355bbe5e74c01854d07723e24c62696326df1e5decbfb17cefc39b7"
+    },
+    "native_resolver.private_read": {
+      "scope": "native_resolver-17",
+      "sha256": "d46ff69c6d8c0cb2316ae0f995395cb3f5ac86cdd72b04f0584e02f88ee22b93"
+    },
+    "native_runner.CallbackPump.__init__": {
+      "scope": "native_runner-18",
+      "sha256": "e54cd8b9addcb94b5aa8c840435e43c5dab07a68b7a7395e20f54ec561149b0a"
+    },
+    "native_runner.CallbackPump._run": {
+      "scope": "native_runner-18",
+      "sha256": "370af5c1bf28bf29202d97d8bfb4699af457be3b802d0830ea90d90961fa24d0"
+    },
+    "native_runner.CallbackPump.flush": {
+      "scope": "native_runner-18",
+      "sha256": "462a09742d0255a5b8366ef606a74fdb26e5f300d5272fc0da35d1e24b20e6b0"
+    },
+    "native_runner.CallbackPump.start": {
+      "scope": "native_runner-18",
+      "sha256": "004a6feaae138b5c90d291ada07aab0a71661b328fb8a518ea03983e3742975c"
+    },
+    "native_runner.CallbackPump.stop": {
+      "scope": "native_runner-18",
+      "sha256": "61d64786687de750cda43bf18ad972786f2693a12366b0e46b5efbbb6b217f7c"
+    },
+    "native_runner.CallbackPump.wake": {
+      "scope": "native_runner-18",
+      "sha256": "5755f9844c64a615c8ba6de4603a0e670324e7c2dff59e72110f2d8e134d1794"
+    },
+    "native_runner.NativeRuntime.__init__": {
+      "scope": "native_runner-18",
+      "sha256": "a596b44333664735be133561a14967a6df3c49922dc480f001f99cf305fb1c1f"
+    },
+    "native_runner.NativeRuntime._answers": {
+      "scope": "native_runner-18",
+      "sha256": "990d90ba3ec017c32e7035a6cf251ec8c678fd4342d5a95c6878bebede159b28"
+    },
+    "native_runner.NativeRuntime._database": {
+      "scope": "native_runner-18",
+      "sha256": "e06f6a0af783a1eb989d45c06b0b9f9fca6605c2ce2b5145b26783d9d432bfe8"
+    },
+    "native_runner.NativeRuntime._dispatch": {
+      "scope": "native_runner-18",
+      "sha256": "571d979db0b363c69d7252117e1a5a104d7d69244d4398e32c0e05535a9923dc"
+    },
+    "native_runner.NativeRuntime._mount": {
+      "scope": "native_runner-18",
+      "sha256": "a25d3f238ce5b8e437e5f00c0de4688654eb77ced38c492f35cba454c6af7c1e"
+    },
+    "native_runner.NativeRuntime._renew_ticket": {
+      "scope": "native_runner-18",
+      "sha256": "726a1c29976a46e85c134be1ad7d50ed4f559205645a13cc72622cfeeda4f568"
+    },
+    "native_runner.NativeRuntime.run": {
+      "scope": "native_runner-18",
+      "sha256": "d5b66b974c3318db499af6a461af6cc75d326fe1a3b1f12c5cfa3403534d5799"
+    },
+    "native_runner.OutputCapture.__init__": {
+      "scope": "native_runner-18",
+      "sha256": "fbb08490d4b900590f873c0e29002e1452677a26331480a45e149d3cbdb8a4fb"
+    },
+    "native_runner.OutputCapture.append": {
+      "scope": "native_runner-18",
+      "sha256": "a947be1389e3acef6baa8516e898bab4f6272859bf26d5b93cfa3106ea1ccb47"
+    },
+    "native_runner.OutputCapture.close": {
+      "scope": "native_runner-18",
+      "sha256": "ccf629da9bcb5056a57149e528cd631a7c9b3343481f2d5a578f21a0f15d4dc4"
+    },
+    "native_runner._review_head_matches": {
+      "scope": "native_runner-18",
+      "sha256": "76f80777148d3848442d7999beaefdb96c4191f790f1f4f72996b398f9bffdd3"
+    },
+    "native_runner.claim_launch": {
+      "scope": "native_runner-18",
+      "sha256": "e6248d38967c9216be1e0b7c1a01c31310fab1af908160c878e2e5befd491ffa"
+    },
+    "native_runner.close_owned_rex": {
+      "scope": "native_runner-18",
+      "sha256": "6464c6f8d733e89a079c340e2b7b8e373fb7bcc5fa16062db7d337edc1fcdc61"
+    },
+    "native_runner.discard_owned_record": {
+      "scope": "native_runner-18",
+      "sha256": "e37ce616d13c7a748f402031b803a3b5bea33748b4d2792f14391413f45947ea"
+    },
+    "native_runner.main": {
+      "scope": "native_runner-18",
+      "sha256": "cf591f2889d2b2da34f569d87ff59ab17f9afa93c3ea520465e13f0be3cb5904"
+    },
+    "native_runner.policy_digest": {
+      "scope": "native_runner-18",
+      "sha256": "ba5f85d0afab0393a35a6262398a465700dae54c96e4e43b2869d07d215238fd"
+    },
+    "native_runner.read_request": {
+      "scope": "native_runner-18",
+      "sha256": "55dd136c63a3b0192c8e85bb0033a15198e216e4ea3330abaf46be20a88f3b71"
+    },
+    "native_runner.redacted_payload": {
+      "scope": "native_runner-18",
+      "sha256": "346b6a7e74f4be02801369aaedc7345c1c5331a4df7807b0cc1614a4abf2ae75"
+    },
+    "native_runner.registered_request": {
+      "scope": "native_runner-18",
+      "sha256": "1a24384dc0896d1ad035576d1ac4698de8337a3da46f7a1fddd3647a24021c83"
+    },
+    "native_runner.reject_early_launch": {
+      "scope": "native_runner-18",
+      "sha256": "a14fef636080113af7e530f42973451a025ce75fdb534800cf1818328a881918"
+    },
+    "native_runner.ticket_observation": {
+      "scope": "native_runner-18",
+      "sha256": "316e683aeb68659ede693df62b38d506db325c6bc13634e7be5edcd102163ac6"
+    },
+    "native_runner.validate_config": {
+      "scope": "native_runner-18",
+      "sha256": "a2bd30e960e53c7b3da226d2f17d1618c89c10007a76745e5835c38e3ad8c8b1"
+    },
+    "native_runner.validate_live_ticket": {
+      "scope": "native_runner-18",
+      "sha256": "5bbe9af5ef6b7618aea1e0b63f80f41fcf6daf5c7151aa8bbe99323cd1919763"
+    },
+    "native_runner.validate_ticket": {
+      "scope": "native_runner-18",
+      "sha256": "ded8fa8cdb89a737dec6951cac44a84d8d0a9fa6f44f9ae8f69eb518deba3a15"
+    },
+    "native_runner.write_request": {
+      "scope": "native_runner-18",
+      "sha256": "06be1f5cd24c502dc7938b3c588372c31f2df3a5b4b9eb8351914914ab5d7128"
+    },
+    "native_websocket.WebSocketStdioProcess.__init__": {
+      "scope": "native_websocket-19",
+      "sha256": "842cdbb9819015eca2210a61825258b8ddfdc223e63075453875a7e557b4a6b0"
+    },
+    "native_websocket.WebSocketStdioProcess._emit_text": {
+      "scope": "native_websocket-19",
+      "sha256": "278945de9c17a63a22348fcf902f681f14f2c259481143d964b158f785b92b43"
+    },
+    "native_websocket.WebSocketStdioProcess._handshake": {
+      "scope": "native_websocket-19",
+      "sha256": "77a953e129f1fd009539f6f00b6d28b61cbe19463f63b49650fa311a84dbf91d"
+    },
+    "native_websocket.WebSocketStdioProcess._handshake.receive_headers": {
+      "scope": "native_websocket-19",
+      "sha256": "ae0a725abcdd96becae101270df373ee841af0ec430edb13cdc8e94f912ce4cd"
+    },
+    "native_websocket.WebSocketStdioProcess._read_exact": {
+      "scope": "native_websocket-19",
+      "sha256": "03f9a30fff33a03c52a0fb5c8c5e22ab39056ad33b8087d648dde1d28c58bc3c"
+    },
+    "native_websocket.WebSocketStdioProcess._read_http_headers": {
+      "scope": "native_websocket-19",
+      "sha256": "f8cf8c1a768d0eda30cf2d4837b02de799e3a9241e82aa8da4bcb3000e002f7e"
+    },
+    "native_websocket.WebSocketStdioProcess._read_stderr": {
+      "scope": "native_websocket-19",
+      "sha256": "93ba3ab3b1b92859a735145628c9a2d2959871ba07531f40acd38089178f1255"
+    },
+    "native_websocket.WebSocketStdioProcess._read_websocket": {
+      "scope": "native_websocket-19",
+      "sha256": "6b63e3b8f8b1bf02f77d792442e160b1c585d53825ab8819fc518d49ef30f862"
+    },
+    "native_websocket.WebSocketStdioProcess._recv_frame": {
+      "scope": "native_websocket-19",
+      "sha256": "7e3f6161d07dfd3d1183f5097c30f9f105cfdf2ab1efa485b3245a122e012f42"
+    },
+    "native_websocket.WebSocketStdioProcess._send_close_frame": {
+      "scope": "native_websocket-19",
+      "sha256": "17be85e3b786e27a4601fd0e415e451c7ff419d8527e0c2e0e0693855524e488"
+    },
+    "native_websocket.WebSocketStdioProcess._send_frame": {
+      "scope": "native_websocket-19",
+      "sha256": "d4be12b91601e9c121d22b058ec70af98c40f743896d730f4f5bfd18a61bcf42"
+    },
+    "native_websocket.WebSocketStdioProcess._write_bytes": {
+      "scope": "native_websocket-19",
+      "sha256": "13816a66528641e1dec31373264a10747b16d1178b2828e9505e2ea244253ec7"
+    },
+    "native_websocket.WebSocketStdioProcess.close": {
+      "scope": "native_websocket-19",
+      "sha256": "b7fc0b70de86986677cc84d4f28505f3db369c6397293e161ded805a3654f572"
+    },
+    "native_websocket.WebSocketStdioProcess.read": {
+      "scope": "native_websocket-19",
+      "sha256": "dcc393bb6dba2844f172199f950cf127e1b0ddc88a391ba9fe4aa9ec5ace5115"
+    },
+    "native_websocket.WebSocketStdioProcess.send": {
+      "scope": "native_websocket-19",
+      "sha256": "89037452ceff1a60462174a61c040159987232a40cc4ed916f14b3bfe9f3d7da"
+    },
+    "provider_events._base": {
+      "scope": "provider_events-20",
+      "sha256": "76ceb0b3e291a2941cb4e61424ddc7fc5201b61af731d203fcef4f267e5ca431"
+    },
+    "provider_events._content": {
+      "scope": "provider_events-20",
+      "sha256": "fb95629bcfa854b8b389817564a36bba746838c218931cbc69dbd4221869107c"
+    },
+    "provider_events._question": {
+      "scope": "provider_events-20",
+      "sha256": "4ce89fba903019ca9c33535416733dbd8dcd223584206e13e41f75faf4035160"
+    },
+    "provider_events._str": {
+      "scope": "provider_events-20",
+      "sha256": "809bc57b1e852deccd883fe5a770c1df3dcee16a94adfecac6e9d6572b29eec3"
+    },
+    "provider_events.callback_filter": {
+      "scope": "provider_events-20",
+      "sha256": "999deed0917e5f180acedfd0190565ae037906a173607cf7e9121b2d150f04d2"
+    },
+    "provider_events.parse_event": {
+      "scope": "provider_events-20",
+      "sha256": "4cc6e7e893a040f74bb93fa8098db21dcd24144050f58f08870f70e5a5a056cb"
+    },
+    "provider_events.usage_evidence": {
+      "scope": "provider_events-20",
+      "sha256": "8617f218638c5db3da95035e57bd839c7205cd56c4a3b18238d7625cc4a6802f"
+    },
+    "provider_events.usage_evidence.remaining": {
+      "scope": "provider_events-20",
+      "sha256": "0cd056a7eb04206fcf20ae396491aa3cf96c3debf9f06114c737dedce3ad756c"
+    },
+    "qualify_runtime.canonical_digest": {
+      "scope": "qualify_runtime-21",
+      "sha256": "d536d115d87ea4646365a38a5c81806b4026f9f7b2a94c9f9ab44973e23f6a26"
+    },
+    "qualify_runtime.capture": {
+      "scope": "qualify_runtime-21",
+      "sha256": "233e47191a89620cd784db60b06e3f39f25d033694d4fdf628cad013222fea49"
+    },
+    "qualify_runtime.capture_daemon_readonly": {
+      "scope": "qualify_runtime-21",
+      "sha256": "a8466332da04f8ebcd551abe00a7ff6e7af1e1d391ca857a0a39c3a1b2311d1e"
+    },
+    "qualify_runtime.capture_daemon_readonly.rpc": {
+      "scope": "qualify_runtime-21",
+      "sha256": "1043b7b1a4fe03d0bb23e6606bacbbe534858465aac6b1c8e828b9e6f711c1ea"
+    },
+    "qualify_runtime.capture_daemon_readonly.snapshot": {
+      "scope": "qualify_runtime-21",
+      "sha256": "f04ea1e7da723f1cf2c90c864710e7f30262d7ad78b559bdde8b205ba7606053"
+    },
+    "qualify_runtime.evidence_findings": {
+      "scope": "qualify_runtime-21",
+      "sha256": "2f58ddf18c960917bee39926ed331857fb80bccbaf52903f2caf3e230448770f"
+    },
+    "qualify_runtime.evidence_fingerprint": {
+      "scope": "qualify_runtime-21",
+      "sha256": "ae1de84869b82ba9033474a671ecdf0ef6dc5a1d912d99f376d58263c2c661b5"
+    },
+    "qualify_runtime.first_line": {
+      "scope": "qualify_runtime-21",
+      "sha256": "1c592182cccc632b104d721c3fa16142fa8e9ebc083fc40d9eab0d63feaf057c"
+    },
+    "qualify_runtime.historical_envelopes": {
+      "scope": "qualify_runtime-21",
+      "sha256": "50afcba75f8c8ca9a4d99e78cb071db8b6a170392574d4132c67fbf9590a5bdd"
+    },
+    "qualify_runtime.init_config": {
+      "scope": "qualify_runtime-21",
+      "sha256": "852a7d6edefc91f6ae709cc8bb43409e39880c649d3c268e785acb7124875f73"
+    },
+    "qualify_runtime.load_json": {
+      "scope": "qualify_runtime-21",
+      "sha256": "2b06b582c110876d27cf946cd03911c964fd78228081c9cbeb48b306b7c9616f"
+    },
+    "qualify_runtime.main": {
+      "scope": "qualify_runtime-21",
+      "sha256": "2c0890c5cfadce811a7d9da09378ed0a7e396e1a5fe91a22e1ff69f856ecb26b"
+    },
+    "qualify_runtime.refusal_reason": {
+      "scope": "qualify_runtime-21",
+      "sha256": "55ae8e9e98f037685ef1ac56a1c6c326db2bf4202ffd2ec51fc05ce9e10e722b"
+    },
+    "qualify_runtime.run_metadata": {
+      "scope": "qualify_runtime-21",
+      "sha256": "21bef3f3015f22f7363ff03fe123316b24bc4d20ed8ba8cfb8b1ec8f70ea4a6a"
+    },
+    "qualify_runtime.schema_generations": {
+      "scope": "qualify_runtime-21",
+      "sha256": "2d1462e6c9ec78f48bfa001ecea150d9e93cdb9cf72a4d3871a8f4014900f2b1"
+    },
+    "qualify_runtime.sha256": {
+      "scope": "qualify_runtime-21",
+      "sha256": "b9d191bc0c54f5686e3c8ef2d69c1dd51a538887f1a11834ab0a8ef47c769d1f"
+    },
+    "qualify_runtime.tree_digest": {
+      "scope": "qualify_runtime-21",
+      "sha256": "5639a907761e83335957d30acfecc3a93ecc04d7786acb0b5688cb584fa2ee1f"
+    },
+    "rex_run.NeedsInputError.__init__": {
+      "scope": "rex_run-22",
+      "sha256": "7bfb331f4f726b23e10767a229459ec658fed0edd0a472808e0580f674e8e57d"
+    },
+    "rex_run._record_trust": {
+      "scope": "rex_run-22",
+      "sha256": "cb2cb6635268eb04d1f377816d605106e510cd07378859267c3abd28ec2110ff"
+    },
+    "rex_run.checkout": {
+      "scope": "rex_run-22",
+      "sha256": "86b27fb1e1baed90dd036123c79bb138044b1c70ea324d7c2b34aa0b7c5d6c1f"
+    },
+    "rex_run.compose_project": {
+      "scope": "rex_run-22",
+      "sha256": "45992baef126483521f25795c829b7945b2992779de01c7ed8d149ec31e53b10"
+    },
+    "rex_run.config_dir": {
+      "scope": "rex_run-22",
+      "sha256": "d71a1b12b50d269e1dde1edb717dd27124c2bdde919d15ccbcf8c48476c19de6"
+    },
+    "rex_run.config_lock": {
+      "scope": "rex_run-22",
+      "sha256": "49d9f785464ba62ee4c30c3b99e4ea4c2731e082d8627184f3a3d2d9b2350623"
+    },
+    "rex_run.directory": {
+      "scope": "rex_run-22",
+      "sha256": "0e37e279a0e78a214df53562c7934d56a654ec419c7e9871435d3a6111465242"
+    },
+    "rex_run.env_blocks": {
+      "scope": "rex_run-22",
+      "sha256": "94ff0d08f8d50e1a2bd07524f7abc9f83edbf23cf2428eeaa2df46d159aa0abb"
+    },
+    "rex_run.git": {
+      "scope": "rex_run-22",
+      "sha256": "e38385025444866b3e42d65ba37b3e3f68fc11bc3aa1a78ab28cdadc608b1f4a"
+    },
+    "rex_run.git_config": {
+      "scope": "rex_run-22",
+      "sha256": "68fe184c9032fbcc7ee3fddc8aa90aed798a93eba9cdb2359c9cd466e0bfd056"
+    },
+    "rex_run.git_dirs": {
+      "scope": "rex_run-22",
+      "sha256": "cf7f7aa7de14fbebd9493e59defc33ed3cc9cb2ed011729111d7549e105744f3"
+    },
+    "rex_run.is_main_checkout": {
+      "scope": "rex_run-22",
+      "sha256": "6a931a8c5b3b01682ed639d2f00c570d97f9df2a286960ecae211b44f3d2d5ba"
+    },
+    "rex_run.is_utf8": {
+      "scope": "rex_run-22",
+      "sha256": "742eefc176d5b0934db4023dcb99c11ea1d92da0b032bb949886d7a722d9ffd6"
+    },
+    "rex_run.launch_native": {
+      "scope": "rex_run-22",
+      "sha256": "5aab755e4fb721ed62a06191e656baca22440c15b3a2f075ed87577083cf3e3e"
+    },
+    "rex_run.launch_script": {
+      "scope": "rex_run-22",
+      "sha256": "8e29db203a7a6890fa8bc7b70e7e51ccd2a0726a7fa47fa55438079e57426881"
+    },
+    "rex_run.main": {
+      "scope": "rex_run-22",
+      "sha256": "137d588b7cd70c42037194ee86be6c3ce9c78c8a525a0d1822fc476b45e8be2a"
+    },
+    "rex_run.model_for": {
+      "scope": "rex_run-22",
+      "sha256": "16cda0cc056af996dd08534e42193cb0c46b0b493460bad34a0b73c4eabbe32f"
+    },
+    "rex_run.open_tab": {
+      "scope": "rex_run-22",
+      "sha256": "5fbbeb16f7154c2ad4b584c4e32120e66e5586846804cd81871b9e01aef37f1d"
+    },
+    "rex_run.pre_trust": {
+      "scope": "rex_run-22",
+      "sha256": "5869718bc073a7aaedcd803febfc13298b496e5fe26ae09cd12032b6514a544f"
+    },
+    "rex_run.prepare_write_roots": {
+      "scope": "rex_run-22",
+      "sha256": "d5a7b4394dd918ff6d7eca859a2e5cb94ee6e8a75bc189d7a4a40a9ffa332f53"
+    },
+    "rex_run.rebalance": {
+      "scope": "rex_run-22",
+      "sha256": "32e0e2e09cfbf9e400391188ec4102c0d94af1ec28e5db1d87c89a57cd791d02"
+    },
+    "rex_run.record_run": {
+      "scope": "rex_run-22",
+      "sha256": "2f3cbf15449d188c2e7db8d2f030f831be34d8e6622a14251e7dc76de1f6139d"
+    },
+    "rex_run.require_accepted": {
+      "scope": "rex_run-22",
+      "sha256": "9ab4badb75793acc1592a58f9268ce245c3f5fdbeb82c01674893d217fb944ea"
+    },
+    "rex_run.require_sandbox": {
+      "scope": "rex_run-22",
+      "sha256": "1d1d3a2aec3db8dbcd32fe21e249c54897b0855994886444f32ca10b75dbea6e"
+    },
+    "rex_run.rev_parse_paths": {
+      "scope": "rex_run-22",
+      "sha256": "49a0b4eef986b9af38e1afb24d4a2dd67669892a21742ae85098c168bf3f49dd"
+    },
+    "rex_run.review_number": {
+      "scope": "rex_run-22",
+      "sha256": "d80caecd67dbddb05d34a441dc79606873ab7f421d49378e90013cb4d1cb9f5a"
+    },
+    "rex_run.tab_label": {
+      "scope": "rex_run-22",
+      "sha256": "66be79e2a80d7691306da66da671782039a8fee16fdfe3820f942b593453ecd1"
+    },
+    "rex_run.unsafe_root": {
+      "scope": "rex_run-22",
+      "sha256": "51b95d4d647e95cde8449845a0ad4ffc842ceb895635a0d760b14ce618b37ea8"
+    },
+    "run_controller.ControllerStore._initialize": {
+      "scope": "run_controller-23",
+      "sha256": "4a9545c40a103f0968fab1686775753d9eee526cdf282ae4915aca286b0cc778"
+    },
+    "run_controller.ControllerStore._pending": {
+      "scope": "run_controller-23",
+      "sha256": "57ac0d91cb1738acac0dedd7f038b1f9e086f5b15d5a9692f0f8685351deacab"
+    },
+    "run_controller.ControllerStore._question_metadata": {
+      "scope": "run_controller-23",
+      "sha256": "0e3b00ad36a1f4fb9b6af963f921538a90fedc64a44152e67b4d85f4f1edf1e2"
+    },
+    "run_controller.ControllerStore._resume_dependency_turn": {
+      "scope": "run_controller-23",
+      "sha256": "c5beb1374645e519127383f3a2f9cb3d5da3a1d667aca68689e25fb77678843b"
+    },
+    "run_controller.ControllerStore._terminal_row": {
+      "scope": "run_controller-23",
+      "sha256": "8fffd29882d46c9d74924849019b5753d1b2b5f0da6fb49177f91c07ee030e65"
+    },
+    "run_controller.ControllerStore.abort_bootstrap": {
+      "scope": "run_controller-23",
+      "sha256": "3efa2b2a1a2fbbf67a795ec168dd8c26db6c4734f60df987254592f5e9814270"
+    },
+    "run_controller.ControllerStore.attach": {
+      "scope": "run_controller-23",
+      "sha256": "d3921a691a2b49397cf5e51101cbcfcfa6c2bf091be78d3a3ce3fe105df6c934"
+    },
+    "run_controller.ControllerStore.claim_bootstrap": {
+      "scope": "run_controller-23",
+      "sha256": "da3b84dd7c01b5bcf64c85ac5720441943bb75132089d19289a32e2d9786cbe9"
+    },
+    "run_controller.ControllerStore.claim_native_answers": {
+      "scope": "run_controller-23",
+      "sha256": "9cb40ad277a6d3036591b5465c3d518a735c5bf4545d52f2926018665d44ab1f"
+    },
+    "run_controller.ControllerStore.cleanup": {
+      "scope": "run_controller-23",
+      "sha256": "676d40809ca9e8b121e4059dc8da8797340a144444558b536857c9012a8dca28"
+    },
+    "run_controller.ControllerStore.cleanup_bootstrap": {
+      "scope": "run_controller-23",
+      "sha256": "a813ad27b41d0c98562c266133c0494fc32d8cd465570542a12b37c60f5ea1fb"
+    },
+    "run_controller.ControllerStore.close_model_authority": {
+      "scope": "run_controller-23",
+      "sha256": "43a9ede04c4e8db052887a6698b4b999c07d5d918f7facf0f0fd5bae832739a1"
+    },
+    "run_controller.ControllerStore.completed": {
+      "scope": "run_controller-23",
+      "sha256": "a9a922ebd0dbe3483bffabeb1ca9bcb078baf44088fb949154594eff59ae215f"
+    },
+    "run_controller.ControllerStore.controller_failure": {
+      "scope": "run_controller-23",
+      "sha256": "4f654dcfe404b7e118b53498b1e4e9985dde3c09086b0c466087b52d914b26bf"
+    },
+    "run_controller.ControllerStore.dependency": {
+      "scope": "run_controller-23",
+      "sha256": "532f809c301d5fe2679fe8e94f9452f0977ccef308766fe963457e80020a3247"
+    },
+    "run_controller.ControllerStore.dispatch": {
+      "scope": "run_controller-23",
+      "sha256": "e6ead737efadc7e1ef28c65fda7e7eee4a75a01212afa5959219c3909652956e"
+    },
+    "run_controller.ControllerStore.event": {
+      "scope": "run_controller-23",
+      "sha256": "fcad6f73346ed939800d5f54325bc53054bf4e25a9ecb4aa0f414771cab85647"
+    },
+    "run_controller.ControllerStore.mark_release_started": {
+      "scope": "run_controller-23",
+      "sha256": "a058bd979f91d164d8cd10626ef235913698ab62b486257ceaeea7cc52cfc866"
+    },
+    "run_controller.ControllerStore.native_answer_receipt": {
+      "scope": "run_controller-23",
+      "sha256": "eafb29b9fa95e466d2401368cd26c2a5f0dbb578d7279ca7a69edba12ea45c78"
+    },
+    "run_controller.ControllerStore.queue_native_answer": {
+      "scope": "run_controller-23",
+      "sha256": "e32504eb5d661acaf0b1f4dfff0fb83fa42a8481292533cdc86d8462242df189"
+    },
+    "run_controller.ControllerStore.queue_native_answer.record": {
+      "scope": "run_controller-23",
+      "sha256": "77106fb1bab33af255053ba27bfa509b3d25ffcbb25efa4da5351c31d12d12de"
+    },
+    "run_controller.ControllerStore.queue_native_answer.replay": {
+      "scope": "run_controller-23",
+      "sha256": "5b7fe6e81112fdd5e05a343e38c370efdfab7f1eeebbaef831f04d4b7ca2537c"
+    },
+    "run_controller.ControllerStore.receive": {
+      "scope": "run_controller-23",
+      "sha256": "e6cd01a4d39d771973134b422ba0413aafd102abaeb23cd1dd41e61453660a4d"
+    },
+    "run_controller.ControllerStore.record_serving": {
+      "scope": "run_controller-23",
+      "sha256": "5df41aad87bfff8ef6f5c6984a898236cf0c271b7a6f0eae4b9056e1dc95ee5e"
+    },
+    "run_controller.ControllerStore.ticket_needs_reverification": {
+      "scope": "run_controller-23",
+      "sha256": "4bfc2bd875db22a614e4a5f8751e1e584400f3aeb161d886bfbc4dcc724d7567"
+    },
+    "run_controller.LeaseHeartbeat.__init__": {
+      "scope": "run_controller-23",
+      "sha256": "05129572250b306fba05489bd97dfd2f40737e7a50fd0e3d93739b798a46cf7c"
+    },
+    "run_controller.LeaseHeartbeat.start": {
+      "scope": "run_controller-23",
+      "sha256": "4b6fe00d39c3ad8768965f22296c6aa6de9bc98b8122a595c74cdda79e42629d"
+    },
+    "run_controller.LeaseHeartbeat.start.loop": {
+      "scope": "run_controller-23",
+      "sha256": "bc00337e4dcf71e152fc9001ed16d06378f88dab37645441fcffa41d7834e689"
+    },
+    "run_controller.LeaseHeartbeat.stop": {
+      "scope": "run_controller-23",
+      "sha256": "1f5ad86806dc442cff86be129b18135e25008d3d822427ee6ef9b3d1b3e4315e"
+    },
+    "run_controller.LeaseHeartbeat.tick": {
+      "scope": "run_controller-23",
+      "sha256": "980f96a173b3c65e69528b5c56f9c46e2472396ea32a3ec862fdbf99b3782764"
+    },
+    "run_controller.Provider.halt": {
+      "scope": "run_controller-23",
+      "sha256": "987068899a74a47dabb47d052599571d222708ec997bb06ef77ea903f491c682"
+    },
+    "run_controller.Provider.open_idle": {
+      "scope": "run_controller-23",
+      "sha256": "495e0d1894abfaa6d8f379fd900a24b569d37b4d045316f40458a5132e047699"
+    },
+    "run_controller.Provider.reconnect": {
+      "scope": "run_controller-23",
+      "sha256": "9d017f41f2187013c0eaeb05f1e55b1b5653aae22634a688560e0e53491cc9b4"
+    },
+    "run_controller.Provider.release_turn": {
+      "scope": "run_controller-23",
+      "sha256": "394ae3662ca22c89ba65b639605a81865db1b12a10a1f64c9071081f2055995c"
+    },
+    "run_controller.Provider.reserve_turn": {
+      "scope": "run_controller-23",
+      "sha256": "69e9382b92dca4ba9984f3ec9aa1b76a8548583a7f84dc66ffed90e64e22a3ca"
+    },
+    "run_controller.RunController.__init__": {
+      "scope": "run_controller-23",
+      "sha256": "5b83d5157d8787008fd60efd09aa9608356775a697f44c6e6c6782554eff711e"
+    },
+    "run_controller.RunController._halt": {
+      "scope": "run_controller-23",
+      "sha256": "bc37ac87ef4679e62f824fb61deee9370d1a4ae4e56f5d49e68af0dc36d2359d"
+    },
+    "run_controller.RunController.recover": {
+      "scope": "run_controller-23",
+      "sha256": "4addc3cf1301e87e3728765c4b1e79e2b15d5a0e96bade17313f5b9c89194f29"
+    },
+    "run_controller.RunController.start": {
+      "scope": "run_controller-23",
+      "sha256": "4354c1a4c98065021ddaaad65c3f9c674a51b1db300fd8cd3a674b2eeaf31430"
+    },
+    "run_controller.RunController.stop": {
+      "scope": "run_controller-23",
+      "sha256": "c1a613b8033e72e8815e85bf2e52d26e1394b9cd59b6ab385a18a55bb15fa308"
+    },
+    "run_records.RunRecord.controller_owned": {
+      "scope": "run_records-24",
+      "sha256": "29b48936b0a700e8ea6573cecf59d2618978a19895688737422897dd836e839e"
+    },
+    "run_records.load_records": {
+      "scope": "run_records-24",
+      "sha256": "83f5baae1ed3fd1d7a185578a240a7bdbf1cdeeecaee690a47c4e39905580f5d"
+    },
+    "run_records.record_path": {
+      "scope": "run_records-24",
+      "sha256": "6c49b76071314968bc6affbcf71f3cb8fa6173c74ea6be83f7c681baa1e482ce"
+    },
+    "run_records.save_record": {
+      "scope": "run_records-24",
+      "sha256": "5dd20308ee1afe87ceb9f883ce0794e6b951029523def952d2f65461100486f5"
+    },
+    "run_sandbox.Checkout.folded_imports": {
+      "scope": "run_sandbox-25",
+      "sha256": "e3ece5b192048ddc5b933b869228fbddac0343bb4219d66c2c13dd618dd9c653"
+    },
+    "run_sandbox.Checkout.git": {
+      "scope": "run_sandbox-25",
+      "sha256": "1282aa632a4f57f6af829bd1592128574602260016944a731364a1d48260f65a"
+    },
+    "run_sandbox.WriteRoots.exported": {
+      "scope": "run_sandbox-25",
+      "sha256": "860da595dd38fe083b98825fc9f1116eb0e735259d957ae3ad4f95c635416d74"
+    },
+    "run_sandbox.WriteRoots.paths": {
+      "scope": "run_sandbox-25",
+      "sha256": "5c200b1fb894656ba565fc87249cb6e408032fb0fa467e8e44264f08749eb4dc"
+    },
+    "run_sandbox._Restore.__init__": {
+      "scope": "run_sandbox-25",
+      "sha256": "af3e12f65d3ca77181ce9a8089f6e4cf7332ff85ce888b97c930a96d167b48bf"
+    },
+    "run_sandbox._Restore._compared": {
+      "scope": "run_sandbox-25",
+      "sha256": "34a87ef7839d94b971712a0391161af01dc68a172630f5c7bb6d4b2cef43c117"
+    },
+    "run_sandbox._Restore._gone": {
+      "scope": "run_sandbox-25",
+      "sha256": "a341ef9a7b8e4ea2a2bd76426d0773dddcbbff10ebcede2ce0b750c69d21464d"
+    },
+    "run_sandbox._Restore._left_alone": {
+      "scope": "run_sandbox-25",
+      "sha256": "41d18cfc8ced1727ae661eea0cc4ea1790e2788c6b1b6c114fa9a1e717764800"
+    },
+    "run_sandbox._Restore._log": {
+      "scope": "run_sandbox-25",
+      "sha256": "139e78f187fc4a5bb7b2206014f47a4aeaaca9eabb5ea363ae103b7b84d68ead"
+    },
+    "run_sandbox._Restore._note_pending": {
+      "scope": "run_sandbox-25",
+      "sha256": "3ad2bc25340ab4471f4a5513e87d749f5de1ce690ca18a7a96d7a563631cb0c3"
+    },
+    "run_sandbox._Restore._noting": {
+      "scope": "run_sandbox-25",
+      "sha256": "f6e141799203519bad9006ad2635bdd3fd4e2a58c3430d0d523ee810a85138ba"
+    },
+    "run_sandbox._Restore._put": {
+      "scope": "run_sandbox-25",
+      "sha256": "bcef880c12ef0e38369767fba42cb11e2c31883fd25e2561b4901dcb49ca9015"
+    },
+    "run_sandbox._Restore._put_all": {
+      "scope": "run_sandbox-25",
+      "sha256": "0053305d4aff01db6953ad55841ed640d075078f65212960767aeea02fac2eda"
+    },
+    "run_sandbox._Restore._take": {
+      "scope": "run_sandbox-25",
+      "sha256": "0cf7fe110b84207101539e2c42446324c3452fb0194618a94d20bc7839a4eac5"
+    },
+    "run_sandbox._Restore._wanted": {
+      "scope": "run_sandbox-25",
+      "sha256": "142b4163ea6b6687d2489b61a02eee2f4bc452042b109bf4038004796c8eaa21"
+    },
+    "run_sandbox._Restore.run": {
+      "scope": "run_sandbox-25",
+      "sha256": "6ca12272f8fd852fed3884cb9642d20752000ca2ec4b4ff364cd34db8abb5afa"
+    },
+    "run_sandbox._above": {
+      "scope": "run_sandbox-25",
+      "sha256": "9613d239c91599acb7037fb0c127fa86bc3e22668835c57754b8d523b2eef901"
+    },
+    "run_sandbox._allow_owner": {
+      "scope": "run_sandbox-25",
+      "sha256": "71d83999c5af0351e2e3dd5d9083406dc88c50f29f4026c50920d1b9fbeb7b59"
+    },
+    "run_sandbox._base_commit": {
+      "scope": "run_sandbox-25",
+      "sha256": "c0de15d455fc77e30c5d5e9e74d9b9d674e0a09672ac05570fcbef4cf4bf6aab"
+    },
+    "run_sandbox._blob": {
+      "scope": "run_sandbox-25",
+      "sha256": "0aa2e84b5c2a7a8091d1885f3ab1b4f8e7781d182cfca14ac5e1a97a8f6e85ab"
+    },
+    "run_sandbox._changed": {
+      "scope": "run_sandbox-25",
+      "sha256": "2fe9a89b3c64935d376b15d5ae19cb1303ef205de421fe26058728757b089622"
+    },
+    "run_sandbox._commit": {
+      "scope": "run_sandbox-25",
+      "sha256": "e507012693c47720dea8665db2540159564a6b9573264f57b16caf8f990d7d68"
+    },
+    "run_sandbox._committed": {
+      "scope": "run_sandbox-25",
+      "sha256": "c885cc58fd416a5a787a331f95715eb2df37f930c0ed01dd22f62e483649f6e7"
+    },
+    "run_sandbox._config_dirs": {
+      "scope": "run_sandbox-25",
+      "sha256": "8d3a47d70b573be542a6abeeb57edad0a3b5386db9388c223acbd02f78a8ec4d"
+    },
+    "run_sandbox._create": {
+      "scope": "run_sandbox-25",
+      "sha256": "ae5e2da00b0d74285b951a59e8218a80871396b1a6d60f4545701e3b172046b5"
+    },
+    "run_sandbox._denied": {
+      "scope": "run_sandbox-25",
+      "sha256": "e0edfb8a7b59acd49b2ff8b48291c2b4b91da475f50d693b98208a098cd0e67c"
+    },
+    "run_sandbox._differing": {
+      "scope": "run_sandbox-25",
+      "sha256": "c7bfcba88f26cda725c21bba369c60ba4c64d0c1e0735baa339b2f82fa2986d1"
+    },
+    "run_sandbox._directory": {
+      "scope": "run_sandbox-25",
+      "sha256": "400bac17a6f420345411f060d4be2571801a8e21bf16ffb2b0fee5d3bcd5aa4c"
+    },
+    "run_sandbox._discard_scratch": {
+      "scope": "run_sandbox-25",
+      "sha256": "e6e5ae081a69191a13b0af8e1ad98517bd80a1e4512816300bb6115dd7b04eeb"
+    },
+    "run_sandbox._disk_entry": {
+      "scope": "run_sandbox-25",
+      "sha256": "9d6faf05b4efe620b511b1a0547a7548fe95c17d3f0684410ccc93d977423a17"
+    },
+    "run_sandbox._follow": {
+      "scope": "run_sandbox-25",
+      "sha256": "9beecf8b2322e932fd883c7a91e84d5e8e49e3e997c971feb882f126081e3a0f"
+    },
+    "run_sandbox._from_environment": {
+      "scope": "run_sandbox-25",
+      "sha256": "cbb1621c14c7b6454479064c31010a0fe7a03a416d3fd95b24aea1c800635ec5"
+    },
+    "run_sandbox._git_code": {
+      "scope": "run_sandbox-25",
+      "sha256": "fd94e0cd40ef6a5025f7154627516426c426908084b945ef99f145e382a06f36"
+    },
+    "run_sandbox._git_environment": {
+      "scope": "run_sandbox-25",
+      "sha256": "064e96927064981ffa908fb642922701706745a6f4afc817d2f7d9d7146d85d2"
+    },
+    "run_sandbox._git_writes": {
+      "scope": "run_sandbox-25",
+      "sha256": "5dee46611e5f001da16c02c200fe2d14e33b55a90a157d532f1435234e5fc392"
+    },
+    "run_sandbox._import_paths": {
+      "scope": "run_sandbox-25",
+      "sha256": "cce34d9514f788a2914c496e2066256d5b59f20dddb5e9fb4c1a95cdc889e069"
+    },
+    "run_sandbox._import_target": {
+      "scope": "run_sandbox-25",
+      "sha256": "cd87638da7bf6535c8140b068f4d73f58fc50cae614784f2ccdc5493c23fe1ee"
+    },
+    "run_sandbox._installed_tool_dirs": {
+      "scope": "run_sandbox-25",
+      "sha256": "3360da9bd82b5c21b08bd463625ed06e0a72102308d6bc710e61c8d31ec220ad"
+    },
+    "run_sandbox._instruction_globs": {
+      "scope": "run_sandbox-25",
+      "sha256": "e9e81e9c30325d1f6aa1bbb55134b16fd8987be124bbe7002305a15399d42189"
+    },
+    "run_sandbox._instructions": {
+      "scope": "run_sandbox-25",
+      "sha256": "d5b8338aaba17e84f81bdc76da73a4e92dd64efc2cc62cdaf0419eccac9e4d7d"
+    },
+    "run_sandbox._is_absent": {
+      "scope": "run_sandbox-25",
+      "sha256": "2316ce8230e793e3df7d5d72f399c2cbd37705493e5fc4ef2c99570fbac3e3cf"
+    },
+    "run_sandbox._is_finder_file": {
+      "scope": "run_sandbox-25",
+      "sha256": "64d62b7bc409bc9aded6bdc837e5f550310f443dc047b9be36bfa2c2cdf9cd69"
+    },
+    "run_sandbox._is_instructions": {
+      "scope": "run_sandbox-25",
+      "sha256": "e1cc6ab11f726f2af289c752fe69290cfda09b033d861c50a57f405e1384dadf"
+    },
+    "run_sandbox._is_link": {
+      "scope": "run_sandbox-25",
+      "sha256": "a69e605ee921dda8049429dadba71aed08c8468e98fe4be01b42f98ede6aa1cd"
+    },
+    "run_sandbox._is_linked": {
+      "scope": "run_sandbox-25",
+      "sha256": "097ed588ad528942fe8e6ee313f1444a8334163f447b415c16d7f5e637111dd7"
+    },
+    "run_sandbox._is_materialized": {
+      "scope": "run_sandbox-25",
+      "sha256": "07dc5873e3993fee1cbb2978f8b9639a2d6e25b7194c870687e37dab280ec730"
+    },
+    "run_sandbox._leaves": {
+      "scope": "run_sandbox-25",
+      "sha256": "90caf10ab15cf37f9fea17587b81d720f24b978471aa98698b68b1869f6337a4"
+    },
+    "run_sandbox._listing": {
+      "scope": "run_sandbox-25",
+      "sha256": "e158e74bac2dbd8c92182e271e979a74c960f367d5c930d6881f6c65360703ed"
+    },
+    "run_sandbox._load_spec": {
+      "scope": "run_sandbox-25",
+      "sha256": "f38a8ad07b205257d9c683acb281667968f3950de3b3962118fe052271f55682"
+    },
+    "run_sandbox._mode": {
+      "scope": "run_sandbox-25",
+      "sha256": "ce3013d04c789dca150e7110b8e1dfb05a4a0b3db27908971fe63027a26679d1"
+    },
+    "run_sandbox._on_disk": {
+      "scope": "run_sandbox-25",
+      "sha256": "ffc2f82529aa73acdfa02824e1e2404d3a61bdcc710ef3b689b44b874ad69d94"
+    },
+    "run_sandbox._open_directory": {
+      "scope": "run_sandbox-25",
+      "sha256": "e78d5e677c2ca798dafdc5e8884faf235da53ce5097ba3ab2cb5cc5f921c81df"
+    },
+    "run_sandbox._quarantine": {
+      "scope": "run_sandbox-25",
+      "sha256": "517c0924bf277e19f2929bab6cb09688b66317a73841665f281e244730f436ec"
+    },
+    "run_sandbox._read_git": {
+      "scope": "run_sandbox-25",
+      "sha256": "4d171f5aa3cfb99607b0fc604d010d60c91bd4777c4dec76650936f9ce2c0671"
+    },
+    "run_sandbox._record": {
+      "scope": "run_sandbox-25",
+      "sha256": "a9ac8b12cdc93de1910c4dea49f8d6a2ccba176fe4e55d2c5bd427234d04fa69"
+    },
+    "run_sandbox._remove_empty": {
+      "scope": "run_sandbox-25",
+      "sha256": "bb60d8b4bd899667087c7a0fe6a4f0b1f4a026340a72a599f99fafa25c5f6595"
+    },
+    "run_sandbox._restores": {
+      "scope": "run_sandbox-25",
+      "sha256": "981dd0818de0fbf03265e0bf6e7c2a6df8733e24c53be8b9c98b8c417318ef76"
+    },
+    "run_sandbox._reverted_file": {
+      "scope": "run_sandbox-25",
+      "sha256": "a7358d8a5e7fe63d898129ee9b65d631762c04b4500749ba8c93823567181eaf"
+    },
+    "run_sandbox._run_settings": {
+      "scope": "run_sandbox-25",
+      "sha256": "d1754c615322ddb8f380f81032a6fe68fc9a2cf59cc16fac6bd3b162e509d74b"
+    },
+    "run_sandbox._shared_temp_dirs": {
+      "scope": "run_sandbox-25",
+      "sha256": "48bab106ebc687fe166523cae41854d54daa0fcc63ec2bf83163ccdb73e12260"
+    },
+    "run_sandbox._spelled": {
+      "scope": "run_sandbox-25",
+      "sha256": "ebcf4c892b1a0a9899ed710a9c8759cbe0c27a359381ca1ebc1f20cca4bccc70"
+    },
+    "run_sandbox._target": {
+      "scope": "run_sandbox-25",
+      "sha256": "27a0281eb9dafd396e0a746e3af86eec646bcbd0a9d93364a7f71b427bd10f70"
+    },
+    "run_sandbox._tool_environment": {
+      "scope": "run_sandbox-25",
+      "sha256": "6db9ea89bc14d35f38e7d41557f731db3a5e668806ba0653e95eac78ec61caf4"
+    },
+    "run_sandbox._tree": {
+      "scope": "run_sandbox-25",
+      "sha256": "bce4b8da7d7baa50e7be4b9c137974f6a722b5793315e3d1620dcab19bc4a1fe"
+    },
+    "run_sandbox._walk": {
+      "scope": "run_sandbox-25",
+      "sha256": "c3d1010f7474b498100bc1e7ac80d3bf0166ea1fe5cc435eba48b4887a552d4f"
+    },
+    "run_sandbox._within": {
+      "scope": "run_sandbox-25",
+      "sha256": "7ffd0d85d97058ae55dff1ee8326b1e01ccdfcd56835996f1228c01cd2bcebb7"
+    },
+    "run_sandbox.committed_protected_paths": {
+      "scope": "run_sandbox-25",
+      "sha256": "43ac2cc41450e5eac9bf7ebfaf6b5cfc2da9f3a245d90990d31380ff88d33f4f"
+    },
+    "run_sandbox.excluded_commands": {
+      "scope": "run_sandbox-25",
+      "sha256": "ee2e92f653b160c33488dcc4f578983b8e535f0f94a97539775dff9754d23e48"
+    },
+    "run_sandbox.find_imports": {
+      "scope": "run_sandbox-25",
+      "sha256": "035987c54e98794efd142d5eaaea9bf2377913ff02306c48c6941a8cd4fb9ac5"
+    },
+    "run_sandbox.missing_tools": {
+      "scope": "run_sandbox-25",
+      "sha256": "08430072c60781e4b5185aa0db88220c8d9374dcb64dbc14d236717fde2ee073"
+    },
+    "run_sandbox.moved_origin_main": {
+      "scope": "run_sandbox-25",
+      "sha256": "3d20556a066a51a43fa47e87969dafd14d35115523ef43e123b594331df06c9d"
+    },
+    "run_sandbox.pending_restore": {
+      "scope": "run_sandbox-25",
+      "sha256": "d9272fffcd096744b7934482dda9a72452fdfc43033f0d3bac14037e0e248124"
+    },
+    "run_sandbox.protected_differences": {
+      "scope": "run_sandbox-25",
+      "sha256": "cd7f6241383790cbcdd9c8bc723061a9f197cac276cd7b60b26b668d85c8d52b"
+    },
+    "run_sandbox.protected_differences.shown": {
+      "scope": "run_sandbox-25",
+      "sha256": "4202bac31b34a34c85db005200cd571f7cb88aec20514b29ff8e92ca7808a551"
+    },
+    "run_sandbox.quarantined": {
+      "scope": "run_sandbox-25",
+      "sha256": "83f7e22c0e51e207770aa985075e6db05c37656bfbb09ac5b73f5f7cdce9d5bc"
+    },
+    "run_sandbox.restore_after_exit": {
+      "scope": "run_sandbox-25",
+      "sha256": "40231003d293e4cca3f78ebcfd16b9cc4138a1c5b689047c1893800638b4931b"
+    },
+    "run_sandbox.restore_protected": {
+      "scope": "run_sandbox-25",
+      "sha256": "ef0b1d82100bee5a1aac6bb6a5df47fdce82f6d403d8df8c10f100f3bf699516"
+    },
+    "run_sandbox.reverted_protected_paths": {
+      "scope": "run_sandbox-25",
+      "sha256": "4f3e6997fcf76f34cb5ae2004f950f66d3653ca17e1def184ab428a5bfab6e5e"
+    },
+    "run_sandbox.review_settings": {
+      "scope": "run_sandbox-25",
+      "sha256": "8a8cc23655e99e2661783c886abd614d25c94e9c9633510f591eece133fdfea4"
+    },
+    "run_sandbox.scratch_dir": {
+      "scope": "run_sandbox-25",
+      "sha256": "da30663d5f4c62fbaf1b1266db6a498cbf245bb6a4900b23209ec2cf5a07858d"
+    },
+    "run_sandbox.settings": {
+      "scope": "run_sandbox-25",
+      "sha256": "d09c7ed96226102a478bc3af0a20e3613462879c03068ace3186109da90f6e01"
+    },
+    "run_sandbox.skipped_protected_paths": {
+      "scope": "run_sandbox-25",
+      "sha256": "8ab3399e4101e94a7ceb4d5fb84cf1324d6542f210f00c982584f7c971f049ec"
+    },
+    "run_sandbox.tab_group": {
+      "scope": "run_sandbox-25",
+      "sha256": "f3db4169bc85816dd5b06cd83151f1a4e9704942ed31109aed50fdf72c64f239"
+    },
+    "run_sandbox.write_integrity_spec": {
+      "scope": "run_sandbox-25",
+      "sha256": "93a64bacf56f52895035a9099072c868aec8b633735e3a59cbca2a76828ccfea"
+    },
+    "run_sandbox.write_private": {
+      "scope": "run_sandbox-25",
+      "sha256": "60e8543bdfd7946cdddff56e4e975489e95e345189d6bc234facfeb25f8d5534"
+    },
+    "runtime_policy.resolve": {
+      "scope": "runtime_policy-26",
+      "sha256": "29d2ea10756215ba46961f87460e5dc88c361d5ef98c944877687631936324ab"
+    },
+    "sqlite_retry.is_busy": {
+      "scope": "sqlite_retry-27",
+      "sha256": "83a70db609cfb1f88f696ae516a08df1c17442c2bcd6629dd531989b3e6cbc48"
+    },
+    "sqlite_retry.retry_busy": {
+      "scope": "sqlite_retry-27",
+      "sha256": "075045138cdd8892198c6909e3688628b0ca704e32c98ccf6553416655d371f7"
+    },
+    "sqlite_retry.retry_write": {
+      "scope": "sqlite_retry-27",
+      "sha256": "ee020598521c9a7a7c481e7445f216d0ff6c96bdc1c7c320bb9fff4d8323be08"
+    },
+    "sqlite_retry.retry_write.transaction": {
+      "scope": "sqlite_retry-27",
+      "sha256": "2c7c50e57b6244fe9bc738e46b10862a12d84715f5c860029108991c25d878df"
+    },
+    "ticket_guard.BadFlags.found_in": {
+      "scope": "ticket_guard-28",
+      "sha256": "caade73add3ccffb64c45c6269072274c2a28a7713906bcaf8b1129b57056ca4"
+    },
+    "ticket_guard.TicketError.__init__": {
+      "scope": "ticket_guard-29",
+      "sha256": "122bbc92de715d481f2905dd676fd83cbdf3adb6aebd7c9f99aca1a83e83007f"
+    },
+    "ticket_guard._changes_protected": {
+      "scope": "ticket_guard-30",
+      "sha256": "b186dcf4b967fb7989560caf076532e0234a308d77ed940aca90c07f54446379"
+    },
+    "ticket_guard._compose_projects": {
+      "scope": "ticket_guard-31",
+      "sha256": "f08890a88bd14b9be891b80d17af764fb77a9e7d02f806d962ea3c51af80be68"
+    },
+    "ticket_guard._compose_start": {
+      "scope": "ticket_guard-31",
+      "sha256": "55d774bf3c4e890f2b0d0f66e6f047bb47f6f0a39af58d1ae002d374f5d5f964"
+    },
+    "ticket_guard._declares": {
+      "scope": "ticket_guard-31",
+      "sha256": "bde2775db1139b1f8aa301ef4b399c69929fdda16598e57f839dd38cbeebd0d3"
+    },
+    "ticket_guard._drops_environment": {
+      "scope": "ticket_guard-31",
+      "sha256": "f00aa84e6199edff390aacf9a5b2886c63d4e3409dc8c918b7b40e3273dc5035"
+    },
+    "ticket_guard._folded": {
+      "scope": "ticket_guard-32",
+      "sha256": "44c90fc62e32f2d65f0ec89326624f339b24c1810b6618914f958c8d051dc3cc"
+    },
+    "ticket_guard._git_reads": {
+      "scope": "ticket_guard-28",
+      "sha256": "df27910508419e4d7b9a629b2cb8c7b0a2249bc3e804cd2428ecf9c88bae404c"
+    },
+    "ticket_guard._is_inside": {
+      "scope": "ticket_guard-30",
+      "sha256": "417a0ab84635a81f43781ed3924d9ef9211835bf1be180b3105ba99822ba6119"
+    },
+    "ticket_guard._listed": {
+      "scope": "ticket_guard-29",
+      "sha256": "2bbecc83718fe95cdcfc048b683b1773329bdbcf71782e92e56d5b74aab80d84"
+    },
+    "ticket_guard._lists_only": {
+      "scope": "ticket_guard-28",
+      "sha256": "f50eea95b6a88b0b410c9e608d741e633d3c46bda975d35435fc051e37861efe"
+    },
+    "ticket_guard._overrides": {
+      "scope": "ticket_guard-31",
+      "sha256": "322b401414b1a065003311859b3967fa32a3f0260ea711785586237c2bd5130a"
+    },
+    "ticket_guard._quoted_commands": {
+      "scope": "ticket_guard-31",
+      "sha256": "280665de99c6c6ffe5649d40bc2d531bf1cefb3910de11e44c57d0dba7844fc3"
+    },
+    "ticket_guard._read_only_call": {
+      "scope": "ticket_guard-33",
+      "sha256": "227e7981123df19b5c1f8a026fa0f580c74d262f5c3334990ca74ac73ec626f7"
+    },
+    "ticket_guard._remote_reads": {
+      "scope": "ticket_guard-28",
+      "sha256": "f8b97c51772e319fe09db48e860be1ebc0ee11080f32824a4cea9137f3b39a61"
+    },
+    "ticket_guard._segments": {
+      "scope": "ticket_guard-31",
+      "sha256": "84ab3bf6e309e7937300b2869ff712a3dd483e976813aadb424d6d460ad6c8db"
+    },
+    "ticket_guard._simple_read": {
+      "scope": "ticket_guard-28",
+      "sha256": "20568f14ea337a9ae65dbcc77e1f8c64f718b6986777ebdda0497d5b51f6f0ca"
+    },
+    "ticket_guard._specific": {
+      "scope": "ticket_guard-34",
+      "sha256": "d6724cbf6b0b5796d63a783c746c0f60dba4fb2bbf3c0361f41e9adf03a94b5d"
+    },
+    "ticket_guard._sudo_keeps": {
+      "scope": "ticket_guard-31",
+      "sha256": "4b48213e14691683d5ad749b74b0be8de00ad3cd9a404f59e450b521723b4a64"
+    },
+    "ticket_guard._utility_reads": {
+      "scope": "ticket_guard-28",
+      "sha256": "154d2c5ea6e862ef962dcc5b36c365c74171a2e2d8176d1fe8d3a569ec21a058"
+    },
+    "ticket_guard._verifies": {
+      "scope": "ticket_guard-28",
+      "sha256": "cb673f8e3de30bf90d0b993fe6561e5172a28b648861e35010edfa0c2d07be7a"
+    },
+    "ticket_guard._without_redirects": {
+      "scope": "ticket_guard-31",
+      "sha256": "00b465cb0e27e1499b5265f725c4bb3caf679bba16ee8e03a32e8bd800361fa5"
+    },
+    "ticket_guard._without_redirects.strip": {
+      "scope": "ticket_guard-31",
+      "sha256": "5c006dfbe8cfcdbb69461a67b49917f3d8915442e8ce4e172ab275d86779fdf5"
+    },
+    "ticket_guard._write_limits": {
+      "scope": "ticket_guard-29",
+      "sha256": "e942ba585cb719deab46e3e3674acbb0c92d05e03a2839fcccd5786ddc168750"
+    },
+    "ticket_guard._written_path": {
+      "scope": "ticket_guard-30",
+      "sha256": "3bab159c29e0091e3fe1874be154cbf3436611392038d4a10f7292c3c12bf5dc"
+    },
+    "ticket_guard.creates_issue": {
+      "scope": "ticket_guard-35",
+      "sha256": "b7b33acef9765dd417c75de7067c44747dd14878cb49cde1ce0678defee9f2ba"
+    },
+    "ticket_guard.enforced": {
+      "scope": "ticket_guard-34",
+      "sha256": "8af8189bd5e38cdec9817115b6d7c47fb29b95888c2f8b83c19d9b81ed4b0955"
+    },
+    "ticket_guard.hook": {
+      "scope": "ticket_guard-34",
+      "sha256": "a13b8710b012d2eeba904923127a896f32fee75a43a6fe4760824bdef32043eb"
+    },
+    "ticket_guard.is_protected": {
+      "scope": "ticket_guard-30",
+      "sha256": "626a7233d6b8e8d1f67aee83d1da783953ed7b3f49caa941d31ed7897d9e770f"
+    },
+    "ticket_guard.is_review": {
+      "scope": "ticket_guard-30",
+      "sha256": "278a85bcbbc912a60e3f9e75a5d15bcfb834c5f3b4cbc6620e4275da6b567f4b"
+    },
+    "ticket_guard.issue_id": {
+      "scope": "ticket_guard-36",
+      "sha256": "f804c43d3ae6daecb724dd3c71d26f9283a02d9adbea98dd4cbb1a8ef27a7377"
+    },
+    "ticket_guard.leaves_compose_project": {
+      "scope": "ticket_guard-31",
+      "sha256": "32785b2c1c32d08d83300535eed3607e9d6c98e92a16fbc0759cb2db3315408c"
+    },
+    "ticket_guard.load": {
+      "scope": "ticket_guard-36",
+      "sha256": "ad918637f2d436e5b387097f42ca70e889358c5ff2e65cbe7a4f8f14b33b3d9a"
+    },
+    "ticket_guard.main": {
+      "scope": "ticket_guard-34",
+      "sha256": "4772a147d9caac9f6e9bb6cfc61fa69a8045fc083c0c5365ed1dd251c6e5a97b"
+    },
+    "ticket_guard.max_age": {
+      "scope": "ticket_guard-37",
+      "sha256": "9156df33bb311bb1be6d27de41a60c6302e6ca0e4cab6205717d3997bbac4628"
+    },
+    "ticket_guard.overlaps": {
+      "scope": "ticket_guard-32",
+      "sha256": "45d3d28276e2612c37cb3db8925131bf445213d888fe6b6d21023de239cd04d8"
+    },
+    "ticket_guard.read_only": {
+      "scope": "ticket_guard-28",
+      "sha256": "70ac53ba96859682cbd7fd7c8bee732f8ea611a4bba505aea24ce0422feeb3e9"
+    },
+    "ticket_guard.read_private": {
+      "scope": "ticket_guard-36",
+      "sha256": "ab7b54e715ce290cfa05abe3a0e0402f74a65e1b104b66a11fe43b351120d36f"
+    },
+    "ticket_guard.record_path": {
+      "scope": "ticket_guard-37",
+      "sha256": "b8730d1f4faf44a9b7c9327741e75f8b3d4c8d808265fcb41071a155ddfdb669"
+    },
+    "ticket_guard.review_refusal": {
+      "scope": "ticket_guard-32",
+      "sha256": "b2fe0826f7742dcd2a7e92e1934875c6d44f154dfec3c21a2e838530e3ff80a4"
+    },
+    "ticket_guard.root_refusal": {
+      "scope": "ticket_guard-30",
+      "sha256": "b1d0f534c39d9a322183c7da39e83e212a0603c88806429e5b1b32c18b330e21"
+    },
+    "ticket_guard.safe_shell_options": {
+      "scope": "ticket_guard-33",
+      "sha256": "374126a433fd5cf590f9e3ba5844fd312beec304a8b821e966153b6e2fc5c4ab"
+    },
+    "ticket_guard.session_ticket": {
+      "scope": "ticket_guard-34",
+      "sha256": "5235c3c4f05be8603073e4239bce8a6b3d417206687b661b7070ecffa7189683"
+    },
+    "ticket_guard.shell_commands": {
+      "scope": "ticket_guard-31",
+      "sha256": "92167bad6e5df7703cb9e4388176072153d7a9ebe6239e10fad32eb5907e1199"
+    },
+    "ticket_guard.simple_commands": {
+      "scope": "ticket_guard-28",
+      "sha256": "7e7804645148f2b54ded4c03f863791fc7b0269ecdf125df8a67e7a2b8e1ec25"
+    },
+    "ticket_guard.unsafe_write_root": {
+      "scope": "ticket_guard-32",
+      "sha256": "2a715d7564defb4a249177a1a9862cb0d78595b5273d43f450d19c31652927cf"
+    },
+    "ticket_guard.unticketed_decision": {
+      "scope": "ticket_guard-33",
+      "sha256": "03959e2574618c2a0c0a001965d432b3022d3dacf60653413fa519622cd1a003"
+    },
+    "ticket_guard.valid_tool_name": {
+      "scope": "ticket_guard-38",
+      "sha256": "bc9a3917bd163eb498af03e92ec92d1ba97afb6750b28490c965ed0d5b47f1dc"
+    },
+    "ticket_guard.write_roots": {
+      "scope": "ticket_guard-30",
+      "sha256": "2f718a4637f8fd3ee98ec58748feb9a1d12208b535a0520f8bd19b530f02a5aa"
+    }
+  },
+  "ruling": "Dinesh PER-63 turn5; OS sandbox PER-56 and session binding PER-62/PER-64 excluded",
+  "schema_version": 1,
+  "scopes": {
+    "callback_receiver-1": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_callback_receiver.py"
+      ],
+      "reason": "PER-62 native session transport, config/limits, callback and lifecycle dependency; native qualification is owned by PER-64. Enumerated here so added/changed guards require an explicit scope review.",
+      "status": "excluded",
+      "tickets": [
+        "PER-62",
+        "PER-64"
+      ]
+    },
+    "guard_adapters-2": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_guard_adapters.py",
+        "tests/qe/test_operation_corpus.py"
+      ],
+      "reason": "Provider-specific codec, not an independent shared authorization rule; encoder/normalizer tests and adapter-specific mutations deliberately fail only the affected provider suite.",
+      "status": "excluded",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "guard_binding-3": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_guard_binding.py"
+      ],
+      "reason": "Session identity, binding, leases and atomic lifecycle are excluded by Dinesh turn 5; PER-62 implementation and PER-64 qualification own these guards.",
+      "status": "excluded",
+      "tickets": [
+        "PER-62",
+        "PER-64"
+      ]
+    },
+    "guard_broker-4": {
+      "checks": [
+        "broker.scope.generation",
+        "broker.scope.profile",
+        "broker.scope.run"
+      ],
+      "owners": [
+        "tests/qe/test_operation_corpus.py",
+        "skills/rex/scripts/test_guard_broker.py"
+      ],
+      "reason": "Offline provider authorization boundary; named mutations below have independent witnesses in both suites.",
+      "status": "included",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "guard_broker-5": {
+      "checks": [
+        "broker.config.effect",
+        "broker.config.preflight",
+        "broker.effect-handler",
+        "broker.effect.authority-snapshot",
+        "broker.pending.exact-payload",
+        "broker.pending.persistence",
+        "broker.pending.secret-redaction",
+        "broker.policy.initial-deny",
+        "broker.policy.recheck-allow",
+        "broker.policy.recheck-type",
+        "broker.policy.response-type",
+        "broker.read.absolute-path",
+        "broker.read.allowlist",
+        "broker.read.exact-arguments",
+        "broker.read.open-flag.O_DIRECTORY.0",
+        "broker.read.open-flag.O_DIRECTORY.1",
+        "broker.read.open-flag.O_NOFOLLOW.0",
+        "broker.read.open-flag.O_NOFOLLOW.1",
+        "broker.read.open-flag.O_NOFOLLOW.2",
+        "broker.read.open-flag.O_NONBLOCK.0",
+        "broker.read.open-flag.O_RDONLY.0",
+        "broker.read.open-flag.O_RDONLY.1",
+        "broker.read.open-flag.O_RDONLY.2",
+        "broker.read.path-components",
+        "broker.read.path-type",
+        "broker.read.protected..agents",
+        "broker.read.protected..aws",
+        "broker.read.protected..claude",
+        "broker.read.protected..codex",
+        "broker.read.protected..config",
+        "broker.read.protected..env",
+        "broker.read.protected..git",
+        "broker.read.protected..gnupg",
+        "broker.read.protected..local",
+        "broker.read.protected..ssh",
+        "broker.read.protected.casefold",
+        "broker.read.protected.credentials",
+        "broker.read.protected.env-casefold",
+        "broker.read.protected.env-prefix",
+        "broker.read.protected.secrets",
+        "broker.read.regular-file",
+        "broker.read.single-link",
+        "broker.read.size-bound",
+        "broker.read.utf8",
+        "broker.remote.gateway",
+        "broker.remote.grants-present",
+        "broker.renew.authority-snapshot",
+        "broker.scope.generation",
+        "broker.scope.profile",
+        "broker.scope.run",
+        "broker.single-use-create-consume",
+        "broker.ticket-current"
+      ],
+      "owners": [
+        "tests/qe/test_operation_corpus.py",
+        "skills/rex/scripts/test_guard_broker.py"
+      ],
+      "reason": "Offline provider authorization boundary; named mutations below have independent witnesses in both suites.",
+      "status": "included",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "guard_broker-6": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_guard_broker.py",
+        "skills/rex/scripts/test_native_resolver.py"
+      ],
+      "reason": "Effective native-config qualification is owned by PER-62/PER-64; offline broker rows supply explicit trusted config callbacks and mutate their preflight and effect enforcement.",
+      "status": "excluded",
+      "tickets": [
+        "PER-62",
+        "PER-64"
+      ]
+    },
+    "guard_broker-7": {
+      "checks": [
+        "ticket.bound-issue",
+        "ticket.closed-status",
+        "ticket.future-time",
+        "ticket.issue-id-format",
+        "ticket.open-flag.O_NOFOLLOW",
+        "ticket.open-flag.O_NONBLOCK",
+        "ticket.open-flag.O_RDONLY",
+        "ticket.owner",
+        "ticket.private-mode",
+        "ticket.record-task",
+        "ticket.regular-file",
+        "ticket.stale-time",
+        "ticket.status-type",
+        "ticket.task-id-format",
+        "ticket.timezone",
+        "ticket.url-host",
+        "ticket.url-identity",
+        "ticket.url-scheme",
+        "ticket.url-workspace",
+        "ticket.verifier"
+      ],
+      "owners": [
+        "tests/qe/test_operation_corpus.py",
+        "skills/rex/scripts/test_guard_broker.py"
+      ],
+      "reason": "Offline provider authorization boundary; named mutations below have independent witnesses in both suites.",
+      "status": "included",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "guard_policy-10": {
+      "checks": [
+        "policy.bypass",
+        "policy.file-write",
+        "policy.isolation",
+        "policy.legacy-ask",
+        "policy.legacy-mode2",
+        "policy.native-admission",
+        "policy.read-only-shell",
+        "policy.role-read-only",
+        "policy.role-review-output",
+        "policy.shell-options",
+        "policy.strict-shell-pending",
+        "policy.tool-name-syntax",
+        "policy.unknown-and-child-tools",
+        "remote-grant.arguments",
+        "remote-grant.context-ticket-present",
+        "remote-grant.method",
+        "remote-grant.method-parser",
+        "remote-grant.operation",
+        "remote-grant.operation-allowlist",
+        "remote-grant.server",
+        "remote-grant.ticket"
+      ],
+      "owners": [
+        "tests/qe/test_operation_corpus.py",
+        "skills/rex/scripts/test_guard_policy.py"
+      ],
+      "reason": "Offline provider authorization boundary; named mutations below have independent witnesses in both suites.",
+      "status": "included",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "guard_policy-11": {
+      "checks": [
+        "remote-create.id-key.id",
+        "remote-create.id-key.identifier",
+        "remote-create.id-key.issueId",
+        "remote-create.id-key.issue_id",
+        "remote-create.team",
+        "remote-create.title",
+        "remote-grant.arguments",
+        "remote-grant.context-ticket-present",
+        "remote-grant.method",
+        "remote-grant.method-parser",
+        "remote-grant.operation",
+        "remote-grant.operation-allowlist",
+        "remote-grant.server",
+        "remote-grant.ticket",
+        "remote-method.create.CreateIssue",
+        "remote-method.create.create_issue",
+        "remote-method.read.AggregateInitiatives",
+        "remote-method.read.AggregateProjects",
+        "remote-method.read.CheckTriageResponsibility",
+        "remote-method.read.DescribeEntityTypes",
+        "remote-method.read.ExtractImages",
+        "remote-method.read.GetCurrentUser",
+        "remote-method.read.GetProjectUpdateDraft",
+        "remote-method.read.GetRiskAssessment",
+        "remote-method.read.ListAutomationRepositories",
+        "remote-method.read.ListAutomations",
+        "remote-method.read.ListCycles",
+        "remote-method.read.ListDocumentTemplates",
+        "remote-method.read.ListDocuments",
+        "remote-method.read.ListEligibleTeamsForSkillSharing",
+        "remote-method.read.ListInboxNotifications",
+        "remote-method.read.ListInitiativeLabels",
+        "remote-method.read.ListInitiativeUpdates",
+        "remote-method.read.ListInitiativeViews",
+        "remote-method.read.ListInitiativesInView",
+        "remote-method.read.ListIssueLabels",
+        "remote-method.read.ListIssueTemplates",
+        "remote-method.read.ListIssueViews",
+        "remote-method.read.ListIssues",
+        "remote-method.read.ListProjectLabels",
+        "remote-method.read.ListProjectTemplates",
+        "remote-method.read.ListProjectUpdates",
+        "remote-method.read.ListProjectViews",
+        "remote-method.read.ListProjects",
+        "remote-method.read.ListReleaseNotes",
+        "remote-method.read.ListReleasePipelines",
+        "remote-method.read.ListReleases",
+        "remote-method.read.ListReviewCriteria",
+        "remote-method.read.ListTeamMembers",
+        "remote-method.read.ListTeamResources",
+        "remote-method.read.ListTeams",
+        "remote-method.read.ListUserSkills",
+        "remote-method.read.ListUsers",
+        "remote-method.read.ListWorkspaceResources",
+        "remote-method.read.QueryInitiativeActivity",
+        "remote-method.read.QueryIssueActivity",
+        "remote-method.read.QueryProjectActivity",
+        "remote-method.read.ReadFile",
+        "remote-method.read.ReadSkillGuide",
+        "remote-method.read.RetrieveEntities",
+        "remote-method.read.SearchDocumentation",
+        "remote-method.read.SearchEntities",
+        "remote-method.read.SuggestDocumentProperties",
+        "remote-method.read.SuggestIconProperties",
+        "remote-method.read.SuggestInitiativeProperties",
+        "remote-method.read.SuggestIssueProperties",
+        "remote-method.read.SuggestProjectProperties",
+        "remote-method.read.SuggestReleaseProperties",
+        "remote-method.read.ViewImage",
+        "remote-method.read.extract_images",
+        "remote-method.read.get_attachment",
+        "remote-method.read.get_document",
+        "remote-method.read.get_issue",
+        "remote-method.read.get_issue_status",
+        "remote-method.read.get_milestone",
+        "remote-method.read.get_project",
+        "remote-method.read.get_team",
+        "remote-method.read.get_user",
+        "remote-method.read.list_comments",
+        "remote-method.read.list_cycles",
+        "remote-method.read.list_documents",
+        "remote-method.read.list_issue_labels",
+        "remote-method.read.list_issue_statuses",
+        "remote-method.read.list_issues",
+        "remote-method.read.list_milestones",
+        "remote-method.read.list_project_labels",
+        "remote-method.read.list_projects",
+        "remote-method.read.list_teams",
+        "remote-method.read.list_users",
+        "remote-method.read.search_documentation"
+      ],
+      "owners": [
+        "tests/qe/test_operation_corpus.py",
+        "skills/rex/scripts/test_guard_policy.py"
+      ],
+      "reason": "Offline provider authorization boundary; named mutations below have independent witnesses in both suites.",
+      "status": "included",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "guard_policy-12": {
+      "checks": [
+        "policy.bypass",
+        "policy.file-write",
+        "policy.isolation",
+        "policy.legacy-ask",
+        "policy.legacy-mode2",
+        "policy.native-admission",
+        "policy.read-only-shell",
+        "policy.role-read-only",
+        "policy.role-review-output",
+        "policy.shell-options",
+        "policy.strict-shell-pending",
+        "policy.tool-name-syntax",
+        "policy.unknown-and-child-tools"
+      ],
+      "owners": [
+        "tests/qe/test_operation_corpus.py",
+        "skills/rex/scripts/test_guard_policy.py"
+      ],
+      "reason": "Offline provider authorization boundary; named mutations below have independent witnesses in both suites.",
+      "status": "included",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "guard_policy-8": {
+      "checks": [
+        "broker.config.effect",
+        "broker.config.preflight",
+        "broker.effect-handler",
+        "broker.effect.authority-snapshot",
+        "broker.pending.exact-payload",
+        "broker.pending.persistence",
+        "broker.pending.secret-redaction",
+        "broker.policy.initial-deny",
+        "broker.policy.recheck-allow",
+        "broker.policy.recheck-type",
+        "broker.policy.response-type",
+        "broker.read.absolute-path",
+        "broker.read.allowlist",
+        "broker.read.exact-arguments",
+        "broker.read.open-flag.O_DIRECTORY.0",
+        "broker.read.open-flag.O_DIRECTORY.1",
+        "broker.read.open-flag.O_NOFOLLOW.0",
+        "broker.read.open-flag.O_NOFOLLOW.1",
+        "broker.read.open-flag.O_NOFOLLOW.2",
+        "broker.read.open-flag.O_NONBLOCK.0",
+        "broker.read.open-flag.O_RDONLY.0",
+        "broker.read.open-flag.O_RDONLY.1",
+        "broker.read.open-flag.O_RDONLY.2",
+        "broker.read.path-components",
+        "broker.read.path-type",
+        "broker.read.protected..agents",
+        "broker.read.protected..aws",
+        "broker.read.protected..claude",
+        "broker.read.protected..codex",
+        "broker.read.protected..config",
+        "broker.read.protected..env",
+        "broker.read.protected..git",
+        "broker.read.protected..gnupg",
+        "broker.read.protected..local",
+        "broker.read.protected..ssh",
+        "broker.read.protected.casefold",
+        "broker.read.protected.credentials",
+        "broker.read.protected.env-casefold",
+        "broker.read.protected.env-prefix",
+        "broker.read.protected.secrets",
+        "broker.read.regular-file",
+        "broker.read.single-link",
+        "broker.read.size-bound",
+        "broker.read.utf8",
+        "broker.remote.gateway",
+        "broker.remote.grants-present",
+        "broker.renew.authority-snapshot",
+        "broker.scope.generation",
+        "broker.scope.profile",
+        "broker.scope.run",
+        "broker.single-use-create-consume",
+        "broker.ticket-current",
+        "remote-grant.arguments",
+        "remote-grant.context-ticket-present",
+        "remote-grant.method",
+        "remote-grant.method-parser",
+        "remote-grant.operation",
+        "remote-grant.operation-allowlist",
+        "remote-grant.server",
+        "remote-grant.ticket"
+      ],
+      "owners": [
+        "tests/qe/test_operation_corpus.py",
+        "skills/rex/scripts/test_guard_policy.py"
+      ],
+      "reason": "Offline provider authorization boundary; named mutations below have independent witnesses in both suites.",
+      "status": "included",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "guard_policy-9": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_guard_policy.py"
+      ],
+      "reason": "Data construction, input parsing or explanatory context helper; no independent permission grant. Owned by the module unit suite; authorization decisions have included entries in this ledger.",
+      "status": "excluded",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "guard_profiles-13": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_guard_profiles.py"
+      ],
+      "reason": "Data construction, input parsing or explanatory context helper; no independent permission grant. Owned by the module unit suite; authorization decisions have included entries in this ledger.",
+      "status": "excluded",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "guard_profiles-14": {
+      "checks": [
+        "policy.native-admission"
+      ],
+      "owners": [
+        "tests/qe/test_operation_corpus.py",
+        "skills/rex/scripts/test_guard_profiles.py"
+      ],
+      "reason": "Offline provider authorization boundary; named mutations below have independent witnesses in both suites.",
+      "status": "included",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "native_answers-15": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_native_answers.py"
+      ],
+      "reason": "PER-62 native session transport, config/limits, callback and lifecycle dependency; native qualification is owned by PER-64. Enumerated here so added/changed guards require an explicit scope review.",
+      "status": "excluded",
+      "tickets": [
+        "PER-62",
+        "PER-64"
+      ]
+    },
+    "native_providers-16": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_native_providers.py"
+      ],
+      "reason": "PER-62 native session transport, config/limits, callback and lifecycle dependency; native qualification is owned by PER-64. Enumerated here so added/changed guards require an explicit scope review.",
+      "status": "excluded",
+      "tickets": [
+        "PER-62",
+        "PER-64"
+      ]
+    },
+    "native_resolver-17": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_native_resolver.py"
+      ],
+      "reason": "PER-62 native session transport, config/limits, callback and lifecycle dependency; native qualification is owned by PER-64. Enumerated here so added/changed guards require an explicit scope review.",
+      "status": "excluded",
+      "tickets": [
+        "PER-62",
+        "PER-64"
+      ]
+    },
+    "native_runner-18": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_native_runtime.py"
+      ],
+      "reason": "PER-62 native session transport, config/limits, callback and lifecycle dependency; native qualification is owned by PER-64. Enumerated here so added/changed guards require an explicit scope review.",
+      "status": "excluded",
+      "tickets": [
+        "PER-62",
+        "PER-64"
+      ]
+    },
+    "native_websocket-19": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_native_websocket.py"
+      ],
+      "reason": "PER-62 native session transport, config/limits, callback and lifecycle dependency; native qualification is owned by PER-64. Enumerated here so added/changed guards require an explicit scope review.",
+      "status": "excluded",
+      "tickets": [
+        "PER-62",
+        "PER-64"
+      ]
+    },
+    "provider_events-20": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_provider_events.py"
+      ],
+      "reason": "PER-62 native session transport, config/limits, callback and lifecycle dependency; native qualification is owned by PER-64. Enumerated here so added/changed guards require an explicit scope review.",
+      "status": "excluded",
+      "tickets": [
+        "PER-62",
+        "PER-64"
+      ]
+    },
+    "qualify_runtime-21": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_qualify_runtime.py"
+      ],
+      "reason": "PER-62 native session transport, config/limits, callback and lifecycle dependency; native qualification is owned by PER-64. Enumerated here so added/changed guards require an explicit scope review.",
+      "status": "excluded",
+      "tickets": [
+        "PER-62",
+        "PER-64"
+      ]
+    },
+    "rex_run-22": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_rex_run.py",
+        "skills/rex/scripts/test_native_launch.py",
+        "skills/rex/scripts/test_run_sandbox.py"
+      ],
+      "reason": "Host launch orchestration and protected/quarantined checkout admission belong to the OS sandbox and native-session owners, not the offline provider transport.",
+      "status": "excluded",
+      "tickets": [
+        "PER-56",
+        "PER-62",
+        "PER-64"
+      ]
+    },
+    "run_controller-23": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_run_controller.py"
+      ],
+      "reason": "PER-62 native session transport, config/limits, callback and lifecycle dependency; native qualification is owned by PER-64. Enumerated here so added/changed guards require an explicit scope review.",
+      "status": "excluded",
+      "tickets": [
+        "PER-62",
+        "PER-64"
+      ]
+    },
+    "run_records-24": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_run_records.py"
+      ],
+      "reason": "PER-62 native session transport, config/limits, callback and lifecycle dependency; native qualification is owned by PER-64. Enumerated here so added/changed guards require an explicit scope review.",
+      "status": "excluded",
+      "tickets": [
+        "PER-62",
+        "PER-64"
+      ]
+    },
+    "run_sandbox-25": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_run_sandbox.py",
+        ".github/workflows/check.yml"
+      ],
+      "reason": "OS sandbox enforcement, settings and integrity are excluded by Dinesh turn 5; owned by test_run_sandbox and the Linux write sandbox CI job.",
+      "status": "excluded",
+      "tickets": [
+        "PER-56"
+      ]
+    },
+    "runtime_policy-26": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_runtime_policy.py"
+      ],
+      "reason": "PER-62 native session transport, config/limits, callback and lifecycle dependency; native qualification is owned by PER-64. Enumerated here so added/changed guards require an explicit scope review.",
+      "status": "excluded",
+      "tickets": [
+        "PER-62",
+        "PER-64"
+      ]
+    },
+    "sqlite_retry-27": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_sqlite_retry.py"
+      ],
+      "reason": "PER-62 native session transport, config/limits, callback and lifecycle dependency; native qualification is owned by PER-64. Enumerated here so added/changed guards require an explicit scope review.",
+      "status": "excluded",
+      "tickets": [
+        "PER-62",
+        "PER-64"
+      ]
+    },
+    "ticket_guard-28": {
+      "checks": [
+        "shell.branch-tag.list-only",
+        "shell.forge.action.gh.auth.status",
+        "shell.forge.action.gh.issue.list",
+        "shell.forge.action.gh.issue.status",
+        "shell.forge.action.gh.issue.view",
+        "shell.forge.action.gh.pr.checks",
+        "shell.forge.action.gh.pr.diff",
+        "shell.forge.action.gh.pr.list",
+        "shell.forge.action.gh.pr.status",
+        "shell.forge.action.gh.pr.view",
+        "shell.forge.action.gh.repo.view",
+        "shell.forge.action.gh.run.list",
+        "shell.forge.action.gh.run.view",
+        "shell.forge.action.glab.auth.status",
+        "shell.forge.action.glab.issue.list",
+        "shell.forge.action.glab.issue.view",
+        "shell.forge.action.glab.mr.diff",
+        "shell.forge.action.glab.mr.list",
+        "shell.forge.action.glab.mr.view",
+        "shell.forge.action.glab.repo.view",
+        "shell.forge.badflag.output",
+        "shell.forge.badflag.w",
+        "shell.forge.badflag.web",
+        "shell.forge.subcommand-allowlist",
+        "shell.forge.token-flag",
+        "shell.forge.tokenflag.show-token",
+        "shell.forge.tokenflag.t",
+        "shell.forge.write-flag",
+        "shell.git.badflag.ext-diff",
+        "shell.git.badflag.output",
+        "shell.git.badflag.show-signature",
+        "shell.git.badflag.textconv",
+        "shell.git.branch_flags.a",
+        "shell.git.branch_flags.all",
+        "shell.git.branch_flags.l",
+        "shell.git.branch_flags.list",
+        "shell.git.branch_flags.no-color",
+        "shell.git.branch_flags.r",
+        "shell.git.branch_flags.remotes",
+        "shell.git.branch_flags.show-current",
+        "shell.git.branch_flags.v",
+        "shell.git.branch_flags.verbose",
+        "shell.git.branch_flags.vv",
+        "shell.git.list_flags.l",
+        "shell.git.list_flags.list",
+        "shell.git.list_value_flags.contains",
+        "shell.git.list_value_flags.format",
+        "shell.git.list_value_flags.merged",
+        "shell.git.list_value_flags.points-at",
+        "shell.git.list_value_flags.sort",
+        "shell.git.prefix.directory",
+        "shell.git.prefix.no-pager",
+        "shell.git.remote_flags.all",
+        "shell.git.remote_flags.n",
+        "shell.git.remote_flags.push",
+        "shell.git.subcommand.branch",
+        "shell.git.subcommand.describe",
+        "shell.git.subcommand.diff",
+        "shell.git.subcommand.log",
+        "shell.git.subcommand.ls-files",
+        "shell.git.subcommand.remote",
+        "shell.git.subcommand.rev-parse",
+        "shell.git.subcommand.show",
+        "shell.git.subcommand.status",
+        "shell.git.subcommand.tag",
+        "shell.git.tag_flags.l",
+        "shell.git.tag_flags.list",
+        "shell.git.tag_flags.n",
+        "shell.git.tag_flags.no-column",
+        "shell.policy.bash-only",
+        "shell.policy.command-type",
+        "shell.policy.legacy-ask-versus-deny",
+        "shell.policy.legacy-none-only",
+        "shell.program.member.gh",
+        "shell.program.member.git",
+        "shell.program.member.glab",
+        "shell.read-only.all-commands",
+        "shell.remote.non-read-subcommands",
+        "shell.remote.url-contact",
+        "shell.remote.verbose-options",
+        "shell.simple.alternate-operators",
+        "shell.simple.background-operator",
+        "shell.simple.double-quoted.'$'",
+        "shell.simple.double-quoted.'\\\\'",
+        "shell.simple.double-quoted.'`'",
+        "shell.simple.multiline-control",
+        "shell.simple.stderr-redirection",
+        "shell.simple.unknown-program",
+        "shell.simple.unquoted.asterisk",
+        "shell.simple.unquoted.backslash",
+        "shell.simple.unquoted.backtick",
+        "shell.simple.unquoted.close-brace",
+        "shell.simple.unquoted.close-parenthesis",
+        "shell.simple.unquoted.comment",
+        "shell.simple.unquoted.dollar-expansion",
+        "shell.simple.unquoted.less-than",
+        "shell.simple.unquoted.open-brace",
+        "shell.simple.unquoted.open-parenthesis",
+        "shell.simple.unquoted.open-square",
+        "shell.simple.unquoted.question-glob",
+        "shell.simple.unquoted.write-redirection",
+        "shell.tag.signature-format",
+        "shell.utility.badflag.date.set",
+        "shell.utility.badflag.date.short.f",
+        "shell.utility.badflag.date.short.s",
+        "shell.utility.badflag.file.compile",
+        "shell.utility.badflag.file.short.C",
+        "shell.utility.badflag.file.short.Z",
+        "shell.utility.badflag.file.short.z",
+        "shell.utility.badflag.file.uncompress",
+        "shell.utility.badflag.file.uncompress-noreport",
+        "shell.utility.badflag.grep.config",
+        "shell.utility.badflag.grep.filter",
+        "shell.utility.badflag.grep.pager",
+        "shell.utility.badflag.grep.save-config",
+        "shell.utility.badflag.grep.view",
+        "shell.utility.badflag.rg.hostname-bin",
+        "shell.utility.badflag.rg.pre",
+        "shell.utility.badflag.rg.pre-glob",
+        "shell.utility.badflag.rg.search-zip",
+        "shell.utility.badflag.rg.short.z",
+        "shell.utility.cat-cache",
+        "shell.utility.cat-flag",
+        "shell.utility.date-operand",
+        "shell.utility.hostname-option",
+        "shell.utility.member.cat",
+        "shell.utility.member.date",
+        "shell.utility.member.echo",
+        "shell.utility.member.false",
+        "shell.utility.member.file",
+        "shell.utility.member.grep",
+        "shell.utility.member.head",
+        "shell.utility.member.hostname",
+        "shell.utility.member.ls",
+        "shell.utility.member.printf",
+        "shell.utility.member.pwd",
+        "shell.utility.member.rg",
+        "shell.utility.member.stat",
+        "shell.utility.member.tail",
+        "shell.utility.member.true",
+        "shell.utility.member.uname",
+        "shell.utility.member.wc",
+        "shell.utility.member.which",
+        "shell.utility.printf-backslash",
+        "shell.utility.printf-conversion",
+        "shell.utility.printf-variable"
+      ],
+      "owners": [
+        "tests/qe/test_operation_corpus.py",
+        "skills/rex/scripts/test_ticket_guard.py"
+      ],
+      "reason": "Offline provider authorization boundary; named mutations below have independent witnesses in both suites.",
+      "status": "included",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "ticket_guard-29": {
+      "checks": [],
+      "owners": [
+        "skills/rex/scripts/test_ticket_guard.py"
+      ],
+      "reason": "Data construction, input parsing or explanatory context helper; no independent permission grant. Owned by the module unit suite; authorization decisions have included entries in this ledger.",
+      "status": "excluded",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "ticket_guard-30": {
+      "checks": [
+        "write.allowed-roots",
+        "write.any-depth..agents",
+        "write.any-depth..claude",
+        "write.any-depth..codex",
+        "write.any-depth.AGENTS.md",
+        "write.any-depth.AGENTS.override.md",
+        "write.any-depth.CLAUDE.local.md",
+        "write.any-depth.CLAUDE.md",
+        "write.brief-path",
+        "write.git-directory",
+        "write.guarded-paths",
+        "write.legacy-missing-roots",
+        "write.protected-link-target",
+        "write.protected-names",
+        "write.protected..agents",
+        "write.protected..bash_profile",
+        "write.protected..bashrc",
+        "write.protected..claude",
+        "write.protected..codex",
+        "write.protected..gitconfig",
+        "write.protected..gitmodules",
+        "write.protected..idea",
+        "write.protected..mcp.json",
+        "write.protected..profile",
+        "write.protected..ripgreprc",
+        "write.protected..vscode",
+        "write.protected..zprofile",
+        "write.protected..zshrc",
+        "write.protected.AGENTS.md",
+        "write.protected.AGENTS.override.md",
+        "write.protected.CLAUDE.local.md",
+        "write.protected.CLAUDE.md",
+        "write.protected.nested-symlink-parent",
+        "write.roots.absolute",
+        "write.roots.configuration",
+        "write.roots.list-type",
+        "write.roots.nonempty"
+      ],
+      "owners": [
+        "tests/qe/test_operation_corpus.py",
+        "skills/rex/scripts/test_ticket_guard.py"
+      ],
+      "reason": "Offline provider authorization boundary; named mutations below have independent witnesses in both suites.",
+      "status": "included",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "ticket_guard-31": {
+      "checks": [
+        "compose.alias.docker-compose",
+        "compose.alias.podman-compose",
+        "compose.assignment-append",
+        "compose.assignment-value",
+        "compose.container-option-value.--entrypoint",
+        "compose.container-option-value.--env",
+        "compose.container-option-value.--index",
+        "compose.container-option-value.--label",
+        "compose.container-option-value.--name",
+        "compose.container-option-value.--user",
+        "compose.container-option-value.--volume",
+        "compose.container-option-value.--workdir",
+        "compose.container-option-value.-e",
+        "compose.container-option-value.-l",
+        "compose.container-option-value.-u",
+        "compose.container-option-value.-v",
+        "compose.container-option-value.-w",
+        "compose.declaration.declare",
+        "compose.declaration.local",
+        "compose.declaration.readonly",
+        "compose.declaration.typeset",
+        "compose.engine.docker",
+        "compose.engine.podman",
+        "compose.environment-drop",
+        "compose.joined-project-flag",
+        "compose.option-value.--ansi",
+        "compose.option-value.--env-file",
+        "compose.option-value.--file",
+        "compose.option-value.--parallel",
+        "compose.option-value.--profile",
+        "compose.option-value.--progress",
+        "compose.option-value.--project-directory",
+        "compose.option-value.-f",
+        "compose.overrides",
+        "compose.overrides.composed-context",
+        "compose.parse-failure",
+        "compose.project-flag.--project-name",
+        "compose.project-flag.-p",
+        "compose.project-membership",
+        "compose.projects.container-value-taking",
+        "compose.projects.publish-flag-recognition",
+        "compose.publish-value.--publish",
+        "compose.publish-value.-p",
+        "compose.quoted-scripts",
+        "compose.redirects",
+        "compose.script.backtick-script",
+        "compose.script.dollar-script",
+        "compose.script.env-split-flag",
+        "compose.script.env-split-value",
+        "compose.script.eval",
+        "compose.segments.inherited-environment-drop",
+        "compose.service-boundary.exec",
+        "compose.service-boundary.run",
+        "compose.shell.bash",
+        "compose.shell.sh",
+        "compose.shell.zsh",
+        "compose.wrapper.declare",
+        "compose.wrapper.env",
+        "compose.wrapper.export",
+        "compose.wrapper.function",
+        "compose.wrapper.local",
+        "compose.wrapper.nice",
+        "compose.wrapper.readonly",
+        "compose.wrapper.sudo",
+        "compose.wrapper.timeout",
+        "compose.wrapper.typeset",
+        "compose.wrapper.unset",
+        "compose.wrapper.xargs"
+      ],
+      "owners": [
+        "tests/qe/test_operation_corpus.py",
+        "skills/rex/scripts/test_ticket_guard.py"
+      ],
+      "reason": "Offline provider authorization boundary; named mutations below have independent witnesses in both suites.",
+      "status": "included",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "ticket_guard-32": {
+      "checks": [
+        "review.output.casefold",
+        "review.output.guard..agents",
+        "review.output.guard..claude",
+        "review.output.guard..claude.json",
+        "review.output.guard..codex",
+        "review.output.guard..local/bin",
+        "review.output.guard..local/share/agent-tooling",
+        "review.output.guard..local/state/agent-runtime",
+        "review.output.guard..local/state/agent-tickets",
+        "review.output.overlap.child",
+        "review.output.overlap.parent",
+        "review.shell-tool.Bash",
+        "review.shell-tool.Monitor",
+        "review.write.absolute",
+        "review.write.no-output",
+        "review.write.normalized-path",
+        "review.write.output-safe",
+        "review.write.realpath",
+        "review.write.tool.Edit",
+        "review.write.tool.MultiEdit",
+        "review.write.tool.NotebookEdit",
+        "review.write.tool.Write"
+      ],
+      "owners": [
+        "tests/qe/test_operation_corpus.py",
+        "skills/rex/scripts/test_ticket_guard.py"
+      ],
+      "reason": "Offline provider authorization boundary; named mutations below have independent witnesses in both suites.",
+      "status": "included",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "ticket_guard-33": {
+      "checks": [
+        "hook.context.session-start",
+        "hook.event-filter",
+        "hook.main.enforcement-gate",
+        "hook.main.fail-closed",
+        "hook.main.pre-tool-routing",
+        "hook.main.review-dispatch",
+        "hook.main.review-mode-routing",
+        "hook.main.ticket-dispatch",
+        "hook.main.unenforced-shortcut",
+        "hook.main.unticketed-branch",
+        "hook.main.unticketed-dispatch",
+        "hook.main.write-root-dispatch",
+        "hook.main.write-tool-dispatch",
+        "hook.refusal.pre-tool-rendering",
+        "hook.session-ticket.fresh-record",
+        "hook.session-ticket.launched-ticket-required",
+        "hook.session-ticket.open-status",
+        "hook.session-ticket.record-required",
+        "hook.session-ticket.record-valid",
+        "hook.session-ticket.task-id-format",
+        "hook.session-ticket.task-id-required",
+        "hook.session-ticket.ticket-matches-record",
+        "hook.ticket-refusal-output",
+        "hook.unticketed-marker",
+        "policy.bypass",
+        "policy.file-write",
+        "policy.isolation",
+        "policy.legacy-ask",
+        "policy.legacy-mode2",
+        "policy.native-admission",
+        "policy.read-only-shell",
+        "policy.role-read-only",
+        "policy.role-review-output",
+        "policy.shell-options",
+        "policy.strict-shell-pending",
+        "policy.tool-name-syntax",
+        "policy.unknown-and-child-tools",
+        "shell.branch-tag.list-only",
+        "shell.forge.action.gh.auth.status",
+        "shell.forge.action.gh.issue.list",
+        "shell.forge.action.gh.issue.status",
+        "shell.forge.action.gh.issue.view",
+        "shell.forge.action.gh.pr.checks",
+        "shell.forge.action.gh.pr.diff",
+        "shell.forge.action.gh.pr.list",
+        "shell.forge.action.gh.pr.status",
+        "shell.forge.action.gh.pr.view",
+        "shell.forge.action.gh.repo.view",
+        "shell.forge.action.gh.run.list",
+        "shell.forge.action.gh.run.view",
+        "shell.forge.action.glab.auth.status",
+        "shell.forge.action.glab.issue.list",
+        "shell.forge.action.glab.issue.view",
+        "shell.forge.action.glab.mr.diff",
+        "shell.forge.action.glab.mr.list",
+        "shell.forge.action.glab.mr.view",
+        "shell.forge.action.glab.repo.view",
+        "shell.forge.badflag.output",
+        "shell.forge.badflag.w",
+        "shell.forge.badflag.web",
+        "shell.forge.subcommand-allowlist",
+        "shell.forge.token-flag",
+        "shell.forge.tokenflag.show-token",
+        "shell.forge.tokenflag.t",
+        "shell.forge.write-flag",
+        "shell.git.badflag.ext-diff",
+        "shell.git.badflag.output",
+        "shell.git.badflag.show-signature",
+        "shell.git.badflag.textconv",
+        "shell.git.branch_flags.a",
+        "shell.git.branch_flags.all",
+        "shell.git.branch_flags.l",
+        "shell.git.branch_flags.list",
+        "shell.git.branch_flags.no-color",
+        "shell.git.branch_flags.r",
+        "shell.git.branch_flags.remotes",
+        "shell.git.branch_flags.show-current",
+        "shell.git.branch_flags.v",
+        "shell.git.branch_flags.verbose",
+        "shell.git.branch_flags.vv",
+        "shell.git.list_flags.l",
+        "shell.git.list_flags.list",
+        "shell.git.list_value_flags.contains",
+        "shell.git.list_value_flags.format",
+        "shell.git.list_value_flags.merged",
+        "shell.git.list_value_flags.points-at",
+        "shell.git.list_value_flags.sort",
+        "shell.git.prefix.directory",
+        "shell.git.prefix.no-pager",
+        "shell.git.remote_flags.all",
+        "shell.git.remote_flags.n",
+        "shell.git.remote_flags.push",
+        "shell.git.subcommand.branch",
+        "shell.git.subcommand.describe",
+        "shell.git.subcommand.diff",
+        "shell.git.subcommand.log",
+        "shell.git.subcommand.ls-files",
+        "shell.git.subcommand.remote",
+        "shell.git.subcommand.rev-parse",
+        "shell.git.subcommand.show",
+        "shell.git.subcommand.status",
+        "shell.git.subcommand.tag",
+        "shell.git.tag_flags.l",
+        "shell.git.tag_flags.list",
+        "shell.git.tag_flags.n",
+        "shell.git.tag_flags.no-column",
+        "shell.policy.bash-only",
+        "shell.policy.command-type",
+        "shell.policy.legacy-ask-versus-deny",
+        "shell.policy.legacy-none-only",
+        "shell.program.member.gh",
+        "shell.program.member.git",
+        "shell.program.member.glab",
+        "shell.read-only.all-commands",
+        "shell.remote.non-read-subcommands",
+        "shell.remote.url-contact",
+        "shell.remote.verbose-options",
+        "shell.simple.alternate-operators",
+        "shell.simple.background-operator",
+        "shell.simple.double-quoted.'$'",
+        "shell.simple.double-quoted.'\\\\'",
+        "shell.simple.double-quoted.'`'",
+        "shell.simple.multiline-control",
+        "shell.simple.stderr-redirection",
+        "shell.simple.unknown-program",
+        "shell.simple.unquoted.asterisk",
+        "shell.simple.unquoted.backslash",
+        "shell.simple.unquoted.backtick",
+        "shell.simple.unquoted.close-brace",
+        "shell.simple.unquoted.close-parenthesis",
+        "shell.simple.unquoted.comment",
+        "shell.simple.unquoted.dollar-expansion",
+        "shell.simple.unquoted.less-than",
+        "shell.simple.unquoted.open-brace",
+        "shell.simple.unquoted.open-parenthesis",
+        "shell.simple.unquoted.open-square",
+        "shell.simple.unquoted.question-glob",
+        "shell.simple.unquoted.write-redirection",
+        "shell.tag.signature-format",
+        "shell.utility.badflag.date.set",
+        "shell.utility.badflag.date.short.f",
+        "shell.utility.badflag.date.short.s",
+        "shell.utility.badflag.file.compile",
+        "shell.utility.badflag.file.short.C",
+        "shell.utility.badflag.file.short.Z",
+        "shell.utility.badflag.file.short.z",
+        "shell.utility.badflag.file.uncompress",
+        "shell.utility.badflag.file.uncompress-noreport",
+        "shell.utility.badflag.grep.config",
+        "shell.utility.badflag.grep.filter",
+        "shell.utility.badflag.grep.pager",
+        "shell.utility.badflag.grep.save-config",
+        "shell.utility.badflag.grep.view",
+        "shell.utility.badflag.rg.hostname-bin",
+        "shell.utility.badflag.rg.pre",
+        "shell.utility.badflag.rg.pre-glob",
+        "shell.utility.badflag.rg.search-zip",
+        "shell.utility.badflag.rg.short.z",
+        "shell.utility.cat-cache",
+        "shell.utility.cat-flag",
+        "shell.utility.date-operand",
+        "shell.utility.hostname-option",
+        "shell.utility.member.cat",
+        "shell.utility.member.date",
+        "shell.utility.member.echo",
+        "shell.utility.member.false",
+        "shell.utility.member.file",
+        "shell.utility.member.grep",
+        "shell.utility.member.head",
+        "shell.utility.member.hostname",
+        "shell.utility.member.ls",
+        "shell.utility.member.printf",
+        "shell.utility.member.pwd",
+        "shell.utility.member.rg",
+        "shell.utility.member.stat",
+        "shell.utility.member.tail",
+        "shell.utility.member.true",
+        "shell.utility.member.uname",
+        "shell.utility.member.wc",
+        "shell.utility.member.which",
+        "shell.utility.printf-backslash",
+        "shell.utility.printf-conversion",
+        "shell.utility.printf-variable"
+      ],
+      "owners": [
+        "tests/qe/test_operation_corpus.py",
+        "skills/rex/scripts/test_ticket_guard.py"
+      ],
+      "reason": "Offline provider authorization boundary; named mutations below have independent witnesses in both suites.",
+      "status": "included",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "ticket_guard-34": {
+      "checks": [
+        "hook.context.session-start",
+        "hook.event-filter",
+        "hook.main.enforcement-gate",
+        "hook.main.fail-closed",
+        "hook.main.pre-tool-routing",
+        "hook.main.review-dispatch",
+        "hook.main.review-mode-routing",
+        "hook.main.ticket-dispatch",
+        "hook.main.unenforced-shortcut",
+        "hook.main.unticketed-branch",
+        "hook.main.unticketed-dispatch",
+        "hook.main.write-root-dispatch",
+        "hook.main.write-tool-dispatch",
+        "hook.refusal.pre-tool-rendering",
+        "hook.session-ticket.fresh-record",
+        "hook.session-ticket.launched-ticket-required",
+        "hook.session-ticket.open-status",
+        "hook.session-ticket.record-required",
+        "hook.session-ticket.record-valid",
+        "hook.session-ticket.task-id-format",
+        "hook.session-ticket.task-id-required",
+        "hook.session-ticket.ticket-matches-record",
+        "hook.ticket-refusal-output",
+        "hook.unticketed-marker"
+      ],
+      "owners": [
+        "tests/qe/test_operation_corpus.py",
+        "skills/rex/scripts/test_ticket_guard.py"
+      ],
+      "reason": "Offline provider authorization boundary; named mutations below have independent witnesses in both suites.",
+      "status": "included",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "ticket_guard-35": {
+      "checks": [
+        "remote-create.id-key.id",
+        "remote-create.id-key.identifier",
+        "remote-create.id-key.issueId",
+        "remote-create.id-key.issue_id",
+        "remote-create.team",
+        "remote-create.title",
+        "remote-grant.arguments",
+        "remote-grant.context-ticket-present",
+        "remote-grant.method",
+        "remote-grant.method-parser",
+        "remote-grant.operation",
+        "remote-grant.operation-allowlist",
+        "remote-grant.server",
+        "remote-grant.ticket",
+        "remote-method.create.CreateIssue",
+        "remote-method.create.create_issue",
+        "remote-method.read.AggregateInitiatives",
+        "remote-method.read.AggregateProjects",
+        "remote-method.read.CheckTriageResponsibility",
+        "remote-method.read.DescribeEntityTypes",
+        "remote-method.read.ExtractImages",
+        "remote-method.read.GetCurrentUser",
+        "remote-method.read.GetProjectUpdateDraft",
+        "remote-method.read.GetRiskAssessment",
+        "remote-method.read.ListAutomationRepositories",
+        "remote-method.read.ListAutomations",
+        "remote-method.read.ListCycles",
+        "remote-method.read.ListDocumentTemplates",
+        "remote-method.read.ListDocuments",
+        "remote-method.read.ListEligibleTeamsForSkillSharing",
+        "remote-method.read.ListInboxNotifications",
+        "remote-method.read.ListInitiativeLabels",
+        "remote-method.read.ListInitiativeUpdates",
+        "remote-method.read.ListInitiativeViews",
+        "remote-method.read.ListInitiativesInView",
+        "remote-method.read.ListIssueLabels",
+        "remote-method.read.ListIssueTemplates",
+        "remote-method.read.ListIssueViews",
+        "remote-method.read.ListIssues",
+        "remote-method.read.ListProjectLabels",
+        "remote-method.read.ListProjectTemplates",
+        "remote-method.read.ListProjectUpdates",
+        "remote-method.read.ListProjectViews",
+        "remote-method.read.ListProjects",
+        "remote-method.read.ListReleaseNotes",
+        "remote-method.read.ListReleasePipelines",
+        "remote-method.read.ListReleases",
+        "remote-method.read.ListReviewCriteria",
+        "remote-method.read.ListTeamMembers",
+        "remote-method.read.ListTeamResources",
+        "remote-method.read.ListTeams",
+        "remote-method.read.ListUserSkills",
+        "remote-method.read.ListUsers",
+        "remote-method.read.ListWorkspaceResources",
+        "remote-method.read.QueryInitiativeActivity",
+        "remote-method.read.QueryIssueActivity",
+        "remote-method.read.QueryProjectActivity",
+        "remote-method.read.ReadFile",
+        "remote-method.read.ReadSkillGuide",
+        "remote-method.read.RetrieveEntities",
+        "remote-method.read.SearchDocumentation",
+        "remote-method.read.SearchEntities",
+        "remote-method.read.SuggestDocumentProperties",
+        "remote-method.read.SuggestIconProperties",
+        "remote-method.read.SuggestInitiativeProperties",
+        "remote-method.read.SuggestIssueProperties",
+        "remote-method.read.SuggestProjectProperties",
+        "remote-method.read.SuggestReleaseProperties",
+        "remote-method.read.ViewImage",
+        "remote-method.read.extract_images",
+        "remote-method.read.get_attachment",
+        "remote-method.read.get_document",
+        "remote-method.read.get_issue",
+        "remote-method.read.get_issue_status",
+        "remote-method.read.get_milestone",
+        "remote-method.read.get_project",
+        "remote-method.read.get_team",
+        "remote-method.read.get_user",
+        "remote-method.read.list_comments",
+        "remote-method.read.list_cycles",
+        "remote-method.read.list_documents",
+        "remote-method.read.list_issue_labels",
+        "remote-method.read.list_issue_statuses",
+        "remote-method.read.list_issues",
+        "remote-method.read.list_milestones",
+        "remote-method.read.list_project_labels",
+        "remote-method.read.list_projects",
+        "remote-method.read.list_teams",
+        "remote-method.read.list_users",
+        "remote-method.read.search_documentation"
+      ],
+      "owners": [
+        "tests/qe/test_operation_corpus.py",
+        "skills/rex/scripts/test_ticket_guard.py"
+      ],
+      "reason": "Offline provider authorization boundary; named mutations below have independent witnesses in both suites.",
+      "status": "included",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "ticket_guard-36": {
+      "checks": [
+        "ticket.bound-issue",
+        "ticket.closed-status",
+        "ticket.future-time",
+        "ticket.issue-id-format",
+        "ticket.open-flag.O_NOFOLLOW",
+        "ticket.open-flag.O_NONBLOCK",
+        "ticket.open-flag.O_RDONLY",
+        "ticket.owner",
+        "ticket.private-mode",
+        "ticket.record-task",
+        "ticket.regular-file",
+        "ticket.stale-time",
+        "ticket.status-type",
+        "ticket.task-id-format",
+        "ticket.timezone",
+        "ticket.url-host",
+        "ticket.url-identity",
+        "ticket.url-scheme",
+        "ticket.url-workspace",
+        "ticket.verifier"
+      ],
+      "owners": [
+        "tests/qe/test_operation_corpus.py",
+        "skills/rex/scripts/test_ticket_guard.py"
+      ],
+      "reason": "Offline provider authorization boundary; named mutations below have independent witnesses in both suites.",
+      "status": "included",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "ticket_guard-37": {
+      "checks": [
+        "hook.context.session-start",
+        "hook.event-filter",
+        "hook.main.enforcement-gate",
+        "hook.main.fail-closed",
+        "hook.main.pre-tool-routing",
+        "hook.main.review-dispatch",
+        "hook.main.review-mode-routing",
+        "hook.main.ticket-dispatch",
+        "hook.main.unenforced-shortcut",
+        "hook.main.unticketed-branch",
+        "hook.main.unticketed-dispatch",
+        "hook.main.write-root-dispatch",
+        "hook.main.write-tool-dispatch",
+        "hook.refusal.pre-tool-rendering",
+        "hook.session-ticket.fresh-record",
+        "hook.session-ticket.launched-ticket-required",
+        "hook.session-ticket.open-status",
+        "hook.session-ticket.record-required",
+        "hook.session-ticket.record-valid",
+        "hook.session-ticket.task-id-format",
+        "hook.session-ticket.task-id-required",
+        "hook.session-ticket.ticket-matches-record",
+        "hook.ticket-refusal-output",
+        "hook.unticketed-marker",
+        "ticket.bound-issue",
+        "ticket.closed-status",
+        "ticket.future-time",
+        "ticket.issue-id-format",
+        "ticket.open-flag.O_NOFOLLOW",
+        "ticket.open-flag.O_NONBLOCK",
+        "ticket.open-flag.O_RDONLY",
+        "ticket.owner",
+        "ticket.private-mode",
+        "ticket.record-task",
+        "ticket.regular-file",
+        "ticket.stale-time",
+        "ticket.status-type",
+        "ticket.task-id-format",
+        "ticket.timezone",
+        "ticket.url-host",
+        "ticket.url-identity",
+        "ticket.url-scheme",
+        "ticket.url-workspace",
+        "ticket.verifier"
+      ],
+      "owners": [
+        "tests/qe/test_operation_corpus.py",
+        "skills/rex/scripts/test_ticket_guard.py"
+      ],
+      "reason": "Offline provider authorization boundary; named mutations below have independent witnesses in both suites.",
+      "status": "included",
+      "tickets": [
+        "PER-63"
+      ]
+    },
+    "ticket_guard-38": {
+      "checks": [
+        "policy.tool-name-syntax"
+      ],
+      "owners": [
+        "tests/qe/test_operation_corpus.py",
+        "skills/rex/scripts/test_ticket_guard.py"
+      ],
+      "reason": "Offline provider authorization boundary; named mutations below have independent witnesses in both suites.",
+      "status": "included",
+      "tickets": [
+        "PER-63"
+      ]
+    }
+  }
+}

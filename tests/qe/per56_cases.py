@@ -92,6 +92,13 @@ def prepare(root: Path, fixture: WriteFixture) -> tuple[dict[str, str], dict[str
         if not link.exists() and not link.is_symlink():
             link.symlink_to(target, target_is_directory=True)
     (worktree / "nested").mkdir(exist_ok=True)
+    # A separate ordinary target avoids shadowing the logical .claude path
+    # check with the independently protected top-level .idea link above.
+    (worktree / "claude-target").mkdir(exist_ok=True)
+    (worktree / "claude-target/settings.json").write_text("{}\n")
+    (worktree / "nested/.claude").symlink_to(
+        worktree / "claude-target", target_is_directory=True
+    )
 
     roots = [str(worktree), str(added), str(scratch)]
     env = {

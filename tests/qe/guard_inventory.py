@@ -607,7 +607,7 @@ def _decision_mutation(kind: str, case: str) -> Generator[None, None, None]:
         yield
 
 
-def inventory() -> tuple[GuardCheck, ...]:
+def _declared_checks() -> tuple[GuardCheck, ...]:
     """One catalog for semantic authorization checks and their executable cuts.
 
     Duplicate enforcement of the same state/lease invariant is cut together;
@@ -1554,10 +1554,57 @@ def inventory() -> tuple[GuardCheck, ...]:
         )
     from .per56_inventory import append_write_checks
     from .per56_sandbox import append_sandbox_checks
+    from .confirm_inventory import append_confirm_checks
+    from .shell_inventory import append_shell_checks
+    from .hook_inventory import append_hook_checks
 
     append_write_checks(add, expression, checks)
     append_sandbox_checks(add, expression, checks)
+    append_confirm_checks(add, expression, checks)
+    append_shell_checks(add, expression, checks)
+    append_hook_checks(add, expression, checks)
     return tuple(checks)
+
+
+def inventory() -> tuple[GuardCheck, ...]:
+    """Only the checks required in both providers by Dinesh's turn-5 ruling."""
+    return tuple(
+        check
+        for check in _declared_checks()
+        if not check.name.startswith(("binding.", "sandbox."))
+    )
+
+
+def excluded_inventory() -> tuple[dict[str, Any], ...]:
+    """Keep formerly mutated checks visible with their explicit external owners."""
+    legacy = tuple(
+        {
+            "name": check.name,
+            "source": check.source,
+            "status": "excluded",
+            "tickets": ["PER-56"]
+            if check.name.startswith("sandbox.")
+            else ["PER-62", "PER-64"],
+            "owners": [
+                "skills/rex/scripts/test_run_sandbox.py",
+                ".github/workflows/check.yml",
+            ]
+            if check.name.startswith("sandbox.")
+            else ["skills/rex/scripts/test_guard_binding.py"],
+            "reason": "OS sandbox enforcement is owned by the Linux write sandbox job"
+            if check.name.startswith("sandbox.")
+            else "Session binding is owned by PER-62/PER-64",
+        }
+        for check in _declared_checks()
+        if check.name.startswith(("binding.", "sandbox."))
+    )
+    from . import guard_scope
+
+    return legacy + tuple(
+        {"name": name, "source": name, **row}
+        for name, row in guard_scope.entries().items()
+        if row["status"] == "excluded"
+    )
 
 
 def validate_entry(check: GuardCheck, rows: Iterable[Any]) -> None:
@@ -1583,6 +1630,12 @@ def validate_inventory(checks: Iterable[GuardCheck], rows: Iterable[Any]) -> Non
     from .guard_catalogue import validate_source_catalogue
 
     validate_source_catalogue(set(names))
+    from . import guard_scope
+
+    guard_scope.validate(set(names))
+    from .shell_inventory import validate_source_snapshots
+
+    validate_source_snapshots()
     nameset = set(names)
     required = {
         *(
@@ -1650,17 +1703,6 @@ def validate_inventory(checks: Iterable[GuardCheck], rows: Iterable[Any]) -> Non
         {
             *("write.protected." + name for name in ticket_guard.PROTECTED),
             *("write.any-depth." + name for name in ticket_guard.ANY_DEPTH),
-            *(
-                "sandbox.settings." + name
-                for name in (
-                    "enabled",
-                    "failIfUnavailable",
-                    "allowUnsandboxedCommands",
-                    "blockWritesOutsideWorkingDirectories",
-                    "allowWrite",
-                    "denyWrite",
-                )
-            ),
         }
     )
     if set(PROTECTED_SOURCE) != set(ticket_guard.PROTECTED) or set(
