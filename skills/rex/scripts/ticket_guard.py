@@ -75,13 +75,12 @@ WRAPPERS = frozenset(
     "env nice sudo timeout xargs declare export function local readonly typeset "
     "unset".split()
 )
-# Flags that stop a variable reaching child processes, like `unset`.
-UNEXPORTS = {
-    "export": re.compile(r"-[a-zA-Z]*n[a-zA-Z]*"),
-    "declare": re.compile(r"\+[a-zA-Z]*x[a-zA-Z]*"),
-    "typeset": re.compile(r"\+[a-zA-Z]*x[a-zA-Z]*"),
-    "local": re.compile(r"\+[a-zA-Z]*x[a-zA-Z]*"),
-}
+# `export -n` stops a variable reaching child processes, like `unset`.
+UNEXPORT_FLAG = re.compile(r"-[a-zA-Z]*n[a-zA-Z]*")
+# Without a value these can shadow the variable as unset in a function (or `+x` it).
+# Commands are read one at a time, so a top-level bare `declare` is refused too.
+DECLARATIONS = frozenset(("declare", "typeset", "local"))
+PRINT_FLAG = re.compile(r"-[a-zA-Z]*[pfF][a-zA-Z]*")
 SHELL_NAMES = frozenset({"bash", "sh", "zsh"})
 SHELL_COMMAND_FLAG = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")  # -c, -lc, -ceu
 ENV_SPLIT_FLAG = re.compile(
@@ -544,13 +543,19 @@ def _compose_start(words: list[str]) -> int | None:
 
 
 def _without_redirects(words: list[str]) -> list[str]:
-    """A command's words without redirections, which may stand before its name."""
+    """A command's words without redirections, which may stand before its name.
+
+    The tokenizer drops spacing and quotes, so a word right after a Compose value
+    flag stays as that flag's value: `--parallel 1 >log`, `-f ">"`.
+    """
     kept: list[str] = []
     rest = iter(words)
     for word in rest:
-        if set(word) <= set("<>&|") and set(word) & set("<>"):
-            if kept and kept[-1].isdigit():
-                kept.pop()  # The descriptor in `2>file`.
+        is_redirect = set(word) <= set("<>&|") and set(word) & set("<>")
+        if is_redirect and not (kept and kept[-1] in COMPOSE_VALUE_FLAGS):
+            if kept[-1:] and kept[-1].isdigit():
+                if not (kept[-2:-1] and kept[-2] in COMPOSE_VALUE_FLAGS):
+                    kept.pop()  # The descriptor in `2>file`.
             next(rest, None)
         else:
             kept.append(word)
@@ -577,9 +582,10 @@ def _overrides(words: list[str], allowed: set[str], composed: bool) -> bool:
             if base not in COMMAND_PREFIXES:
                 break
     names = {Path(word).name for word in walked}
-    unsets = bool(names & {"env", "unset"}) or any(
-        command in names and any(map(flag.fullmatch, walked))
-        for command, flag in UNEXPORTS.items()
+    unsets = (
+        bool(names & {"env", "unset"})
+        or ("export" in names and any(map(UNEXPORT_FLAG.fullmatch, walked)))
+        or (bool(names & DECLARATIONS) and not any(map(PRINT_FLAG.fullmatch, walked)))
     )
     return unsets and any(
         word == COMPOSE_ENV or (word.startswith("-") and word.endswith(COMPOSE_ENV))
