@@ -9,7 +9,9 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 import unittest
 import json
+import os
 from pathlib import Path
+from unittest.mock import patch
 
 from guard_binding import BindingError, BindingRegistry, NativeIdentity, RunSpec
 
@@ -88,15 +90,50 @@ class BindingRegistryTests(unittest.TestCase):
                     self.registry.resolve(native, "turn-1").spec.ticket_id, "PER-60"
                 )
 
+    def test_provider_identity_uses_the_shared_closed_set_and_alias(self) -> None:
+        from guard_policy import Provider
+
+        run = spec("provider-alias", "claude-code")
+        self.assertIs(run.provider, Provider.CLAUDE)
+        self.assertIs(identity(run).provider, Provider.CLAUDE)
+        self.assertEqual(run.provider.value, "claude")
+
     def test_bnd_02_conflicting_ambient_values_do_not_select_authority(self) -> None:
-        run = spec("bound")
-        native = self.ready(run)
-        # A stale native identity cannot resolve the bound run; no ambient env is an API input.
-        stale = NativeIdentity(
-            "codex", "stale-server", "stale-connection", native.session_id, "root", 1
-        )
-        with self.assertRaises(BindingError):
-            self.registry.resolve(stale, "turn-1")
+        for provider in ("claude", "codex"):
+            with self.subTest(provider=provider):
+                run = spec(f"bound-{provider}", provider)
+                native = self.ready(run)
+                environment = {
+                    "GROKBOT_TASK_ID": "another-task",
+                    "GROKBOT_TICKET": "PER-59",
+                    "GROKBOT_CALLBACK": "another-requester",
+                    "REX_BLOCK": "another-block",
+                    "REX_SESSION": "another-session",
+                }
+                # Conflicting launcher environment is not a resolver input.
+                with patch.dict(os.environ, environment, clear=False):
+                    resolved = self.registry.resolve(native, "turn-1")
+                    self.assertEqual(
+                        (
+                            resolved.spec.task_id,
+                            resolved.spec.ticket_id,
+                            resolved.spec.callback_ref,
+                            resolved.spec.rex_block,
+                        ),
+                        (run.task_id, run.ticket_id, run.callback_ref, run.rex_block),
+                    )
+                    self.assertEqual(self.registry.pending_outbox(), ())
+                # A stale native binding is independently refused.
+                stale = NativeIdentity(
+                    provider,
+                    "stale-server",
+                    "stale-connection",
+                    native.session_id,
+                    "root",
+                    1,
+                )
+                with self.assertRaises(BindingError):
+                    self.registry.resolve(stale, "turn-1")
 
     def test_bnd_03_same_cwd_concurrent_runs_keep_ticket_callback_and_block_separate(
         self,
@@ -466,6 +503,7 @@ class BindingRegistryTests(unittest.TestCase):
         run = spec("question-fence")
         native = self.ready(run)
         self.registry.enqueue_question(native, "turn-1", "request-1", {"ask": "choose"})
+        self.now += 301
         self.assertEqual(self.registry.fence_all(), 1)
         resumed = self.registry.resume(
             native, validate_ticket=lambda _: True, validate_config=lambda _: True
@@ -486,6 +524,65 @@ class BindingRegistryTests(unittest.TestCase):
             validate_config=lambda _: True,
         )
 
+    def test_expired_pending_question_recovers_across_registry_restart_only_with_valid_authority(
+        self,
+    ) -> None:
+        for invalid in (None, "ticket", "config", "identity"):
+            run = spec(f"restart-pending-expired-{invalid}")
+            native = self.ready(run)
+            self.registry.enqueue_question(
+                native, "turn-1", "request-1", {"ask": "choose"}
+            )
+            self.now += 301
+            self.registry.fence_all()
+            reopened = BindingRegistry(self.registry.path, clock=lambda: self.now)
+            candidate = native
+            if invalid == "identity":
+                candidate = NativeIdentity(
+                    "codex",
+                    "other-server",
+                    native.connection_id,
+                    native.session_id,
+                    native.agent_id,
+                    native.generation,
+                )
+            with self.subTest(invalid=invalid):
+                if invalid:
+                    with self.assertRaises(BindingError):
+                        reopened.resume(
+                            candidate,
+                            validate_ticket=lambda _: invalid != "ticket",
+                            validate_config=lambda _: invalid != "config",
+                        )
+                    # Failed revalidation never renews or admits the expired run.
+                    if invalid == "identity":
+                        continue
+                    with self.assertRaises(BindingError):
+                        reopened.resolve(native, "turn-1", allow_waiting=True)
+                resumed = reopened.resume(
+                    native,
+                    validate_ticket=lambda _: True,
+                    validate_config=lambda _: True,
+                )
+                self.assertEqual(
+                    (resumed.state, resumed.current_turn), ("waiting", "turn-1")
+                )
+                self.assertGreater(resumed.lease_until, self.now)
+                reopened.answer_question(
+                    native, "turn-1", "request-1", {"selection": "yes"}
+                )
+                self.assertEqual(reopened.pending_questions(run.run_id), ())
+
+    def test_expired_suspended_run_without_pending_question_cannot_resume(self) -> None:
+        run = spec("restart-active-expired")
+        native = self.ready(run)
+        self.now += 301
+        self.registry.fence_all()
+        with self.assertRaises(BindingError):
+            self.registry.resume(
+                native, validate_ticket=lambda _: True, validate_config=lambda _: True
+            )
+
     def test_pending_question_survives_suspend_resume_without_admitting_work(
         self,
     ) -> None:
@@ -502,6 +599,161 @@ class BindingRegistryTests(unittest.TestCase):
             self.registry.resolve(native, "turn-1")
         self.registry.answer_question(native, "turn-1", "request-1", {"choice": "one"})
         self.assertEqual(self.registry.pending_questions(run.run_id), ())
+
+    def test_active_turn_lease_renews_with_ticket_and_config_revalidation(self) -> None:
+        run = spec("lease-active")
+        native = self.ready(run)
+        self.now += 240
+        calls = []
+        renewed = self.registry.renew(
+            native,
+            validate_ticket=lambda value: (
+                calls.append(("ticket", value.run_id)) or True
+            ),
+            validate_config=lambda value: (
+                calls.append(("config", value.run_id)) or True
+            ),
+            lease_seconds=300,
+        )
+        self.assertEqual(renewed.state, "admitted")
+        self.assertEqual(renewed.current_turn, "turn-1")
+        self.assertGreater(renewed.lease_until, self.now + 299)
+        self.assertEqual(calls, [("ticket", run.run_id), ("config", run.run_id)])
+        self.now += 240
+        self.assertEqual(
+            self.registry.resolve(native, "turn-1").spec.run_id, run.run_id
+        )
+
+    def test_expired_waiting_lease_renews_then_late_answer_resumes(self) -> None:
+        run = spec("lease-waiting")
+        native = self.ready(run)
+        self.registry.enqueue_question(native, "turn-1", "request-1", {"ask": "choose"})
+        self.now += 301
+        with self.assertRaises(BindingError):
+            self.registry.answer_question(
+                native, "turn-1", "request-1", {"selection": "yes"}
+            )
+        calls = []
+        renewed = self.registry.renew(
+            native,
+            validate_ticket=lambda value: (
+                calls.append(("ticket", value.run_id)) or True
+            ),
+            validate_config=lambda value: (
+                calls.append(("config", value.run_id)) or True
+            ),
+            lease_seconds=300,
+        )
+        self.assertEqual((renewed.state, renewed.current_turn), ("waiting", "turn-1"))
+        self.assertEqual(calls, [("ticket", run.run_id), ("config", run.run_id)])
+        self.registry.answer_question(
+            native, "turn-1", "request-1", {"selection": "yes"}
+        )
+        self.assertEqual(self.registry.pending_questions(run.run_id), ())
+        self.assertEqual(
+            self.registry.admit_turn(
+                native,
+                "turn-2",
+                validate_ticket=lambda _: True,
+                validate_config=lambda _: True,
+            ).current_turn,
+            "turn-2",
+        )
+
+    def test_expired_waiting_question_can_be_inspected_but_not_effected(self) -> None:
+        run = spec("lease-inspect")
+        native = self.ready(run)
+        self.registry.enqueue_question(
+            native, "turn-1", "request-1", {"kind": "authorization"}
+        )
+        self.now += 301
+        with self.assertRaises(BindingError):
+            self.registry.resolve(native, "turn-1")
+        observed = self.registry.resolve(native, "turn-1", allow_waiting=True)
+        self.assertEqual(observed.state, "waiting")
+        with self.assertRaises(BindingError):
+            self.registry.guarded_effect(native, "turn-1", lambda _: "must not run")
+
+    def test_expired_waiting_lease_recovery_rejects_stale_ticket_or_config(
+        self,
+    ) -> None:
+        for validator in ("ticket", "config"):
+            run = spec(f"lease-invalid-{validator}")
+            native = self.ready(run)
+            self.registry.enqueue_question(
+                native, "turn-1", "request-1", {"ask": "choose"}
+            )
+            self.now += 301
+            checks = {
+                "validate_ticket": lambda _: validator != "ticket",
+                "validate_config": lambda _: validator != "config",
+            }
+            with self.subTest(validator=validator), self.assertRaises(BindingError):
+                self.registry.renew(native, **checks)
+            with self.assertRaises(BindingError):
+                self.registry.answer_question(
+                    native, "turn-1", "request-1", {"selection": "yes"}
+                )
+
+    def test_remote_approval_is_single_use_bound_to_payload_and_persisted_before_effect(
+        self,
+    ) -> None:
+        run = spec("single-use-approval")
+        native = self.ready(run)
+        approved = "a" * 64
+        self.registry.consume_approval(native, "turn-1", "grant-1", approved, approved)
+        # An external effect can happen and then report an uncertain failure.
+        # The committed approval remains consumed across controller restart.
+        effects = []
+
+        def uncertain_gateway():
+            effects.append("created")
+            raise TimeoutError("remote response lost")
+
+        with self.assertRaises(TimeoutError):
+            uncertain_gateway()
+        reopened = BindingRegistry(self.registry.path, clock=lambda: self.now)
+        for request_id, payload in (
+            ("request-1", approved),
+            ("request-2", approved),
+            ("request-3", "b" * 64),
+        ):
+            with self.subTest(request_id=request_id), self.assertRaises(BindingError):
+                reopened.consume_approval(
+                    native, "turn-1", "grant-1", approved, payload
+                )
+        self.assertEqual(effects, ["created"])
+
+    def test_remote_approval_payload_mismatch_does_not_consume_the_approved_payload(
+        self,
+    ) -> None:
+        run = spec("approval-payload")
+        native = self.ready(run)
+        approved, altered = "d" * 64, "e" * 64
+        with self.assertRaises(BindingError):
+            self.registry.consume_approval(
+                native, "turn-1", "grant-1", approved, altered
+            )
+        self.registry.consume_approval(native, "turn-1", "grant-1", approved, approved)
+
+    def test_remote_approval_claim_is_atomic_under_concurrent_replays(self) -> None:
+        run = spec("approval-race")
+        native = self.ready(run)
+        approved = "c" * 64
+
+        def claim(_: int) -> str:
+            try:
+                self.registry.consume_approval(
+                    native, "turn-1", "grant-1", approved, approved
+                )
+                return "consumed"
+            except BindingError:
+                return "denied"
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            outcomes = list(pool.map(claim, range(8)))
+        self.assertEqual(outcomes.count("consumed"), 1)
+        self.assertEqual(outcomes.count("denied"), 7)
 
 
 if __name__ == "__main__":

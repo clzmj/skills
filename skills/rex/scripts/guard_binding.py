@@ -23,10 +23,19 @@ import time
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Callable, Literal, TypeVar
+from typing import Callable, TypeVar
 
-Provider = Literal["claude", "codex"]
+from guard_policy import Provider
+
 EffectResult = TypeVar("EffectResult")
+
+
+def _provider_name(value: object) -> Provider:
+    """Normalize the compatibility alias into the shared closed provider enum."""
+    name = getattr(value, "value", value)
+    if not isinstance(name, str):
+        raise ValueError("unsupported provider")
+    return Provider.parse(name)
 
 
 class BindingError(RuntimeError):
@@ -64,6 +73,7 @@ class RunSpec:
     ticket_verified_at: str = ""
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "provider", _provider_name(self.provider))
         required = (
             self.run_id,
             self.task_id,
@@ -87,8 +97,6 @@ class RunSpec:
             )
         if self.generation < 1:
             raise ValueError("generation must be positive")
-        if self.provider not in ("claude", "codex"):
-            raise ValueError("unsupported provider")
         if self.parent_run_id == self.run_id:
             raise ValueError("run cannot parent itself")
         for field in ("artifact_roots", "read_roots", "write_roots", "scratch_roots"):
@@ -107,6 +115,7 @@ class NativeIdentity:
     generation: int
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "provider", _provider_name(self.provider))
         if not all((self.server_id, self.connection_id, self.session_id)):
             raise ValueError("native identity must be complete")
         if self.generation < 1:
@@ -205,6 +214,14 @@ class BindingRegistry:
                   event_key TEXT PRIMARY KEY, run_id TEXT NOT NULL,
                   generation INTEGER NOT NULL, event_kind TEXT NOT NULL,
                   payload_json TEXT NOT NULL, delivered_at REAL
+                );
+                CREATE TABLE IF NOT EXISTS consumed_approvals (
+                  run_id TEXT NOT NULL REFERENCES runs(run_id),
+                  generation INTEGER NOT NULL,
+                  approval_id TEXT NOT NULL,
+                  payload_digest TEXT NOT NULL,
+                  consumed_at REAL NOT NULL,
+                  PRIMARY KEY(run_id, generation, approval_id)
                 );
                 """
             )
@@ -346,7 +363,13 @@ class BindingRegistry:
             db.execute("COMMIT")
             return BoundRun(spec, identity, "bound", lease, None)
 
-    def _lookup(self, db: sqlite3.Connection, identity: NativeIdentity) -> sqlite3.Row:
+    def _lookup(
+        self,
+        db: sqlite3.Connection,
+        identity: NativeIdentity,
+        *,
+        allow_expired_waiting: bool = False,
+    ) -> sqlite3.Row:
         row = db.execute(
             """SELECT r.*, b.server_id, b.connection_id, b.session_id, b.agent_id,
                       b.provider AS bound_provider, b.lease_until AS binding_lease
@@ -357,7 +380,9 @@ class BindingRegistry:
         ).fetchone()
         if row is None or row["state"] not in ("bound", "admitted", "waiting"):
             raise BindingError("unknown, retired, or suspended native binding")
-        if min(row["lease_until"], row["binding_lease"]) <= self.clock():
+        if min(row["lease_until"], row["binding_lease"]) <= self.clock() and not (
+            allow_expired_waiting and row["state"] == "waiting"
+        ):
             raise BindingError("native binding lease expired")
         return row
 
@@ -405,12 +430,15 @@ class BindingRegistry:
             db.execute("COMMIT")
         return BoundRun(spec, identity, "admitted", row["binding_lease"], turn_id)
 
-    def resolve(self, identity: NativeIdentity, turn_id: str) -> BoundRun:
+    def resolve(
+        self, identity: NativeIdentity, turn_id: str, *, allow_waiting: bool = False
+    ) -> BoundRun:
         """Resolve an exact current admitted turn; caller must map failures to denial."""
         with closing(self._connect()) as db:
             db.execute("BEGIN")
-            row = self._lookup(db, identity)
-            if row["state"] != "admitted" or row["current_turn"] != turn_id:
+            row = self._lookup(db, identity, allow_expired_waiting=allow_waiting)
+            allowed_states = ("admitted", "waiting") if allow_waiting else ("admitted",)
+            if row["state"] not in allowed_states or row["current_turn"] != turn_id:
                 raise BindingError("turn is not the current admitted turn")
             known = db.execute(
                 "SELECT 1 FROM turns WHERE run_id=? AND generation=? AND turn_id=?",
@@ -425,6 +453,90 @@ class BindingRegistry:
                 row["binding_lease"],
                 turn_id,
             )
+
+    def renew(
+        self,
+        identity: NativeIdentity,
+        *,
+        validate_ticket: Callable[[RunSpec], bool],
+        validate_config: Callable[[RunSpec], bool],
+        lease_seconds: float = 300,
+    ) -> BoundRun:
+        """Revalidate and renew a live run, including expired waiting runs.
+
+        Expired active work cannot be revived. A pending question is recoverable
+        because its exact native identity, turn and requester are durable.
+        """
+        if lease_seconds <= 0:
+            raise ValueError("lease_seconds must be positive")
+        now = self.clock()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self._lookup(db, identity, allow_expired_waiting=True)
+            state = row["state"]
+            if state not in ("bound", "admitted", "waiting"):
+                raise BindingError("only an active or waiting run can renew")
+            expired = min(row["lease_until"], row["binding_lease"]) <= now
+            if expired and state != "waiting":
+                raise BindingError("expired active work cannot be renewed")
+            spec = _spec_from_json(row["spec_json"])
+            if not validate_ticket(spec):
+                raise BindingError("ticket is stale or no longer valid")
+            if not validate_config(spec):
+                raise BindingError("effective provider configuration changed")
+            lease = now + lease_seconds
+            db.execute(
+                "UPDATE bindings SET lease_until=? WHERE run_id=? AND generation=?",
+                (lease, spec.run_id, spec.generation),
+            )
+            db.execute(
+                "UPDATE runs SET lease_until=? WHERE run_id=?", (lease, spec.run_id)
+            )
+            db.execute("COMMIT")
+            return BoundRun(spec, identity, state, lease, row["current_turn"])
+
+    def consume_approval(
+        self,
+        identity: NativeIdentity,
+        turn_id: str,
+        approval_id: str,
+        authorized_digest: str,
+        payload_digest: str,
+    ) -> None:
+        """Commit a single-use payload-bound approval before any remote effect.
+
+        Call this as a separate transaction before entering the remote gateway.
+        An uncertain outcome stays consumed and requires a new explicit grant.
+        """
+        if not approval_id or not authorized_digest or not payload_digest:
+            raise BindingError("approval identity and payload digest are required")
+        if payload_digest != authorized_digest:
+            raise BindingError("approval payload does not match its authorized intent")
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self._lookup(db, identity)
+            if row["state"] != "admitted" or row["current_turn"] != turn_id:
+                raise BindingError("approval requires the current admitted turn")
+            known = db.execute(
+                "SELECT 1 FROM turns WHERE run_id=? AND generation=? AND turn_id=?",
+                (row["run_id"], row["generation"], turn_id),
+            ).fetchone()
+            if not known:
+                raise BindingError("approval turn was not admitted by the controller")
+            try:
+                db.execute(
+                    "INSERT INTO consumed_approvals VALUES (?, ?, ?, ?, ?)",
+                    (
+                        row["run_id"],
+                        row["generation"],
+                        approval_id,
+                        payload_digest,
+                        self.clock(),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise BindingError("approval was already consumed") from exc
+            db.execute("COMMIT")
 
     def guarded_effect(
         self,
@@ -493,25 +605,36 @@ class BindingRegistry:
             if not row or row["state"] != "suspended":
                 raise BindingError("resume requires the exact suspended native binding")
             spec = _spec_from_json(row["spec_json"])
-            if min(row["lease_until"], row["binding_lease"]) <= self.clock():
-                raise BindingError("cannot resume an expired binding")
-            if not validate_ticket(spec) or not validate_config(spec):
-                raise BindingError(
-                    "resume ticket or effective configuration is invalid"
-                )
             pending = db.execute(
                 "SELECT turn_id FROM questions WHERE run_id=? AND generation=? "
                 "AND delivery_state='pending' ORDER BY rowid LIMIT 1",
                 (spec.run_id, spec.generation),
             ).fetchone()
+            expired = min(row["lease_until"], row["binding_lease"]) <= self.clock()
+            if expired and pending is None:
+                raise BindingError(
+                    "cannot resume an expired binding without pending work"
+                )
+            if not validate_ticket(spec) or not validate_config(spec):
+                raise BindingError(
+                    "resume ticket or effective configuration is invalid"
+                )
             state = "waiting" if pending else "bound"
             current_turn = pending["turn_id"] if pending else None
+            # Successful resume follows exact native identity plus fresh ticket
+            # and config checks, then starts a new controller lease. This also
+            # recovers expired WAITING state without admitting model effects.
+            lease = self.clock() + 300
             db.execute(
-                "UPDATE runs SET state=?, current_turn=? WHERE run_id=?",
-                (state, current_turn, spec.run_id),
+                "UPDATE bindings SET lease_until=? WHERE run_id=? AND generation=?",
+                (lease, spec.run_id, spec.generation),
+            )
+            db.execute(
+                "UPDATE runs SET state=?, current_turn=?, lease_until=? WHERE run_id=?",
+                (state, current_turn, lease, spec.run_id),
             )
             db.execute("COMMIT")
-            return BoundRun(spec, identity, state, row["binding_lease"], current_turn)
+            return BoundRun(spec, identity, state, lease, current_turn)
 
     def enqueue_question(
         self, identity: NativeIdentity, turn_id: str, request_id: str, payload: object
