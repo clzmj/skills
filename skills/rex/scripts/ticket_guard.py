@@ -34,7 +34,7 @@ import re
 import shlex
 import stat
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import IntEnum, StrEnum
@@ -54,8 +54,9 @@ REVIEW_OUTPUT_ENV = "GROKBOT_REVIEW_OUTPUT"
 WRITE_ROOTS_ENV = "GROKBOT_WRITE_ROOTS"  # JSON list of resolved directories.
 RUN_DIR_ENV = "GROKBOT_RUN_DIR"  # For DONE.md and QUESTION.md.
 BRIEF_ENV = "GROKBOT_BRIEF"
-# JSON list: the hooks and config of the run's git directories, wherever they are.
-GIT_CODE_ENV = "GROKBOT_GIT_CODE"
+# JSON list of what rex-run found at launch that the file tools may not write: the hooks
+# and config of the git directories, and what instruction links point at.
+GUARDED_ENV = "GROKBOT_GUARDED_PATHS"
 # Under $HOME: hooks, settings, the installed runtime and launcher, and ticket records.
 GUARD_STATE_DIRS = (
     ".claude",
@@ -400,20 +401,6 @@ def is_protected(name: str) -> bool:
     return any(name == path or name.startswith(f"{path}/") for path in PROTECTED)
 
 
-def _raise(error: OSError) -> None:
-    raise error
-
-
-def _instruction_links(root: Path) -> Iterator[str]:
-    """The links named like instruction files anywhere under root."""
-    for at, directories, files in os.walk(root, onerror=_raise):
-        for name in (*directories, *files):
-            path = os.path.join(at, name)
-            if name.casefold() in INSTRUCTION_NAMES and os.path.islink(path):
-                yield path
-        directories[:] = [d for d in directories if d.casefold() not in UNSEARCHED_DIRS]
-
-
 def _changes_protected(target: str, root: Path) -> bool:
     """Whether writing target changes a protected path of the checkout at root.
 
@@ -435,11 +422,9 @@ def _changes_protected(target: str, root: Path) -> bool:
             if is_protected(name) or name in PROTECTED_PARENTS:
                 return True
     # What a protected link points at, which Bash is denied too.
-    links = [root / name for name in PROTECTED]
-    if root.is_dir():
-        links += map(Path, _instruction_links(root))
     return any(
-        paths[1].is_relative_to(_folded(os.path.realpath(link))) for link in links
+        paths[1].is_relative_to(_folded(os.path.realpath(root / name)))
+        for name in PROTECTED
     )
 
 
@@ -555,10 +540,10 @@ def root_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
     written = [
         _folded(os.path.realpath(path)) for path in (target, os.path.normpath(target))
     ]
-    for code in json.loads(environment.get(GIT_CODE_ENV) or "[]"):
-        guarded = _folded(os.path.realpath(code))
+    for entry in json.loads(environment.get(GUARDED_ENV) or "[]"):
+        guarded = _folded(os.path.realpath(entry))
         if any(path.is_relative_to(guarded) for path in written):
-            return f"Blocked: {target} is a git hook or git config."
+            return f"Blocked: {target} is git hooks, git config or agent instructions."
     # Question escalation reads it for what the run was asked to do.
     brief = environment.get(BRIEF_ENV)
     if brief and _folded(os.path.realpath(target)) == _folded(os.path.realpath(brief)):

@@ -1309,25 +1309,16 @@ class WriteRootTests(FileToolCase):
                     target = self.output / name
                     self.assertFalse(self.denied(tool, target, **self.session))
 
-    def test_what_a_nested_instruction_link_points_at_is_denied(self):
-        (self.output / "deep/docs").mkdir(parents=True)
-        (self.output / "deep/CLAUDE.md").symlink_to("docs/rules.md")
-        for tool in self.TOOLS:
-            target = self.output / "deep/docs/rules.md"
-            self.assertTrue(self.denied(tool, target, **self.session), tool)
-        target = self.output / "deep/docs/other.md"
-        self.assertFalse(self.denied("Write", target, **self.session))
-
-    def test_the_git_hooks_and_config_named_at_launch_are_denied(self):
+    def test_the_paths_named_at_launch_are_denied(self):
         data = self.output / "gitdata"
-        self.session["GROKBOT_GIT_CODE"] = json.dumps(
+        self.session["GROKBOT_GUARDED_PATHS"] = json.dumps(
             [str(data / "hooks"), str(data / "config")]
         )
         for name in ("hooks/pre-push", "HOOKS/pre-push", "config", "Config"):
             with self.subTest(name=name):
                 self.assertTrue(self.denied("Write", data / name, **self.session))
         self.assertFalse(self.denied("Write", data / "description", **self.session))
-        self.session["GROKBOT_GIT_CODE"] = "x"
+        self.session["GROKBOT_GUARDED_PATHS"] = "x"
         result = self.call("Write", self.output / "a.md", **self.session)
         self.assertEqual(result.returncode, 2, result.stdout)
 

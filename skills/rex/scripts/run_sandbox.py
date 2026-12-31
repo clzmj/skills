@@ -28,7 +28,7 @@ from typing import NotRequired, TypedDict
 
 import rex_client as rex
 from ticket_guard import (
-    GIT_CODE_ENV,
+    GUARDED_ENV,
     INSTRUCTION_FILES,
     INSTRUCTION_NAMES,
     NO_TICKET_ENV,
@@ -55,6 +55,8 @@ DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 QUARANTINE = "rex-run-quarantine-"
 # Where rex-run tells the callback and the auto-closer which checkouts to check.
 INTEGRITY_ENV = "GROKBOT_INTEGRITY"
+# The rest of PROTECTED; instruction files are found by name.
+PROTECTED_BY_PATH = tuple(name for name in PROTECTED if name not in INSTRUCTION_FILES)
 # The tab script's process id, for the closer to see when the tab is gone.
 TAB_PID_ENV = "GROKBOT_TAB_PID"
 # How long the closer waits for that after closing the tab.
@@ -399,8 +401,13 @@ def _git_code(git: GitDirs) -> list[Path]:
     """Code written there would run outside the sandbox at the next git command."""
     hooks = git.common / "hooks"
     hooks.mkdir(exist_ok=True)  # Or the run could make it.
-    # config.worktree can name other hooks.
-    return [hooks, git.common / "config", git.own / "config.worktree"]
+    # config.worktree can name other hooks, and commondir another repository's.
+    return [
+        hooks,
+        git.common / "config",
+        git.own / "config.worktree",
+        git.own / "commondir",
+    ]
 
 
 def _instruction_globs(directory: Path) -> list[Path]:
@@ -484,10 +491,13 @@ def settings(
     denied = [roots.run_dir / BRIEF_COPY]
     checkouts = (roots.worktree, *roots.add_dirs)
     denied += [directory / name for directory in checkouts for name in PROTECTED]
+    linked: list[Path] = []  # What instruction links point at.
     for directory in checkouts:
         if directory.is_dir():
             with _directory(None, str(directory)) as top:
-                denied += [directory / name for name in _instructions(top)]
+                found = [directory / name for name in _instructions(top)]
+            denied += found
+            linked += [path.resolve() for path in found if path.is_symlink()]
         if sys.platform == MACOS:
             denied += _instruction_globs(directory.resolve())
     code = [path for repository in added for path in _git_code(repository)]
@@ -499,7 +509,7 @@ def settings(
         code += _git_code(git)
         environment |= _git_environment(git, roots.scratch)
     denied += code
-    environment[GIT_CODE_ENV] = json.dumps([str(path) for path in code])
+    environment[GUARDED_ENV] = json.dumps([str(path) for path in (*code, *linked)])
     return _run_settings(
         environment=environment,
         directories=[roots.run_dir, roots.scratch],
@@ -526,7 +536,7 @@ def review_settings(
             NO_TICKET_ENV: "",
             REVIEW_ENV: "1",
             REVIEW_OUTPUT_ENV: str(roots.output or ""),
-            GIT_CODE_ENV: "",
+            GUARDED_ENV: "",
             INTEGRITY_ENV: "",
             **_tool_environment(roots.scratch),
         },
@@ -804,15 +814,26 @@ def protected_differences(git: GitDirs, directory: Path) -> Differences:
     queue = [
         ("".join(f"{part}/" for part in parts[:depth]) + name, 0)
         for depth in range(len(parts) + 1)
-        for name in PROTECTED
+        for name in PROTECTED_BY_PATH
     ]
-    # Instruction files below the directory too, wherever any side has one.
+    # Instruction files are taken as spelled: at each level above the directory, and
+    # anywhere below it.
     queue += [
         (path, 0)
         for path in ours.keys() | theirs.keys()
-        if path.startswith(git.prefix)
-        and INSTRUCTION_NAMES.intersection(path.casefold().split("/"))
+        if INSTRUCTION_NAMES.intersection(path.casefold().split("/"))
+        and (
+            path.startswith(git.prefix)
+            or git.prefix.startswith(path[: path.rfind("/") + 1])
+        )
     ]
+    for depth in range(len(parts)):
+        prefix = "".join(f"{part}/" for part in parts[:depth])
+        queue += [
+            (prefix + name, 0)
+            for name in os.listdir(root / prefix)
+            if name.casefold() in INSTRUCTION_NAMES
+        ]
     with _directory(None, str(directory)) as here:
         queue += [(git.prefix + path, 0) for path in _instructions(here)]
     seen: set[str] = set()
@@ -959,7 +980,9 @@ def _leaves(parent: int, name: str, at: str = "") -> Generator[str]:
 def _instructions(parent: int, at: str = "") -> Generator[str]:
     """What is on disk at or under any path named like an instruction file.
 
-    Goes through no link, and into no UNSEARCHED_DIRS. Raises as _leaves does.
+    Goes through no link, into no UNSEARCHED_DIRS and into no other checkout, which may
+    be another session's. Raises as _leaves does, but passes over a directory that is
+    gone, or is another user's and closed to us: no run can write in one.
     """
     for name in os.listdir(parent):
         mode = _mode(parent, name)
@@ -968,9 +991,20 @@ def _instructions(parent: int, at: str = "") -> Generator[str]:
         if name.casefold() in INSTRUCTION_NAMES:
             yield from _walk(parent, name, at + name)
         elif stat.S_ISDIR(mode) and name.casefold() not in UNSEARCHED_DIRS:
-            # Only to read it: a tree may hold directories that are read-only on purpose.
-            with _directory(parent, name, 0o500) as inner:
-                yield from _instructions(inner, f"{at}{name}/")
+            try:
+                # Only to read it: some trees are read-only on purpose.
+                inner = _open_directory(parent, name, 0o500)
+            except FileNotFoundError:
+                continue
+            except PermissionError:
+                if os.stat(name, dir_fd=parent).st_uid == os.getuid():
+                    raise
+                continue
+            try:
+                if _mode(inner, ".git") is None:
+                    yield from _instructions(inner, f"{at}{name}/")
+            finally:
+                os.close(inner)
 
 
 def _on_disk(parent: int, name: str) -> Entry | None:
@@ -1063,7 +1097,13 @@ class _Restore:
             for name, file in self._wanted().items()
         }
         present: set[str] = set()
-        for name in PROTECTED:
+        # What is tracked where _instructions does not look.
+        unsearched = [
+            name
+            for name in recorded
+            if UNSEARCHED_DIRS.intersection(name.casefold().split("/")[:-1])
+        ]
+        for name in (*PROTECTED_BY_PATH, *unsearched):
             with self._noting(name):
                 present |= set(_leaves(top, name))
         with self._noting(" and ".join(INSTRUCTION_FILES)):
@@ -1172,7 +1212,8 @@ def _record(root: Path, git: GitDirs | None) -> Checkout:
             above = _above(git, "HEAD")
     files: dict[str, Recorded] = {}
     with _directory(None, str(root)) as top:
-        present = {path for name in PROTECTED for path in _leaves(top, name)}
+        present = {path for name in PROTECTED_BY_PATH for path in _leaves(top, name)}
+        # As spelled on disk: by path, claude.md would be found as CLAUDE.md too.
         present |= set(_instructions(top))
         # What a link points at would stay writable.
         for name in PROTECTED_PARENTS & (tree.keys() | head.keys() | present):

@@ -174,7 +174,9 @@ case, is protected too, and so is what a link by that name points at. Bash is de
 ones there at launch; on macOS a pattern also denies new ones. Linux drops such
 patterns, so there a new one is only removed after the run. The launch check, the commit
 flags and the restore cover them. They are not searched for on disk in `node_modules`,
-`.venv` or `.git`, so that installed packages do not refuse every launch; on macOS the
+`.venv`, `.git` or another checkout inside (a directory with its own `.git`, such as a
+nested worktree that another session uses), so that neither refuses every launch nor is
+rewritten by the restore; on macOS the
 pattern still applies there, so installing a package that ships one of them in the run
 can fail. A ticket that changes such a file needs a person to make that edit. On
 Linux only files that exist at launch can be denied in an `--add-dir`; new ones are

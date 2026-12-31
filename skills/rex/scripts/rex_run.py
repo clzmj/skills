@@ -516,7 +516,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
             f"{ticket_guard.NO_TICKET_ENV} {ticket_guard.NO_TICKET_REASON_ENV} "
             f"{rex_autoclose.OPT_IN_ENV} {ticket_guard.WRITE_ROOTS_ENV} "
             f"{ticket_guard.RUN_DIR_ENV} {run_sandbox.INTEGRITY_ENV} "
-            f"{ticket_guard.GIT_CODE_ENV} {run_sandbox.TAB_PID_ENV}",
+            f"{ticket_guard.GUARDED_ENV} {run_sandbox.TAB_PID_ENV}",
             *(
                 f"export {key}={shlex.quote(value)}"
                 for key, value in environment.items()

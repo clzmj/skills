@@ -135,7 +135,7 @@ class SettingsTests(SettingsCase):
         self.assertEqual(
             {k: v for k, v in environment.items() if k.startswith("GROKBOT_")},
             {
-                "GROKBOT_GIT_CODE": "[]",
+                "GROKBOT_GUARDED_PATHS": "[]",
                 "GROKBOT_NO_TICKET": "",
                 "GROKBOT_REVIEW": "",
                 "GROKBOT_REVIEW_OUTPUT": "",
@@ -293,13 +293,24 @@ class SettingsTests(SettingsCase):
             self.assertIn(
                 str(data / name), settings["sandbox"]["filesystem"]["denyWrite"]
             )
-        for name in ("hooks/pre-push", "config"):
+        # commondir would name other hooks and another config.
+        for name in ("hooks/pre-push", "config", "commondir"):
             event = {
                 "tool_name": "Write",
                 "tool_input": {"file_path": str(data / name)},
             }
             refusal = ticket_guard.root_refusal(event, settings["env"])
             self.assertIn("git", refusal or "")
+
+    def test_what_a_nested_instruction_link_points_at_is_denied(self):
+        (self.worktree / "deep/docs").mkdir(parents=True)
+        (self.worktree / "deep/CLAUDE.md").symlink_to("docs/rules.md")
+        environment = self.build()["env"]
+        target = self.worktree / "deep/docs/rules.md"
+        event = {"tool_name": "Write", "tool_input": {"file_path": str(target)}}
+        self.assertIsNotNone(ticket_guard.root_refusal(event, environment))
+        event["tool_input"]["file_path"] = str(self.worktree / "deep/docs/other.md")
+        self.assertIsNone(ticket_guard.root_refusal(event, environment))
 
     def test_a_checkout_that_git_cannot_read_is_refused_from_below(self):
         (self.worktree / ".git").write_text("gitdir: /nowhere\n")
@@ -836,6 +847,61 @@ class ProtectedFileTests(Folder):
         self.assertTrue((self.worktree / "node_modules/AGENTS.md").exists())
         self.commit("docs/AGENTS.md", "committed")
         self.assertEqual(self.flagged(), ["docs/AGENTS.md"])
+
+    def test_an_instruction_file_in_another_case_is_one_file(self):
+        rules = self.worktree / "claude.md"
+        rules.write_text("head")
+        git(self.worktree, "add", "-f", "claude.md")
+        self.commit_index()
+        git(self.worktree, "update-ref", "refs/remotes/origin/main", "HEAD")
+        found = run_sandbox.protected_differences(
+            rex_run.git_dirs(self.worktree), self.worktree
+        )
+        self.assertEqual(found.changed, [])
+        self.relaunch()
+        self.commit("claude.md", "committed")
+        rules.write_text("a person's edit")
+        self.restore()
+        self.assertEqual(rules.read_text(), "committed")
+        saved = [p.read_text() for p in self.spec.with_suffix(".saved").rglob("*.md")]
+        self.assertEqual(saved, ["a person's edit"])
+
+    def test_another_checkout_inside_is_left_alone(self):
+        self.relaunch()
+        nested = self.worktree / "trees/x"
+        nested.parent.mkdir()
+        git(self.main, "worktree", "add", "-q", "-b", "nested", str(nested))
+        (nested / "CLAUDE.md").write_text("another session's")
+        self.restore()
+        self.assertEqual((nested / "CLAUDE.md").read_text(), "another session's")
+        self.assertEqual(self.reverted(), [])
+
+    def test_a_tracked_instruction_file_of_a_package_is_not_reported(self):
+        rules = self.worktree / "node_modules/x/AGENTS.md"
+        rules.parent.mkdir(parents=True)
+        rules.write_text("tracked")
+        git(self.worktree, "add", "-f", "node_modules/x/AGENTS.md")
+        self.commit_index()
+        self.relaunch()
+        self.assertEqual(run_sandbox.pending_restore(self.spec), ([], []))
+        rules.write_text("planted")
+        self.restore()
+        self.assertEqual(rules.read_text(), "tracked")
+
+    def test_another_users_unreadable_directory_is_passed_over(self):
+        (self.worktree / "data").mkdir()
+        opened = run_sandbox._open_directory
+
+        def refused(parent, name, needed=0o700):
+            if name == "data":
+                raise PermissionError(name)
+            return opened(parent, name, needed)
+
+        with patch.object(run_sandbox, "_open_directory", refused):
+            with self.assertRaises(PermissionError):
+                self.relaunch()
+            with patch.object(run_sandbox.os, "getuid", return_value=os.getuid() + 1):
+                self.relaunch()
 
     def tab(self):
         """A stand-in for a tab: a process that leads its own group."""
