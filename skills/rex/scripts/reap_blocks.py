@@ -30,10 +30,22 @@ from pathlib import Path
 from typing import Any
 
 import grokbot_callback as callback
+import idle_shell
 import rex_autoclose
 import rex_balance
 import rex_client as rex
+import rex_layout
 import rex_run
+from idle_shell import (
+    LOGIN_ZSH,
+    MAC_LOGIN,
+    MAC_SHELL,
+    SHELL_FLAVOR,
+    SHELL_LABEL,
+    ZSH_NAMES,
+    Terminal,
+    terminal,
+)
 from run_records import RunKind, RunRecord, load_records, record_path, save_record
 
 __all__ = ["RunKind", "RunRecord", "save_record"]
@@ -43,14 +55,8 @@ DONE_IDLE_SECONDS = 10 * 60  # A ticket run's last reply may still be being read
 ORPHAN_IDLE_SECONDS = 60 * 60  # No input or output on an unrecorded shell.
 EXITED_IDLE_SECONDS = 30 * 60  # Since the reaper first saw the pane exited.
 TERMINAL_FLAVOR_PREFIX = "com.superlogical.terminal."
-SHELL_FLAVOR = TERMINAL_FLAVOR_PREFIX + "shell"
 # Where Rex starts reading: the screen as it is now, none of the scrollback.
 LIVE_SCREEN = {"tag": "active", "x": 0, "y": 0}
-SHELL_LABEL = "shell"  # Rex's default: a renamed block is somebody's.
-ZSH_NAMES = frozenset({"zsh", "-zsh"})  # Process names of a zsh.
-LOGIN_ZSH = ("login", "/bin/zsh")  # A process name and the executable behind it.
-MAC_LOGIN = ("login", "/usr/bin/login")  # What a Mac tab starts, to run the shell.
-MAC_SHELL = ("zsh", "-zsh")  # The name and argv0 of that login shell.
 # A whole line that is only a prompt: anything typed after it, a continuation
 # prompt or an unknown theme does not match, and keeps the shell.
 BARE_PROMPT = re.compile(r"[▲❯]|(?:(?:[\w.-]+@[\w.-]+ ~ |[\w.-]+)?%)")
@@ -415,38 +421,6 @@ def read_pane(session: str, block: str) -> PaneState:
     return pane_state(process, live_screen(session, block, ScreenFormat.VT))
 
 
-@dataclass(frozen=True, slots=True)
-class Terminal:
-    jobs: bool  # Anything but the shell itself uses it.
-    idle_seconds: float  # Since it was read or written.
-
-
-def terminal(pid: int, starter: int | None = None) -> Terminal | None:
-    """What the process table and the device tell of the process's terminal.
-
-    `starter` is what runs the shell there, login on a Mac: not one of its jobs.
-    """
-    table = subprocess.run(
-        ["ps", "-A", "-o", "pid=,ppid=,tty="],
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=True,
-    )
-    rows = [line.split() for line in table.stdout.splitlines()]
-    rows = [(int(row[0]), int(row[1]), row[2]) for row in rows if len(row) == 3]
-    tty = next((tty for found, _, tty in rows if found == pid), "?")
-    if tty.startswith("?"):
-        return None
-    # Children are its jobs, stopped ones too; the terminal catches disowned ones.
-    jobs = any(
-        parent == pid or (other == tty and found not in (pid, starter))
-        for found, parent, other in rows
-    )
-    status = (Path("/dev") / tty).stat()  # Read and written: typed and printed.
-    return Terminal(jobs, time.time() - max(status.st_atime, status.st_mtime))
-
-
 def list_blocks(session: str) -> list[Block]:
     """Every block of a session, those in no window included."""
     listed = rex.rex_json(["block", "ls", "-s", session, "--json"])
@@ -469,10 +443,7 @@ def find_block(blocks: list[Block], block: str) -> Block | None:
 def local_block(session: str, block: str) -> Block | None:
     """The block if it is on this host: ps and /dev see no other."""
     found = find_block(list_blocks(session), block)
-    if not found or not found.host_id:
-        return None
-    here = rex.rex_json(["api", "call", "server.status"]).get("host_id")
-    return found if found.host_id == here else None
+    return found if found and idle_shell.this_host(found.host_id) else None
 
 
 def terminal_of(session: str, block: str, process: Process) -> Terminal | None:
@@ -734,10 +705,7 @@ def remove_emptied(session: str, name: str, closed_in: str | None) -> None:
     Another window may have just been opened: those wait for two runs.
     """
     try:
-        if session not in list_sessions():
-            return
-        others = [w for w in list_windows(session) if w.window_id != closed_in]
-        if not others and not block_ids(session):
+        if idle_shell.session_emptied(session, closed_in, rex.rex_json):
             command("session", "kill", session)
             log(f"removed empty {session} after {name}")
     except (
@@ -1041,6 +1009,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"keep {target} error {describe(error)}")
     if not args.dry_run:
         seen.save()
+        try:
+            rex_layout.rebalance()  # Group panes closed by hand since the last tick.
+        except failures as error:
+            log(f"not balanced: {type(error).__name__}")
     return 0
 
 

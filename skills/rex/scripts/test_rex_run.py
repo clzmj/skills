@@ -428,6 +428,25 @@ class LaunchScriptTests(Home):
     def command(self, **overrides):
         return shlex.split(self.script(**overrides).splitlines()[-1])[1:]
 
+    def test_every_review_gets_a_compose_project_of_its_own(self):
+        brief = self.directory("named") / "brief.md"
+        brief.write_text("```env\nCOMPOSE_PROJECT_NAME=per57\n```\n")
+        with patch.object(rex_run.rex, "STATE", self.home / "state"):
+            plain = self.home / "plain.md"
+            plain.write_text("x")
+            run = rex_run.compose_project("PER-57", plain, False)
+            reviews = [rex_run.compose_project("PER-57", brief, True) for _ in range(2)]
+        self.assertEqual(run, "per57")
+        self.assertEqual(reviews, ["per57-review-1", "per57-review-2"])
+
+    def test_a_compose_name_outside_the_env_block_is_ignored(self):
+        brief = self.directory("prose") / "brief.md"
+        brief.write_text(
+            "COMPOSE_PROJECT_NAME=bare\n```sh\nCOMPOSE_PROJECT_NAME=sh\n```\n"
+            "```env\nFOO=1\n```\nCOMPOSE_PROJECT_NAME=after\n"
+        )
+        self.assertEqual(rex_run.compose_project("PER-57", brief, False), "per57")
+
     def test_the_tab_reads_the_config_that_was_trusted(self):
         with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.home / "cfg")}):
             script = self.script()
