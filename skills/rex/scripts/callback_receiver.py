@@ -51,7 +51,9 @@ class ReceiverStore:
             except FileNotFoundError:
                 continue
             if stat.S_ISLNK(ancestor_info.st_mode):
-                raise ValueError("Receiver state path cannot include symlink directories")
+                raise ValueError(
+                    "Receiver state path cannot include symlink directories"
+                )
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         parent_info = path.parent.lstat()
         if (
@@ -59,7 +61,9 @@ class ReceiverStore:
             or parent_info.st_uid != os.getuid()
             or stat.S_IMODE(parent_info.st_mode) & 0o077
         ):
-            raise ValueError("Receiver state directory must be private and owned by this user")
+            raise ValueError(
+                "Receiver state directory must be private and owned by this user"
+            )
         try:
             info = path.lstat()
         except FileNotFoundError:
@@ -107,7 +111,14 @@ class ReceiverStore:
             return True
         if body.get("usage_only") is True:
             return False
-        meaningful_fields = ("last_message", "prompt_text", "request", "output", "result", "response")
+        meaningful_fields = (
+            "last_message",
+            "prompt_text",
+            "request",
+            "output",
+            "result",
+            "response",
+        )
         meaningful_content = any(
             isinstance(body.get(field), str) and body[field].strip()
             for field in meaningful_fields
@@ -145,7 +156,9 @@ class ReceiverStore:
                 (key, encoded, digest, int(notify)),
             )
             if notify:
-                db.execute("INSERT INTO pending_notifications(event_key) VALUES(?)", (key,))
+                db.execute(
+                    "INSERT INTO pending_notifications(event_key) VALUES(?)", (key,)
+                )
             db.commit()
         return {
             "accepted": True,
@@ -173,7 +186,7 @@ class ReceiverStore:
 
 
 def read_secret(path: Path) -> bytes:
-    with path.open("rb") as stream:
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
         info = os.fstat(stream.fileno())
         if (
             not stat.S_ISREG(info.st_mode)
@@ -243,7 +256,9 @@ def make_handler(
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             self.connection.settimeout(5)
-            if not hmac.compare_digest(self.headers.get(auth_header, "").encode(), secret):
+            if not hmac.compare_digest(
+                self.headers.get(auth_header, "").encode(), secret
+            ):
                 self.send_error(401)
                 return
             try:
@@ -259,9 +274,7 @@ def make_handler(
                 receipt = store.accept(self.headers.get("Idempotency-Key", ""), body)
             except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
                 status = (
-                    409
-                    if "conflict" in str(error) or "reused" in str(error)
-                    else 400
+                    409 if "conflict" in str(error) or "reused" in str(error) else 400
                 )
                 self.send_error(status, str(error))
                 return
@@ -272,7 +285,7 @@ def make_handler(
             self.end_headers()
             self.wfile.write(encoded)
 
-        def log_message(self, _format, *_args):
+        def log_message(self, format, *args):
             return
 
     return Handler
@@ -306,7 +319,9 @@ def main() -> int:
 
         def dispatcher():
             while True:
-                dispatch_pending(store, args.dispatch_url, args.dispatch_auth_header, dispatch_secret)
+                dispatch_pending(
+                    store, args.dispatch_url, args.dispatch_auth_header, dispatch_secret
+                )
                 threading.Event().wait(1)
 
         threading.Thread(target=dispatcher, daemon=True).start()

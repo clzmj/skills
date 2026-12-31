@@ -644,6 +644,10 @@ class BindingRegistry:
                 "AND delivery_state='pending' ORDER BY rowid LIMIT 1",
                 (spec.run_id, spec.generation),
             ).fetchone()
+            if pending is None:
+                dependency_turn = self._resume_dependency_turn(db, spec)
+                if dependency_turn is not None:
+                    pending = {"turn_id": dependency_turn}
             expired = min(row["lease_until"], row["binding_lease"]) <= self.clock()
             if expired and pending is None:
                 raise BindingError(
@@ -669,6 +673,12 @@ class BindingRegistry:
             )
             db.execute("COMMIT")
             return BoundRun(spec, identity, state, lease, current_turn)
+
+    def _resume_dependency_turn(
+        self, db: sqlite3.Connection, spec: RunSpec
+    ) -> str | None:
+        """Subclass ledgers may retain native delivery dependencies on resume."""
+        return None
 
     def enqueue_question(
         self, identity: NativeIdentity, turn_id: str, request_id: str, payload: object
@@ -734,6 +744,7 @@ class BindingRegistry:
                     "rex_window": bound.spec.rex_window,
                     "rex_block": bound.spec.rex_block,
                     "request": payload,
+                    **self._question_metadata(db, bound),
                 }
             )
             existing = db.execute(
@@ -773,6 +784,30 @@ class BindingRegistry:
             db.execute("COMMIT")
         return key
 
+    def _question_metadata(
+        self, db: sqlite3.Connection, bound: BoundRun
+    ) -> dict[str, object]:
+        spec = bound.spec
+        return {
+            "model": spec.model_request,
+            "requested_model": spec.model_request,
+            "requested_effort": spec.model_effort,
+            "tier": spec.tier,
+            "model_is_alias": spec.model_is_alias,
+            "mapping_digest": spec.mapping_digest,
+            "head": spec.reviewed_head,
+            "head_sha": spec.reviewed_head,
+            "config_digest": spec.config_digest,
+            "client_build": None,
+            "server_build": None,
+            "resolved_backend": None,
+            "backend_reason": "not exposed by provider",
+            "effective_effort": None,
+            "effort_reason": "not exposed by provider",
+            "connection": bound.identity.connection_id,
+            "agent_session_id": bound.identity.session_id,
+        }
+
     def acknowledge_question_delivery(self, event_key: str) -> None:
         """Record transport acknowledgement while retaining pending authorization."""
         with closing(self._connect()) as db:
@@ -782,7 +817,15 @@ class BindingRegistry:
             )
 
     def answer_question(
-        self, identity: NativeIdentity, turn_id: str, request_id: str, answer: object
+        self,
+        identity: NativeIdentity,
+        turn_id: str,
+        request_id: str,
+        answer: object,
+        *,
+        resume_turn: bool = False,
+        before_commit: Callable[[sqlite3.Connection, BoundRun], None] | None = None,
+        replay: Callable[[sqlite3.Connection, BoundRun], bool] | None = None,
     ) -> None:
         """Consume an answer only when exact binding and pending native request match."""
         if isinstance(answer, dict) and answer.get("accepted") is True:
@@ -792,6 +835,18 @@ class BindingRegistry:
             # An exact pending human answer can recover an expired waiting
             # lease. Other expired state still fails in _lookup.
             row = self._lookup(db, identity, allow_expired_waiting=True)
+            if replay is not None and replay(
+                db,
+                BoundRun(
+                    _spec_from_json(row["spec_json"]),
+                    identity,
+                    row["state"],
+                    row["binding_lease"],
+                    row["current_turn"],
+                ),
+            ):
+                db.execute("COMMIT")
+                return
             if row["state"] != "waiting" or row["current_turn"] != turn_id:
                 raise BindingError("no pending question on this current turn")
             changed = db.execute(
@@ -812,11 +867,26 @@ class BindingRegistry:
             db.execute(
                 "UPDATE runs SET state=?, current_turn=? WHERE run_id=?",
                 (
-                    "waiting" if pending else "bound",
-                    turn_id if pending else None,
+                    "waiting" if pending else "admitted" if resume_turn else "bound",
+                    turn_id if pending or resume_turn else None,
                     row["run_id"],
                 ),
             )
+            if before_commit is not None:
+                before_commit(
+                    db,
+                    BoundRun(
+                        _spec_from_json(row["spec_json"]),
+                        identity,
+                        "waiting"
+                        if pending
+                        else "admitted"
+                        if resume_turn
+                        else "bound",
+                        lease,
+                        turn_id if pending or resume_turn else None,
+                    ),
+                )
             db.execute("COMMIT")
 
     def pending_questions(self, run_id: str) -> tuple[tuple[str, str, str], ...]:

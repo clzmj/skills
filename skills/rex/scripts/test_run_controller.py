@@ -269,6 +269,18 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(close.call_args.args[0].rex_block, "block-one")
         with self.assertRaises(BindingError):
             self.store.cleanup(native, close=close)
+
+    def test_cleanup_receipt_survives_lease_and_restart_without_model_authority(self):
+        native = self.ready()
+        self.store.event(native, self.result())
+        self.store.close_model_authority(native)
+        self.now += 1000
+        self.store.fence_all()
+        with self.assertRaises(BindingError):
+            self.store.resolve(native, "turn-1")
+        close = Mock(return_value=True)
+        self.assertTrue(self.store.cleanup(native, close=close))
+        self.assertEqual(close.call_args.args[0].rex_block, "block-one")
         newer = self.plan("new", rex_block="block-one")
         self.store.attach(newer)
         self.assertIsNotNone(self.store.event(native, self.result()))
