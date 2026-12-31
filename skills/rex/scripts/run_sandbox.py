@@ -13,6 +13,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -20,20 +21,22 @@ import sys
 import tempfile
 import time
 from base64 import b64decode, b64encode
-from collections.abc import Generator, Sequence
+from collections.abc import Collection, Generator, Iterator, Sequence
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import NotRequired, TypedDict
 
 import rex_client as rex
 from ticket_guard import (
+    ANY_DEPTH,
+    ANY_DEPTH_NAMES,
+    CONFIG_DIRS,
     GUARDED_ENV,
     INSTRUCTION_FILES,
     INSTRUCTION_NAMES,
     NO_TICKET_ENV,
     PROTECTED,
-    PROTECTED_PARENTS,
     REVIEW_ENV,
     REVIEW_OUTPUT_ENV,
     RUN_DIR_ENV,
@@ -66,6 +69,13 @@ CHECK_FAILED = "(check failed)"
 BRIEF_COPY = "rex-run-brief.md"
 # In a permission rule these are syntax.
 RULE_CHARACTERS = frozenset("*?[]()\\")
+# An @path import as Claude Code reads one: at the start of a line, or after a space or
+# the Markdown that can open a piece of text. A backslash keeps a space in the path.
+IMPORT = re.compile(r"(?:^|[\s*_~\[|])@((?:\\ |[^\s\\])+)")
+IMPORT_START = re.compile(r"\./|~/|/.|[A-Za-z0-9._-]")
+# Neither is read for imports: a code span and a fenced code block.
+CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)")
+FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 
 
 class LinuxTool(StrEnum):
@@ -411,15 +421,141 @@ def _git_code(git: GitDirs) -> list[Path]:
 
 
 def _instruction_globs(directory: Path) -> list[Path]:
-    """macOS only: instruction files not there at launch, at any depth, in any case."""
+    """macOS only: ANY_DEPTH paths not there at launch, at any depth, in any case."""
     if set("*?[]") & set(str(directory)):
         raise TicketError(Refusal.BAD_PATH, f"{directory} holds *, ?, [ or ]")
-    return [
-        directory
-        / "**"
-        / "".join(f"[{c.upper()}{c.lower()}]" if c.isalpha() else c for c in name)
-        for name in INSTRUCTION_FILES
+    globs = []
+    for name in ANY_DEPTH:
+        folded = "".join(
+            f"[{c.upper()}{c.lower()}]" if c.isalpha() else c for c in name
+        )
+        globs.append(directory / "**" / folded)
+        if name in CONFIG_DIRS:
+            globs.append(directory / "**" / folded / "**")
+    return globs
+
+
+def _config_dirs(names: Sequence[str]) -> set[str]:
+    """The agent configuration directories that hold any of these paths."""
+    return {
+        "/".join(parts[: end + 1])
+        for parts in (name.split("/") for name in names)
+        for end, part in enumerate(parts[:-1])
+        if part.casefold() in CONFIG_DIRS
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class Imports:
+    """What the @path imports of a checkout's instruction files lead to."""
+
+    files: list[Path]
+    unresolved: list[str]  # "<file>: @<path>", from the top of the checkout.
+
+
+def _import_paths(text: str) -> Iterator[str]:
+    fence, comment = "", False
+    for line in text.splitlines():
+        if fence:
+            closing = line.strip()
+            if closing.startswith(fence) and set(closing) == {fence[0]}:
+                fence = ""
+            continue
+        # A fence inside an HTML comment is none.
+        if not comment and (opened := FENCE.match(line)):
+            fence = opened[1]
+            continue
+        line = CODE_SPAN.sub(" ", line)
+        if "<!--" in line or "-->" in line:
+            comment = line.rfind("<!--") > line.rfind("-->")
+        yield from IMPORT.findall(line)
+
+
+def _is_instructions(path: PurePath) -> bool:
+    """Whether Claude Code or Codex loads this file, imports and all."""
+    parts = [part.casefold() for part in path.parts]
+    rule = (".claude", "rules") in zip(parts, parts[1:])
+    return parts[-1] in INSTRUCTION_NAMES or (rule and parts[-1].endswith(".md"))
+
+
+def _import_target(top: Path, bases: Collection[Path], path: str) -> Path | None:
+    """The file that an import names, None unless it can be protected.
+
+    It must be a file in the checkout, outside .git, spelled as on disk and reached
+    through no link: a run could point a link elsewhere.
+    """
+    targets = set()
+    for base in bases:
+        raw = os.path.join(base, os.path.expanduser(path))
+        target = Path(os.path.normpath(raw))
+        if os.path.realpath(raw) != str(target) or not target.is_relative_to(top):
+            return None
+        targets.add(target)
+    if len(targets) != 1:
+        return None
+    (target,) = targets
+    at = top
+    for part in target.relative_to(top).parts:
+        if part.casefold() == ".git" or part not in os.listdir(at):
+            return None
+        at /= part
+    return target if target.is_file() else None
+
+
+def find_imports(directory: Path) -> Imports:
+    """Follows the @path imports of the instruction files a run in `directory` loads.
+
+    Those are the files at every level from the top of its checkout down to it, and all
+    below it.
+    """
+    directory = directory.resolve()
+    top = next(
+        (p for p in (directory, *directory.parents) if (p / ".git").exists()), directory
+    )
+    queue = [
+        (above / name, False)
+        for above in directory.parents
+        if above.is_relative_to(top)
+        for name in os.listdir(above)
+        if name.casefold() in ANY_DEPTH_NAMES
     ]
+    with _directory(None, str(directory)) as here:
+        queue += [(directory / name, False) for name in _instructions(here)]
+    files: set[Path] = set()
+    unresolved: set[str] = set()
+    seen: set[tuple[Path, bool]] = set()
+    listed: set[Path] = set()
+    while queue:
+        path, imported = queue.pop()
+        if (path, imported) in seen:
+            continue
+        seen.add((path, imported))
+        real = Path(os.path.realpath(path))
+        # A link out of the checkout is refused as a protected link.
+        if not real.is_relative_to(top) or real == top:
+            continue
+        if real.is_dir():
+            # A linked directory, such as of rules; once, as links can loop.
+            if real not in listed:
+                listed.add(real)
+                queue += [(path / name, False) for name in os.listdir(real)]
+            continue
+        if not real.is_file() or not (
+            imported or _is_instructions(path.relative_to(top))
+        ):
+            continue
+        for found in _import_paths(real.read_text(errors="replace")):
+            name = found.replace("\\ ", " ").partition("#")[0]
+            if not IMPORT_START.match(name):
+                continue
+            # A linked file may be read from either place.
+            target = _import_target(top, {path.parent, real.parent}, name)
+            if target is None:
+                unresolved.add(f"{path.relative_to(top)}: @{found}")
+                continue
+            files.add(target)
+            queue.append((target, True))
+    return Imports(sorted(files), sorted(unresolved))
 
 
 def excluded_commands() -> list[str]:
@@ -495,9 +631,14 @@ def settings(
     for directory in checkouts:
         if directory.is_dir():
             with _directory(None, str(directory)) as top:
-                found = [directory / name for name in _instructions(top)]
+                names = list(_instructions(top))
+            found = [directory / name for name in names]
             denied += found
+            denied += [directory / name for name in sorted(_config_dirs(names))]
             linked += [path.resolve() for path in found if path.is_symlink()]
+            imported = find_imports(directory).files
+            denied += imported
+            linked += imported
         if sys.platform == MACOS:
             denied += _instruction_globs(directory.resolve())
     code = [path for repository in added for path in _git_code(repository)]
@@ -565,6 +706,7 @@ class Outcome(StrEnum):
     FAILED = "protected_restore_failed"
     COMMITTED = "protected_path_committed"
     REVERTED = "protected_path_reverted"
+    SKIPPED = "protected_restore_skipped"
     ORIGIN_MOVED = "origin_main_moved"
 
 
@@ -594,6 +736,12 @@ class Checkout:
     above: Tree  # And had over a subdirectory checkout; see _above.
     origin: str  # The commit of origin/main; empty without one.
     files: dict[str, Recorded]  # By path in the directory.
+    # What the instructions import from the directory: protected like PROTECTED.
+    imports: list[str]
+    nested: dict[str, str]  # The nested checkout that held each file of files in one.
+
+    def folded_imports(self) -> frozenset[str]:
+        return frozenset(name.casefold() for name in self.imports)
 
     def git(self) -> GitDirs | None:
         if not self.git_dir:
@@ -633,8 +781,8 @@ def _read_git(git: GitDirs, *arguments: str) -> bytes:
     ).stdout
 
 
-def _tree(git: GitDirs, commit: str) -> Tree:
-    """What a commit has at protected paths, or in place of a directory of them.
+def _tree(git: GitDirs, commit: str, imports: frozenset[str] = frozenset()) -> Tree:
+    """What a commit has at protected paths, `imports` among them.
 
     Case is ignored: on APFS .Claude is .claude.
     """
@@ -643,7 +791,7 @@ def _tree(git: GitDirs, commit: str) -> Tree:
         top, name = path[: len(git.prefix)], path[len(git.prefix) :]
         folded = name.casefold()
         if top.casefold() == git.prefix.casefold() and (
-            is_protected(folded) or folded in PROTECTED_PARENTS
+            is_protected(folded) or folded in imports
         ):
             found[name] = entry
     return found
@@ -816,24 +964,33 @@ def protected_differences(git: GitDirs, directory: Path) -> Differences:
         for depth in range(len(parts) + 1)
         for name in PROTECTED_BY_PATH
     ]
-    # Instruction files are taken as spelled: at each level above the directory, and
+    # ANY_DEPTH paths are taken as spelled: at each level above the directory, and
     # anywhere below it.
-    queue += [
-        (path, 0)
-        for path in ours.keys() | theirs.keys()
-        if INSTRUCTION_NAMES.intersection(path.casefold().split("/"))
-        and (
-            path.startswith(git.prefix)
-            or git.prefix.startswith(path[: path.rfind("/") + 1])
+    for path in ours.keys() | theirs.keys():
+        names = path.split("/")
+        end = next(
+            (i for i, n in enumerate(names) if n.casefold() in ANY_DEPTH_NAMES), None
         )
-    ]
+        if end is None:
+            continue
+        # A configuration directory is compared with all it holds.
+        scope = "/".join(names[: end + 1])
+        parent = scope[: scope.rfind("/") + 1]
+        if scope.startswith(git.prefix) or git.prefix.startswith(parent):
+            queue.append((scope, 0))
     for depth in range(len(parts)):
         prefix = "".join(f"{part}/" for part in parts[:depth])
         queue += [
             (prefix + name, 0)
             for name in os.listdir(root / prefix)
-            if name.casefold() in INSTRUCTION_NAMES
+            if name.casefold() in ANY_DEPTH_NAMES
         ]
+    top_path = root.resolve()
+    queue += [
+        (str(path.relative_to(top_path)), 0)
+        for path in find_imports(directory).files
+        if path.is_relative_to(top_path)
+    ]
     with _directory(None, str(directory)) as here:
         queue += [(git.prefix + path, 0) for path in _instructions(here)]
     seen: set[str] = set()
@@ -895,12 +1052,13 @@ def _blob(git: GitDirs, entry: str) -> Recorded:
     return Recorded(mode, b64encode(content).decode())
 
 
-def _is_materialized(name: str, entry: str) -> bool:
+def _is_materialized(name: str, entry: str, imports: frozenset[str]) -> bool:
     """Whether a tree entry is a file to write. Raises for one that leads elsewhere."""
     # git checkout refuses these names, but a run can commit them.
     if {"", ".", "..", ".git"} & set(name.casefold().split("/")):
         raise OSError(f"unsafe path in a commit: {name}")
-    return entry.split()[0] != GitMode.SUBMODULE and is_protected(name)
+    protected = is_protected(name) or name.casefold() in imports
+    return entry.split()[0] != GitMode.SUBMODULE and protected
 
 
 def _mode(parent: int | None, name: str) -> int | None:
@@ -978,7 +1136,7 @@ def _leaves(parent: int, name: str, at: str = "") -> Generator[str]:
 
 
 def _instructions(parent: int, at: str = "") -> Generator[str]:
-    """What is on disk at or under any path named like an instruction file.
+    """What is on disk at or under any path named like one of ANY_DEPTH.
 
     Goes through no link and into no UNSEARCHED_DIRS. A nested checkout is searched: a
     run can plant a .git to hide one. Raises as _leaves does, but passes over a directory
@@ -988,7 +1146,7 @@ def _instructions(parent: int, at: str = "") -> Generator[str]:
         mode = _mode(parent, name)
         if mode is None:
             continue
-        if name.casefold() in INSTRUCTION_NAMES:
+        if name.casefold() in ANY_DEPTH_NAMES:
             yield from _walk(parent, name, at + name)
         elif stat.S_ISDIR(mode) and name.casefold() not in UNSEARCHED_DIRS:
             try:
@@ -1047,6 +1205,7 @@ class _Restore:
         self.lines: list[str] = []
         self.failed: list[str] = []
         self.reverted: list[str] = []
+        self.skipped: list[str] = []
 
     def _wanted(self) -> dict[str, Recorded]:
         """What the branch's HEAD has now, and your files that git did not track.
@@ -1061,10 +1220,11 @@ class _Restore:
         try:
             # Only a repository that had no commit at launch may still have none.
             born = checkout.base or _commit(git, "HEAD")
-            head = _tree(git, "HEAD") if born else {}
+            imports = checkout.folded_imports()
+            head = _tree(git, "HEAD", imports) if born else {}
             committed = {}
             for name, entry in head.items():
-                if name in own or not _is_materialized(name, entry):
+                if name in own or not _is_materialized(name, entry, imports):
                     continue
                 # Unchanged ones come from the launch: the run can write the objects.
                 unchanged = checkout.head.get(name) == entry
@@ -1102,10 +1262,10 @@ class _Restore:
             for name in recorded
             if UNSEARCHED_DIRS.intersection(name.casefold().split("/")[:-1])
         ]
-        for name in (*PROTECTED_BY_PATH, *unsearched):
+        for name in (*PROTECTED_BY_PATH, *unsearched, *self.checkout.imports):
             with self._noting(name):
                 present |= set(_leaves(top, name))
-        with self._noting(" and ".join(INSTRUCTION_FILES)):
+        with self._noting(" and ".join(ANY_DEPTH)):
             present |= set(_instructions(top))
         return recorded, present
 
@@ -1113,6 +1273,9 @@ class _Restore:
         recorded, present = self._compared(top)
         for name in sorted(present | recorded.keys()):
             with self._noting(name):
+                if self._gone(name, present):
+                    self.skipped.append(self.shown + name)
+                    continue
                 found = _on_disk(top, name) if name in present else None
                 wanted = recorded.get(name)
                 file = self.checkout.files.get(name)
@@ -1132,8 +1295,20 @@ class _Restore:
                     self._put(top, name, None)
         for name, entry in sorted(recorded.items()):
             with self._noting(name):
-                if not self._left_alone(top, name, present, entry):
+                if self._gone(name, present):
+                    self.skipped.append(self.shown + name)
+                    self.lines.append(
+                        f"{Outcome.SKIPPED} {self.shown}{name}: its checkout is gone"
+                    )
+                elif not self._left_alone(top, name, present, entry):
                     self._put(top, name, entry)
+
+    def _gone(self, name: str, present: set[str]) -> bool:
+        """Whether a file and the nested checkout that held it were both removed."""
+        holder = self.checkout.nested.get(name)
+        if not holder or name in present:
+            return False
+        return not os.path.lexists(os.path.join(self.checkout.root, holder, ".git"))
 
     def _left_alone(
         self, top: int, name: str, present: set[str], wanted: Entry | None
@@ -1204,27 +1379,42 @@ class _Restore:
 def _record(root: Path, git: GitDirs | None) -> Checkout:
     """A checkout as it is now. Refuses one whose files could not be protected."""
     base, origin, tree, head, above = "", "", Tree(), Tree(), Tree()
+    inside = root.resolve()
+    imports = [
+        str(path.relative_to(inside))
+        for path in find_imports(root).files
+        if path.is_relative_to(inside)
+    ]
+    folded = frozenset(name.casefold() for name in imports)
     if git:
         origin = _commit(git, ORIGIN_MAIN)
         if base := _base_commit(git):
-            tree, head = _tree(git, base), _tree(git, "HEAD")
+            tree, head = _tree(git, base, folded), _tree(git, "HEAD", folded)
             above = _above(git, "HEAD")
     files: dict[str, Recorded] = {}
+    nested: dict[str, str] = {}
     with _directory(None, str(root)) as top:
-        present = {path for name in PROTECTED_BY_PATH for path in _leaves(top, name)}
+        searched = (*PROTECTED_BY_PATH, *imports)
+        present = {path for name in searched for path in _leaves(top, name)}
         # As spelled on disk: by path, claude.md would be found as CLAUDE.md too.
         present |= set(_instructions(top))
-        # What a link points at would stay writable.
-        for name in PROTECTED_PARENTS & (tree.keys() | head.keys() | present):
-            raise TicketError(Refusal.BAD_PATH, f"{root / name} is not a directory")
+        # What a link or file in place of a configuration directory points at would
+        # stay writable.
+        for name in tree.keys() | head.keys() | present:
+            if name.casefold() in CONFIG_DIRS:
+                raise TicketError(Refusal.BAD_PATH, f"{root / name} is not a directory")
         for name, entry in head.items():
-            if _is_materialized(name, entry):
+            if _is_materialized(name, entry, folded):
                 assert git
                 files[name] = _blob(git, entry)
         # Files git does not track, such as your settings.local.json, stay as they are.
         for name in present - head.keys():
             if found := _on_disk(top, name):
                 files[name] = Recorded(found.mode, b64encode(found.content).decode())
+                for holder in PurePath(name).parents:
+                    if holder.parts and os.path.lexists(root / holder / ".git"):
+                        nested[name] = str(holder)
+                        break
     return Checkout(
         str(root),
         str(git.own) if git else "",
@@ -1236,6 +1426,8 @@ def _record(root: Path, git: GitDirs | None) -> Checkout:
         above,
         origin,
         files,
+        imports,
+        nested,
     )
 
 
@@ -1304,7 +1496,8 @@ def _committed(checkout: Checkout) -> list[str]:
     try:
         # A repository may still have no commit.
         if checkout.base or _commit(git, "HEAD"):
-            head, above = _tree(git, "HEAD"), _above(git, "HEAD")
+            head = _tree(git, "HEAD", checkout.folded_imports())
+            above = _above(git, "HEAD")
     except (OSError, ValueError, subprocess.SubprocessError):
         return [CHECK_FAILED]
     return sorted(
@@ -1372,6 +1565,17 @@ def pending_restore(path: Path) -> tuple[list[str], list[str]]:
         [name for r in restores for name in r.reverted],
         [name for r in restores for name in r.failed],
     )
+
+
+def skipped_protected_paths(path: Path) -> list[str]:
+    """For the callback: what a restore leaves out, its nested checkout being gone."""
+    try:
+        restores = _restores(path, path.with_suffix(".saved"))
+        for restore in restores:
+            restore.run(apply=False)
+    except SPEC_ERRORS:
+        return [CHECK_FAILED]
+    return [name for r in restores for name in r.skipped]
 
 
 def restore_protected(path: Path) -> list[str]:

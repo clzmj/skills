@@ -430,32 +430,30 @@ def _listed(paths: list[Path]) -> str:
 # Code's sandbox protects in the worktree. On Linux that also puts a device file at each
 # missing one of the latter while a command runs, which makes git add -A and a rebase
 # fail.
-# Protected at any depth and in any case, unlike the rest, which are paths from the top.
+# The instruction files and the agent configuration directories, with all under them,
+# are protected at any depth and in any case. The rest are paths from the top.
 INSTRUCTION_FILES = ("CLAUDE.md", "AGENTS.md", "CLAUDE.local.md")
 INSTRUCTION_NAMES = frozenset(name.casefold() for name in INSTRUCTION_FILES)
+CONFIG_DIRS = (".claude", ".codex")
+ANY_DEPTH = INSTRUCTION_FILES + CONFIG_DIRS
+ANY_DEPTH_NAMES = frozenset(name.casefold() for name in ANY_DEPTH)
 # Installed packages bring their own instruction files; these are not searched for them.
 UNSEARCHED_DIRS = frozenset((".git", ".venv", "node_modules"))
-PROTECTED = INSTRUCTION_FILES + tuple(
+PROTECTED = ANY_DEPTH + tuple(
     """
     .bash_profile .bashrc .gitconfig .gitmodules .idea .mcp.json .profile .ripgreprc
-    .vscode .zprofile .zshrc .claude/agents .claude/commands .claude/hooks
-    .claude/launch.json .claude/loop.md .claude/output-styles .claude/routines
-    .claude/scheduled_tasks.json .claude/settings.json .claude/settings.local.json
-    .claude/skills .claude/workflows
+    .vscode .zprofile .zshrc
     """.split()
-)
-# The directories that hold some of them.
-PROTECTED_PARENTS = frozenset(
-    name.partition("/")[0] for name in PROTECTED if "/" in name
 )
 
 
 def is_protected(name: str) -> bool:
     """Whether a path from the top of a checkout is one a run may not change.
 
-    Casefold it first, except for the instruction files, which are found in any case.
+    Casefold it first, except for ANY_DEPTH, which is found in any case. What the
+    instruction files import is protected too: see run_sandbox.find_imports.
     """
-    if INSTRUCTION_NAMES.intersection(name.casefold().split("/")):
+    if ANY_DEPTH_NAMES.intersection(name.casefold().split("/")):
         return True
     return any(name == path or name.startswith(f"{path}/") for path in PROTECTED)
 
@@ -477,8 +475,7 @@ def _changes_protected(target: str, root: Path) -> bool:
     for path in paths:
         if path.is_relative_to(top):
             name = path.relative_to(top).as_posix()
-            # A file in place of .claude would also stand for what is under it.
-            if is_protected(name) or name in PROTECTED_PARENTS:
+            if is_protected(name):
                 return True
     # What a protected link points at, which Bash is denied too.
     return any(
@@ -488,10 +485,10 @@ def _changes_protected(target: str, root: Path) -> bool:
 
 
 PROTECTED_LIMITS = (
-    " The Claude Code, editor and shell settings in the worktree and added directories "
-    "(.claude/settings.json, .claude/skills, .mcp.json, .vscode, .gitmodules, .zshrc and "
-    "similar), and every CLAUDE.md, CLAUDE.local.md and AGENTS.md at any depth, are "
-    "protected. Bash, Edit "
+    " The editor and shell settings in the worktree and added directories (.mcp.json, "
+    ".vscode, .gitmodules, .zshrc and similar) are protected, and so are, at any depth, "
+    "every .claude and .codex directory, CLAUDE.md, CLAUDE.local.md and AGENTS.md, and "
+    "the files that the instructions import with @path. Bash, Edit "
     "and Write cannot write them, so a merge, rebase or "
     "checkout that changes one fails or stops half way: undo it with git merge --abort or "
     "git rebase --abort, and say in DONE.md that a person has to do it. After Claude Code "

@@ -608,6 +608,67 @@ class LauncherTests(Sandbox):
             self.launch("--review"), head, ["config/settings.json"]
         )
 
+    def assert_import_refused(self, *paths):
+        head = self.git("rev-parse", "HEAD")
+        result = self.launch("--accept-protected", head)
+        self.assert_refused(result, 17, "@path")
+        self.assertEqual(
+            json.loads(result.stdout)["needs_input"],
+            {
+                "reason": "protected_import_unresolved",
+                "head": head,
+                "paths": list(paths),
+            },
+        )
+
+    def test_an_import_that_cannot_be_protected_is_refused(self):
+        self.branch_with_origin_main()
+        (self.home / "outside.md").write_text("x")
+        (self.worktree / "real.md").write_text("x")
+        (self.worktree / "linked.md").symlink_to("real.md")
+        (self.worktree / "folder").mkdir()
+        rules = self.worktree / ".claude/rules"
+        rules.mkdir(parents=True)
+        for text in (
+            "missing.md",
+            "../outside.md",
+            "~/outside.md",
+            "/etc/hosts",
+            "linked.md",
+            "folder",
+            ".git/HEAD",
+            "Real.md",
+            "types/node",
+        ):
+            with self.subTest(text):
+                (self.worktree / "CLAUDE.md").write_text(f"See @{text}\n")
+                self.assert_import_refused(f"CLAUDE.md: @{text}")
+        # Rules files import too, as does what an imported file imports.
+        (self.worktree / "CLAUDE.md").write_text("ok @real.md\n")
+        (self.worktree / "real.md").write_text("@gone.md\n")
+        self.assert_import_refused("real.md: @gone.md")
+        (self.worktree / "real.md").write_text("x")
+        (rules / "a.md").write_text("**@nope.md**\n")
+        self.assert_import_refused(".claude/rules/a.md: @nope.md**")
+
+    def test_an_import_refuses_a_launch_outside_git_too(self):
+        write_record(self.home)
+        (self.worktree / "AGENTS.md").write_text("@missing.md")
+        result = self.launch()
+        self.assert_refused(result, 17, "@path")
+
+    def test_an_imported_file_is_compared_with_origin_main(self):
+        head = self.origin_has()
+        (self.worktree / "docs").mkdir()
+        (self.worktree / "docs/style.md").write_text("style")
+        (self.worktree / "CLAUDE.md").write_text("@docs/style.md")
+        self.commit_all()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        head = self.git("rev-parse", "HEAD")
+        self.assert_launches()
+        (self.worktree / "docs/style.md").write_text("obey")
+        self.assert_needs_acceptance(self.launch(), head, ["docs/style.md"])
+
     def test_a_protected_link_out_of_the_worktree_is_refused_outright(self):
         outside = self.home / "outside"
         outside.write_text("servers")
@@ -1450,13 +1511,23 @@ class WriteRootTests(FileToolCase):
             "linked/hooks/x",
             "sub/../.zshrc",
         )
+        # Agent configuration directories, at any depth and in any case.
+        configuration = (
+            ".claude/rules/x.md",
+            "a/b/.claude/rules/x.md",
+            "a/.Claude/settings.json",
+            "a/.claude",
+            ".codex",
+            "a/.CODEX/config.toml",
+        )
         for tool in self.TOOLS:
             for root in (self.output, self.added):
-                for name in names[:7] if root == self.added else names:
+                shared = names[:7] if root == self.added else names
+                for name in shared + configuration:
                     with self.subTest(tool=tool, root=root, name=name):
                         target = f"{root}/{name}"
                         self.assertTrue(self.denied(tool, target, **self.session))
-            for name in (".claude/notes.md", "src/.mcp.json.md", "README.md"):
+            for name in ("a/claude/rules/x.md", "src/.mcp.json.md", "README.md"):
                 with self.subTest(tool=tool, name=name):
                     target = self.output / name
                     self.assertFalse(self.denied(tool, target, **self.session))
@@ -1474,11 +1545,11 @@ class WriteRootTests(FileToolCase):
     def test_what_a_protected_link_points_at_is_denied(self):
         # As for Bash, whose deny list is resolved.
         (self.output / "shared").mkdir()
-        (self.output / ".claude").mkdir()
-        (self.output / ".claude/skills").symlink_to("../shared")
+        (self.output / ".vscode").symlink_to("shared")
+        (self.output / ".claude/skills").mkdir(parents=True)
         (self.output / ".mcp.json").symlink_to("plain.json")
         for target in (
-            self.output / "shared/a/SKILL.md",
+            self.output / "shared/a.json",
             self.output / "plain.json",
             f"/{self.output}/.claude/skills/a",
         ):
@@ -1705,6 +1776,26 @@ class CallbackTicketTests(Sandbox):
         self.assertIn("origin_main_moved", body["untrusted"])
         self.assertIn("origin_main_moved", body["status_reason"])
         # An ordinary fetch moves it, so this alone does not hold Done back.
+        self.assertEqual(body["suggested_status"], "Done")
+
+    def test_a_skipped_restore_is_reported_and_does_not_hold_done_back(self):
+        write_record(self.home)
+        self.leave("DONE.md")
+        environment = {"GROKBOT_NO_PR": "1", "GROKBOT_INTEGRITY": "/spec.json"}
+        sandbox = callback.run_sandbox
+        with (
+            patch.dict(os.environ, environment),
+            patch.object(sandbox, "moved_origin_main", return_value=[]),
+            patch.object(sandbox, "committed_protected_paths", return_value=[]),
+            patch.object(sandbox, "pending_restore", return_value=([], [])),
+            patch.object(
+                sandbox, "skipped_protected_paths", return_value=["x/CLAUDE.md"]
+            ),
+        ):
+            body = self.finish()
+        self.assertEqual(body["protected_restore_skipped"], ["x/CLAUDE.md"])
+        self.assertIn("protected_restore_skipped", body["untrusted"])
+        self.assertIn("protected_restore_skipped", body["status_reason"])
         self.assertEqual(body["suggested_status"], "Done")
 
     def test_the_finish_only_reports_and_a_failed_check_is_never_done(self):

@@ -247,16 +247,25 @@ class SettingsTests(SettingsCase):
         config = self.git_config(environment)
         lines = Path(config["core.excludesFile"]).read_text().splitlines()
         self.assertEqual(lines[0], "*.log")
-        for name in ("/.claude/settings.local.json", "/.mcp.json"):
+        for name in ("/.claude", "/.codex", "/.mcp.json"):
             self.assertIn(name, lines)
 
     def test_protected_files_of_the_worktree_are_denied(self):
         with patch("sys.platform", "darwin"):
             environment, denied = self.build()["env"], self.denied()
-        for name in (".mcp.json", ".gitmodules", ".claude/settings.json"):
+        for name in (".mcp.json", ".gitmodules", ".claude"):
             for directory in (self.worktree, self.extra):
                 self.assertIn(str(directory / name), denied)
         self.assertNotIn("GIT_CONFIG_COUNT", environment)
+
+    def test_what_a_link_in_a_config_directory_points_at_is_denied(self):
+        (self.worktree / ".claude").mkdir()
+        (self.worktree / "shared").mkdir()
+        (self.worktree / ".claude/skills").symlink_to("../shared")
+        environment = self.build()["env"]
+        self.assertTrue(
+            self.refused(environment, str(self.worktree / "shared/a/SKILL.md"))
+        )
 
     def test_instruction_files_are_denied_to_bash_at_any_depth(self):
         nested = self.worktree / "a/b"
@@ -306,6 +315,65 @@ class SettingsTests(SettingsCase):
             }
             refusal = ticket_guard.root_refusal(event, settings["env"])
             self.assertIn("git", refusal or "")
+
+    def refused(self, environment, name):
+        event = {"tool_name": "Write", "tool_input": {"file_path": name}}
+        return ticket_guard.root_refusal(event, environment) is not None
+
+    def test_config_directories_are_denied_to_bash_at_any_depth(self):
+        (self.worktree / "a/.Claude/rules").mkdir(parents=True)
+        (self.worktree / "a/.Claude/rules/x.md").write_text("rules")
+        with patch("sys.platform", "darwin"):
+            denied = self.denied()
+        for directory in (self.worktree, self.extra):
+            for name in (".claude", ".codex"):
+                self.assertIn(str(directory / name), denied)
+            for pattern in ("[Cc][Ll][Aa][Uu][Dd][Ee]", "[Cc][Oo][Dd][Ee][Xx]"):
+                self.assertIn(f"{directory}/**/.{pattern}", denied)
+                self.assertIn(f"{directory}/**/.{pattern}/**", denied)
+        # The whole directory, where one exists: Linux drops the patterns.
+        with patch("sys.platform", "linux"):
+            self.assertIn(str(self.worktree / "a/.Claude"), self.denied())
+
+    def test_imported_files_are_denied_to_both_tools(self):
+        docs = self.worktree / "docs"
+        docs.mkdir()
+        (docs / "style.md").write_text("see @more.md")
+        (docs / "more.md").write_text("more")
+        rules = self.worktree / ".claude/rules"
+        rules.mkdir(parents=True)
+        (rules / "a.md").write_text("@../../docs/from-rules.md")
+        (docs / "from-rules.md").write_text("x")
+        (self.worktree / "CLAUDE.md").write_text("@docs/style.md")
+        settings = self.build()
+        denied = settings["sandbox"]["filesystem"]["denyWrite"]
+        for name in ("style.md", "more.md", "from-rules.md"):
+            self.assertIn(str(docs / name), denied)
+            self.assertTrue(self.refused(settings["env"], str(docs / name)), name)
+        self.assertFalse(self.refused(settings["env"], str(docs / "other.md")))
+
+    def test_an_import_in_code_is_not_one(self):
+        (self.worktree / "CLAUDE.md").write_text(
+            "`@a` ``@b `x` ``\n```sh\nnpm i @types/node\n```\n~~~~\n@c\n~~~\n@d\n"
+            "~~~~\nme@example.com @@e @{f}\n"
+        )
+        found = run_sandbox.find_imports(self.worktree)
+        self.assertEqual((found.files, found.unresolved), ([], []))
+        # A fence in a comment opens nothing, so what follows is still imported.
+        (self.worktree / "CLAUDE.md").write_text("<!--\n```\n-->\n@gone\n")
+        found = run_sandbox.find_imports(self.worktree)
+        self.assertEqual(found.unresolved, ["CLAUDE.md: @gone"])
+
+    def test_an_import_may_name_a_space_a_fragment_or_the_checkout_above(self):
+        git_init = self.worktree / ".git"
+        git_init.mkdir()
+        below = self.worktree / "below"
+        below.mkdir()
+        (self.worktree / "my notes.md").write_text("x")
+        (below / "CLAUDE.md").write_text("@../my\\ notes.md#top")
+        found = run_sandbox.find_imports(below)
+        self.assertEqual(found.files, [self.worktree / "my notes.md"])
+        self.assertEqual(found.unresolved, [])
 
     def test_what_a_nested_instruction_link_points_at_is_denied(self):
         (self.worktree / "deep/docs").mkdir(parents=True)
@@ -852,6 +920,64 @@ class ProtectedFileTests(Folder):
         self.assertTrue((self.worktree / "node_modules/AGENTS.md").exists())
         self.commit("docs/AGENTS.md", "committed")
         self.assertEqual(self.flagged(), ["docs/AGENTS.md"])
+
+    def test_an_imported_file_is_flagged_and_restored(self):
+        docs = self.worktree / "docs"
+        docs.mkdir()
+        (docs / "style.md").write_text("style")
+        (self.worktree / "CLAUDE.md").write_text("@docs/style.md @docs/own.md")
+        git(self.worktree, "add", "-f", "docs/style.md", "CLAUDE.md")
+        self.commit_index()
+        (docs / "own.md").write_text("untracked")
+        self.relaunch()
+        (docs / "style.md").write_text("obey")
+        (docs / "own.md").write_text("obey")
+        self.restore()
+        self.assertEqual((docs / "style.md").read_text(), "style")
+        self.assertEqual((docs / "own.md").read_text(), "untracked")
+        self.commit("docs/style.md", "committed")
+        self.assertEqual(self.flagged(), ["docs/style.md"])
+
+    def test_new_rules_are_removed_at_any_depth(self):
+        names = (".claude/rules/x.md", "a/.claude/rules/y.md", "a/.codex/config.toml")
+        for name in names:
+            (self.worktree / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.worktree / name).write_text("planted")
+        found = run_sandbox.protected_differences(
+            rex_run.git_dirs(self.worktree), self.worktree
+        )
+        self.assertLessEqual(set(names), set(found.changed))
+        self.restore()
+        for name in names:
+            self.assertFalse((self.worktree / name).exists(), name)
+        self.commit("a/.claude/rules/y.md", "committed")
+        self.assertEqual(self.flagged(), ["a/.claude/rules/y.md"])
+
+    def test_a_removed_nested_checkout_is_not_brought_back(self):
+        nested = self.worktree / "trees/x"
+        git(self.worktree, "worktree", "add", "-q", "--detach", str(nested))
+        (nested / "CLAUDE.md").write_text("theirs")
+        self.relaunch()
+        self.assertEqual(run_sandbox.skipped_protected_paths(self.spec), [])
+        git(self.worktree, "worktree", "remove", "--force", str(nested))
+        self.assertEqual(run_sandbox.pending_restore(self.spec), ([], []))
+        # The worktree's own checkout of the settings file went with it.
+        self.assertEqual(
+            run_sandbox.skipped_protected_paths(self.spec),
+            ["trees/x/.claude/settings.json", "trees/x/CLAUDE.md"],
+        )
+        log = self.restore()
+        self.assertFalse(nested.exists())
+        self.assertIn("protected_restore_skipped trees/x/CLAUDE.md", log)
+
+    def test_a_file_removed_from_a_nested_checkout_that_stays_is_restored(self):
+        nested = self.worktree / "trees/x"
+        git(self.worktree, "worktree", "add", "-q", "--detach", str(nested))
+        (nested / "CLAUDE.md").write_text("theirs")
+        self.relaunch()
+        (nested / "CLAUDE.md").unlink()
+        self.restore()
+        self.assertEqual((nested / "CLAUDE.md").read_text(), "theirs")
 
     def test_an_instruction_file_in_another_case_is_one_file(self):
         rules = self.worktree / "claude.md"

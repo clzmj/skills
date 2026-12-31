@@ -36,7 +36,9 @@ directories, its run directory (`~/.local/state/egm/<label>`, for `DONE.md` and
 `bubblewrap` and `socat`; without them `rex-run` refuses the run. It also refuses
 (exit 17, `needs_input` on stdout) while the `HEAD` or the disk of the worktree or an
 `--add-dir` differs from `origin/main` in protected files such as `.claude/settings.json`;
-only a person decides to pass `--accept-protected <sha>`. `git push`,
+only a person decides to pass `--accept-protected <sha>`. A run cannot change any
+`.claude` or `.codex` directory, instruction file, or file that the instructions import
+with `@path`; an import that cannot be protected refuses the launch. `git push`,
 `git fetch`, `docker compose` and, on macOS, some `gh` and `glab` subcommands run
 outside the sandbox. See [scripts/README.md](scripts/README.md#write-limits-of-a-ticketed-run)
 for the allowed paths, the reasons and the gaps.

@@ -63,6 +63,7 @@ class NeedsInputReason(StrEnum):
     PROTECTED_UNACCEPTED = "protected_path_unaccepted"
     # No sha accepts it.
     PROTECTED_LINK_OUTSIDE = "protected_link_outside"
+    PROTECTED_IMPORT_UNRESOLVED = "protected_import_unresolved"
 
 
 class NeedsInput(TypedDict):
@@ -87,24 +88,36 @@ def require_accepted(directories: Sequence[Path], accepted: Sequence[str]) -> No
     """Refuse a launch over protected files that differ from origin/main.
 
     Each such checkout, the worktree listed first, needs its HEAD accepted. A
-    protected link that leads out of one is refused whatever was accepted.
+    protected link that leads out of one is refused whatever was accepted, and so is
+    an @path import of an instruction file that cannot be protected.
     """
     for index, path in enumerate(directories):
         git = git_dirs(path)
-        if not git:
-            continue
-        found = run_sandbox.protected_differences(git, path)
-        head, paths = found.head, found.outside or found.changed
-        if not paths or (not found.outside and head and head in accepted):
+        found = run_sandbox.protected_differences(git, path) if git else None
+        head, outside = (found.head, found.outside) if found else ("", [])
+        imports = []
+        # An unsafe directory is refused as a write root, and may be all of $HOME.
+        if not (outside or unsafe_root(path)):
+            imports = run_sandbox.find_imports(path).unresolved
+        paths = outside or imports or (found.changed if found else [])
+        if not paths or (not (outside or imports) and head and head in accepted):
             continue
         if index:
             paths = [f"{path}/{name}" for name in paths]
         named = ", ".join(map(repr, paths))
-        if found.outside:
+        if outside:
             reason = NeedsInputReason.PROTECTED_LINK_OUTSIDE
             message = (
                 f"protected links in {path} lead outside the repository checkout or "
                 f"to all of it, or cannot be followed: {named}. Remove them"
+            )
+        elif imports:
+            reason = NeedsInputReason.PROTECTED_IMPORT_UNRESOLVED
+            message = (
+                f"instruction files of {path} have @path imports that cannot be "
+                f"protected: {named}. An import must name a file in the checkout, "
+                "spelled as on disk, through no link. Fix or remove it, or put text "
+                "that is not an import in backticks"
             )
         else:
             reason = NeedsInputReason.PROTECTED_UNACCEPTED

@@ -323,12 +323,16 @@ each run downloads its own packages. Tools do not install or update themselves
 #### Protected files
 
 In the worktree and each `--add-dir`, neither Bash nor the file tools can write
-`.mcp.json`, `.vscode`, `.gitmodules`, shell files or most of `.claude` (one list,
-`PROTECTED` in `ticket_guard.py`). The file tools are refused by the path as written and
-with links followed, ignoring case.
+`.mcp.json`, `.vscode`, `.gitmodules` or shell files (one list, `PROTECTED` in
+`ticket_guard.py`). The file tools are refused by the path as written and with links
+followed, ignoring case.
 
-**Agent instruction files.** Every `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md`, at any depth and in any
-case, is protected too, and so is what a link by that name points at. Bash is denied the
+**Agent instructions and configuration.** Every `CLAUDE.md`, `CLAUDE.local.md` and
+`AGENTS.md`, and every `.claude` and `.codex` directory with all in it (rules, settings,
+commands, agents, hooks, skills), at any depth and in any case, is protected too, and so
+is what a link by one of those names, or in one of those directories, points at. This
+includes `.claude/worktrees`: a run cannot write a subagent worktree made there, and a
+checkout that already holds files there is refused until accepted. Bash is denied the
 ones there at launch; on macOS a pattern also denies new ones. Linux drops such
 patterns, so there a new one is only removed after the run. The launch check, the commit
 flags and the restore cover them. They are not searched for on disk in `node_modules`,
@@ -344,6 +348,22 @@ there while a command runs, so `rex-run` sets an excludes file (with
 your global one copied in) in the run's environment only, and `git add -A` works. A
 rebase, merge or checkout that changes a protected file fails in the run, or stops
 half way.
+
+**Imported files.** At launch `rex-run` follows the `@path` imports of every
+`CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `.claude/rules/**/*.md`, and theirs in
+turn, outside code spans and fenced code blocks. What they name is protected in the same
+way: Bash, the file tools, the launch check, the restore and the commit flag. So a file
+such as `README.md` or `package.json` that the instructions import **cannot be changed by
+a run**. An import of a missing file, a directory, a file outside the checkout or under
+`.git`, one spelled in another case or reached through a link, is refused with reason
+`protected_import_unresolved`, and no sha accepts it. Prose such as `@types/node` or
+`@someone` reads as an import: put it in backticks. The files are read line by line, not
+with a Markdown parser, and a commit to an imported file above a subdirectory
+`--worktree` is not flagged (the next launch compares it).
+
+**Removed nested checkouts.** If a nested worktree or submodule that held a protected
+file at launch is gone, with its `.git`, the restore does not recreate the file.
+`run_finished` lists it in `protected_restore_skipped`, which does not hold back `Done`.
 
 **Only a commit changes a protected file for later sessions.** For the worktree and each
 `--add-dir`, `rex-run` records at launch the base commit (`git merge-base HEAD
@@ -399,7 +419,7 @@ The log and the saved files are `rex-run-<tab>.integrity.log` and `.saved/` in
 `~/.local/state/rex-visible`. It reads git with `ls-tree` and `cat-file` only, never
 `diff` or `checkout`, which would run filters and hooks that the run could have
 planted.
-A protected path that is itself a link, such as `.claude/skills`, is kept as a link.
+A link among the protected files, such as `.claude/skills/x`, is kept as a link.
 What it points at cannot be written by Bash or the file tools, but is not restored; the
 next launch compares it.
 

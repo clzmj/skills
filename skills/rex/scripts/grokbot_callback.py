@@ -185,6 +185,8 @@ class Payload(GitMetadata):
     protected_restore_failed: NotRequired[list[str]]
     # Uncommitted protected changes that were saved and undone.
     protected_path_reverted: NotRequired[list[str]]
+    # Files not put back, the nested checkout that held them being gone.
+    protected_restore_skipped: NotRequired[list[str]]
     # Checkouts whose local origin/main changed during the run.
     origin_main_moved: NotRequired[list[str]]
 
@@ -376,6 +378,12 @@ PROTECTED_FIELDS = (
     run_sandbox.Outcome.COMMITTED,
     run_sandbox.Outcome.FAILED,
     run_sandbox.Outcome.REVERTED,
+    run_sandbox.Outcome.SKIPPED,
+    run_sandbox.Outcome.ORIGIN_MOVED,
+)
+# Reported, but none of the run's doing need be: these alone do not hold back Done.
+INFORMATIONAL_FIELDS = (
+    run_sandbox.Outcome.SKIPPED,
     run_sandbox.Outcome.ORIGIN_MOVED,
 )
 
@@ -1438,6 +1446,8 @@ def _notify(agent, data, members):
             earlier = run_sandbox.reverted_protected_paths(Path(spec))
             if reverted := sorted({*earlier, *pending}):
                 envelope["protected_path_reverted"] = listed_paths(reverted)
+            if skipped := run_sandbox.skipped_protected_paths(Path(spec)):
+                envelope["protected_restore_skipped"] = listed_paths(skipped)
             if moved := run_sandbox.moved_origin_main(Path(spec)):
                 envelope["origin_main_moved"] = listed_paths(moved)
         # Inside the transaction: a failed spool write must roll back finished_turn so a later Stop can retry.
@@ -1705,9 +1715,9 @@ def payload(envelope) -> Payload:
             body[outcome.value] = paths
             body["untrusted"].append(outcome.value)
             # Also in the fields a receiver already reads; never Done before a review.
-            # A moved origin/main is only reported: an ordinary fetch moves it.
+            # An ordinary fetch moves origin/main, and an owner removes a worktree.
             if (
-                outcome != run_sandbox.Outcome.ORIGIN_MOVED
+                outcome not in INFORMATIONAL_FIELDS
                 and body.get("suggested_status") == TicketStatus.DONE
             ):
                 body["suggested_status"] = TicketStatus.IN_PROGRESS
