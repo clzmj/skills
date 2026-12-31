@@ -10,6 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 import unittest
 import json
 import os
+import threading
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -61,6 +63,44 @@ def identity(
 
 
 class BindingRegistryTests(unittest.TestCase):
+    def test_renew_validator_does_not_hold_other_runs_write_lock(self):
+        first = self.ready(spec("slow"))
+        other = self.ready(spec("other"))
+        entered, released = threading.Event(), threading.Event()
+
+        def validate(_):
+            entered.set()
+            return released.wait(3)
+
+        with ThreadPoolExecutor(1) as pool:
+            future = pool.submit(
+                lambda: self.registry.renew(
+                    first, validate_ticket=validate, validate_config=lambda _: True
+                )
+            )
+            self.assertTrue(entered.wait(1))
+            start = time.monotonic()
+            try:
+                self.registry.enqueue_question(
+                    other, "turn-1", "q1", {"question": "choose"}
+                )
+            finally:
+                released.set()
+            self.assertLess(time.monotonic() - start, 1)
+            self.assertEqual(future.result(1).spec.run_id, "slow")
+
+    def test_renew_rechecks_fencing_after_validation(self):
+        native = self.ready(spec("fenced"))
+
+        def validation(_):
+            self.registry.suspend("fenced")
+            return True
+
+        with self.assertRaises(BindingError):
+            self.registry.renew(
+                native, validate_ticket=validation, validate_config=lambda _: True
+            )
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.now = 1000.0

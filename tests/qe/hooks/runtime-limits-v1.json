@@ -1,0 +1,12 @@
+{
+  "schema": "rex.provider-usage-fixture/1",
+  "evidence_scope": "LIM-02 uses a current recorded Codex account snapshot; exhaustion and invalid controls remain synthetic; no native route qualification",
+  "cases": [
+    {"id": "LIM-01", "input": {"error": {"type": "usage_limit_reached", "code": "usage_limit_reached"}}, "expected": true},
+    {"id": "LIM-02", "recorded_source": "tests/qe/hooks/native-codex-readonly-v1.json", "expected": false},
+    {"id": "ordinary-rate-limit", "input": {"error": {"type": "rate_limit", "code": "rate_limit_exceeded"}}, "expected": null},
+    {"id": "token-count-not-subscription", "input": {"usage": {"remaining_tokens": 300}}, "expected": null},
+    {"id": "generic-error", "input": {"error": "temporarily unavailable"}, "expected": null},
+    {"id": "absent-usage", "input": {"message": "complete"}, "expected": null}
+  ]
+}
