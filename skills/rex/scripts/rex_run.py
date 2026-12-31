@@ -25,6 +25,7 @@ from collections.abc import Generator
 from pathlib import Path
 
 import claude_models
+import guard_profiles
 import rex_autoclose
 import rex_client as rex
 import run_records
@@ -380,6 +381,18 @@ def record_run(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--provider",
+        choices=list(guard_profiles.Provider),
+        default="claude-code",
+        help="Codex routes refuse until their native guard transport is qualified",
+    )
+    parser.add_argument(
+        "--guard-profile",
+        choices=list(guard_profiles.Profile),
+        default=guard_profiles.Profile.LEGACY,
+        help="strict profiles require qualified binding and independent containment",
+    )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--ticket", help="Linear identifier or issue URL")
     mode.add_argument(
@@ -428,6 +441,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.reason and not args.no_ticket:
         parser.error("--reason requires --no-ticket")
     try:
+        guard_profiles.require_launch(args.provider, args.guard_profile)
         ticket = None
         if args.no_ticket:
             if not ticket_guard.TASK_ID.fullmatch(args.label):
@@ -449,6 +463,9 @@ def main(argv: list[str] | None = None) -> int:
         pre_trust(Path(args.worktree).expanduser())
         window, block = open_tab(args, script)
         record_run(args, ticket, block)
+    except guard_profiles.AdmissionRefused as error:
+        print(f"rex-run refused: {error}", file=sys.stderr)
+        return Refusal.UNSUPPORTED_PROFILE
     except TicketError as error:
         print(f"rex-run refused: {error}", file=sys.stderr)
         return error.refusal

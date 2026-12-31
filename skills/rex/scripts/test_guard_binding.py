@@ -138,6 +138,32 @@ class BindingRegistryTests(unittest.TestCase):
                 )
                 with self.assertRaises(BindingError):
                     self.registry.resolve(li, "turn-right")
+                for run, native, turn in (
+                    (left, li, "turn-left"),
+                    (right, ri, "turn-right"),
+                ):
+                    key = self.registry.enqueue_question(
+                        native,
+                        turn,
+                        "native-request",
+                        {"callback_ref": "forged-recipient"},
+                    )
+                    payload = json.loads(
+                        next(
+                            item[2]
+                            for item in self.registry.pending_outbox()
+                            if item[0] == key
+                        )
+                    )
+                    self.assertEqual(
+                        (
+                            payload["task_id"],
+                            payload["ticket_id"],
+                            payload["callback_ref"],
+                            payload["rex_block"],
+                        ),
+                        (run.task_id, run.ticket_id, run.callback_ref, run.rex_block),
+                    )
 
     def test_binding_compare_and_set_race_has_one_owner(self) -> None:
         runs = (spec("race-a"), spec("race-b"))

@@ -51,10 +51,13 @@ REVIEW_OUTPUT_ENV = "GROKBOT_REVIEW_OUTPUT"
 # Under $HOME: hooks, settings, the installed runtime and launcher, and ticket records.
 GUARD_STATE_DIRS = (
     ".claude",
+    ".claude.json",
+    ".codex",
     ".agents",
     ".local/bin",
     ".local/share/agent-tooling",
     ".local/state/agent-tickets",
+    ".local/state/agent-runtime",
 )
 DEFAULT_MAX_AGE_HOURS = 24.0
 CLOCK_SKEW = timedelta(minutes=5)
@@ -166,6 +169,7 @@ class Refusal(IntEnum):
     BAD_MODEL = 12
     BAD_PATH = 13
     REX_FAILED = 14
+    UNSUPPORTED_PROFILE = 15
 
 
 class TicketError(Exception):

@@ -123,10 +123,20 @@ class BrokerTests(unittest.TestCase):
         grant = RemoteGrant(
             "PER-60", "linear", "save_issue", "create_issue", intent.arguments_digest
         )
+        read = ToolIntent("mcp__linear__get_issue", {"id": "PER-60"})
+        read_grant = RemoteGrant(
+            "PER-60", "linear", "get_issue", "read", read.arguments_digest
+        )
         for provider in ("claude", "codex"):
-            _, native, broker = self.ready(provider, grants=(grant,))
+            _, native, broker = self.ready(provider, grants=(grant, read_grant))
             self.assertEqual(
                 broker.call(native, "turn", "own", event(intent.tool_name, own_args)),
+                {"ok": True},
+            )
+            self.assertEqual(
+                broker.call(
+                    native, "turn", "own-read", event(read.tool_name, {"id": "PER-60"})
+                ),
                 {"ok": True},
             )
             before = len(self.remote_calls)
@@ -135,6 +145,7 @@ class BrokerTests(unittest.TestCase):
                 (intent.tool_name, {**own_args, "identifier": "PER-59"}),
                 ("mcp__fake_linear__save_issue", own_args),
                 ("mcp__linear__update_issue", {"id": "PER-60"}),
+                (read.tool_name, {"id": "PER-59"}),
                 (
                     "functions.exec",
                     {"code": "tools.mcp__linear__save_issue({id:'PER-59'})"},
