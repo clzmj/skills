@@ -5,9 +5,12 @@
 # ///
 """Ticket guardrail: launcher refusals, hook enforcement, callback fields, install."""
 
+import contextlib
+import io
 import json
 import os
 import shlex
+import signal
 import stat
 import subprocess
 import sys
@@ -97,6 +100,10 @@ class Sandbox(unittest.TestCase):
             "claude",
             'env > "$HOME/claude.env"\nprintf "%s\\n" "$@" > "$HOME/claude.args"\n',
         )
+        for tool in ("bwrap", "socat"):  # Ticketed runs on Linux need both.
+            self.fake(tool, "")
+        self.temporary = self.home / "tmp"
+        self.temporary.mkdir()
         self.worktree = self.home / "work tree"
         self.worktree.mkdir()
         self.brief = self.home / "brief dir" / "brief.md"
@@ -107,7 +114,24 @@ class Sandbox(unittest.TestCase):
             "PATH": f"{self.bin}:/usr/bin:/bin",
             "REX_SERVER": "unix:///nowhere",
             "REX_VISIBLE_STATE_DIR": str(self.home / "state"),
+            "TMPDIR": str(self.temporary),
         }
+
+    def rex_run(self, *argv):
+        """rex-run with its temporary files under this test's folder, not in /tmp."""
+        program = (
+            "import sys; from pathlib import Path; "
+            "sys.path.insert(0, sys.argv.pop(1)); import rex_run, run_sandbox; "
+            "run_sandbox.TEMP = Path(sys.argv.pop(1)); "
+            "run_sandbox.MAX_TEMP_LENGTH = 200; sys.exit(rex_run.main())"
+        )
+        return subprocess.run(
+            [sys.executable, "-c", program, str(SCRIPTS), str(self.temporary), *argv],
+            env=self.environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
 
     def fake(self, name, body):
         path = self.bin / name
@@ -128,13 +152,7 @@ class LauncherTests(Sandbox):
             **overrides,
         }
         argv = [item for key, value in options.items() for item in (f"--{key}", value)]
-        return subprocess.run(
-            [sys.executable, str(SCRIPTS / "rex_run.py"), *argv, *extra],
-            env=self.environment,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        return self.rex_run(*argv, *extra)
 
     def assert_refused(self, result, code, text):
         self.assertEqual(result.returncode, code, result.stderr)
@@ -266,7 +284,9 @@ class LauncherTests(Sandbox):
             (environment["GROKBOT_TASK_ID"], environment["GROKBOT_CALLBACK"]),
             (TASK, "dinesh"),
         )
-        self.assertEqual(environment["GROKBOT_BRIEF"], str(self.brief))
+        copy = self.home / ".local/state/egm" / TASK / "rex-run-brief.md"
+        self.assertEqual(environment["GROKBOT_BRIEF"], str(copy))
+        self.assertEqual(copy.read_text(), "do it")
         self.assertAlmostEqual(
             int(environment["GROKBOT_LAUNCHED_AT"]), time.time(), delta=60
         )
@@ -274,7 +294,36 @@ class LauncherTests(Sandbox):
         self.assertEqual(environment["GROKBOT_AUTOCLOSE"], "1")
         arguments = (self.home / "claude.args").read_text().splitlines()
         self.assertEqual(arguments[:4], ["--model", "sonnet", "--effort", "medium"])
-        self.assertIn(json.dumps(str(self.brief.parent)), "\n".join(arguments))
+        self.assertIn(str(copy), arguments[-1])
+        # Files it names may be next to the original.
+        self.assertIn(str(self.brief.parent), arguments[-1])
+        settings_file = Path(arguments[arguments.index("--settings") + 1])
+        self.assertEqual(
+            settings_file, self.home / "state" / f"rex-run-{TASK}.settings.json"
+        )
+        self.assertTrue(settings_file.is_absolute())
+        self.assertEqual(stat.S_IMODE(settings_file.stat().st_mode), 0o600)
+        settings = json.loads(settings_file.read_text())
+        # Neither Bash nor the file tools may rewrite the run's own limits.
+        self.assertIn(
+            str(settings_file.parent), settings["sandbox"]["filesystem"]["denyWrite"]
+        )
+        self.assertFalse((self.worktree / ".claude").exists())
+        self.assertEqual(
+            settings["permissions"]["allow"], [f"Read(/{self.brief.parent}/**)"]
+        )
+        (scratch,) = (self.temporary / f"rex-{os.getuid()}").iterdir()
+        run_dir = self.home / ".local/state/egm" / TASK
+        self.assertTrue(run_dir.is_dir())
+        self.assertEqual(environment["GROKBOT_RUN_DIR"], str(run_dir))
+        self.assertIs(settings["sandbox"]["enabled"], True)
+        allowed = settings["sandbox"]["filesystem"]["allowWrite"]
+        roots = [str(self.worktree), str(run_dir), str(scratch)]
+        self.assertEqual(allowed[:3], roots)
+        self.assertEqual(
+            json.loads(environment["GROKBOT_WRITE_ROOTS"]),
+            roots,
+        )
         for flag in (
             "--disallowedTools",
             "--permission-mode",
@@ -283,6 +332,529 @@ class LauncherTests(Sandbox):
         ):
             self.assertNotIn(flag, arguments)
         self.assertNotIn("GROKBOT_REVIEW_OUTPUT", environment)
+
+    def run_tab_script(self, claude):
+        """Launch in a repository with a protected file, then run the tab's script."""
+        write_record(self.home)
+        for arguments in (
+            ["init", "-q"],
+            ["add", "-f", ".mcp.json"],
+            ["commit", "-q", "--no-gpg-sign", "-m", "i"],
+            ["update-ref", "refs/remotes/origin/main", "HEAD"],
+        ):
+            (self.worktree / ".mcp.json").write_text("servers")
+            subprocess.run(
+                ["git", "-C", str(self.worktree), "-c", "user.name=t"]
+                + ["-c", "user.email=t@t", *arguments],
+                env=self.environment,
+                check=True,
+            )
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.fake("claude", claude)
+        script = self.home / "state" / f"rex-run-{TASK}.sh"
+        return subprocess.Popen(
+            ["/bin/sh", str(script)],
+            env=self.environment,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+    def test_protected_files_are_restored_when_claude_exits(self):
+        tab = self.run_tab_script("echo stale > .mcp.json\nexit 3\n")
+        self.assertEqual(tab.wait(30), 3)
+        self.assertEqual((self.worktree / ".mcp.json").read_text(), "servers")
+        log = self.home / "state" / f"rex-run-{TASK}.integrity.log"
+        self.assertIn("restored .mcp.json", log.read_text())
+
+    def test_protected_files_are_restored_when_the_tab_hangs_up(self):
+        ready = self.home / "ready"
+        tab = self.run_tab_script(
+            f"rm .mcp.json\ntouch {shlex.quote(str(ready))}\nexec sleep 30\n"
+        )
+        deadline = time.monotonic() + 20
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        os.killpg(tab.pid, signal.SIGHUP)
+        self.assertEqual(tab.wait(30), 129)
+        self.assertEqual((self.worktree / ".mcp.json").read_text(), "servers")
+
+    def test_the_settings_path_is_absolute_with_a_relative_state_directory(self):
+        write_record(self.home)
+        self.environment["REX_VISIBLE_STATE_DIR"] = os.path.relpath(self.home / "state")
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        script = (self.home / "state" / f"rex-run-{TASK}.sh").read_text()
+        words = shlex.split(script.splitlines()[-1])
+        self.assertTrue(Path(words[words.index("--settings") + 1]).is_absolute())
+
+    def test_a_worktree_or_added_directory_that_is_a_link_is_refused(self):
+        write_record(self.home)
+        link = self.home / "link"
+        link.symlink_to(self.worktree)
+        self.assert_refused(self.launch("--add-dir", str(link)), 13, "is a link")
+        self.assert_refused(self.launch("--worktree", f"{link}/"), 13, "is a link")
+
+    def git(self, *arguments):
+        identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        command = ["git", "-C", str(self.worktree), *identity, *arguments]
+        result = subprocess.run(
+            command, env=self.environment, check=True, capture_output=True, text=True
+        )
+        return result.stdout.strip()
+
+    def commit_protected(self, content, name=".claude/settings.json"):
+        """A commit of a protected file, as a run could leave one; returns HEAD."""
+        path = self.worktree / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(content)
+        self.git("add", "-f", name)
+        self.git("commit", "-q", "--no-gpg-sign", "-m", "run")
+        return self.git("rev-parse", "HEAD")
+
+    def branch_with_origin_main(self):
+        write_record(self.home)
+        self.git("init", "-q")
+        self.git("commit", "-q", "--no-gpg-sign", "--allow-empty", "-m", "i")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def assert_needs_acceptance(self, result, head, paths):
+        self.assert_refused(result, 17, "--accept-protected")
+        for path in paths:
+            self.assertIn(path, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout),
+            {
+                "needs_input": {
+                    "reason": "protected_path_unaccepted",
+                    "head": head,
+                    "paths": paths,
+                }
+            },
+        )
+
+    def test_a_committed_protected_change_is_refused(self):
+        self.branch_with_origin_main()
+        head = self.commit_protected("{}")
+        self.assert_needs_acceptance(self.launch(), head, [".claude/settings.json"])
+        self.assertFalse((self.home / "state" / f"rex-run-{TASK}.sh").exists())
+
+    def test_accept_protected_takes_only_the_current_head(self):
+        self.branch_with_origin_main()
+        stale = self.commit_protected("{}")
+        head = self.commit_protected('{"hooks": {}}')
+        for sha in (stale, head[:12], "HEAD"):
+            with self.subTest(sha=sha):
+                result = self.launch("--accept-protected", sha)
+                self.assert_needs_acceptance(result, head, [".claude/settings.json"])
+        result = self.launch("--accept-protected", head)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        script = (self.home / "state" / f"rex-run-{TASK}.sh").read_text()
+        self.assertIn("--settings", shlex.split(script.splitlines()[-1]))
+
+    def test_without_an_origin_main_every_committed_protected_file_needs_accepting(
+        self,
+    ):
+        write_record(self.home)
+        self.git("init", "-q")
+        head = self.commit_protected("servers", ".mcp.json")
+        self.assert_needs_acceptance(self.launch(), head, [".mcp.json"])
+
+    def test_reviews_and_unticketed_runs_are_refused_too(self):
+        self.branch_with_origin_main()
+        head = self.commit_protected("servers", ".mcp.json")
+        unticketed = [
+            "--no-ticket",
+            "--reason=r",
+            f"--label={TASK}",
+            "--role=normal",
+            f"--worktree={self.worktree}",
+            f"--brief={self.brief}",
+            "--callback=jim",
+        ]
+        for result in (self.launch("--review"), self.rex_run(*unticketed)):
+            self.assert_needs_acceptance(result, head, [".mcp.json"])
+        result = self.launch("--review", f"--accept-protected={head}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_an_added_directory_needs_its_own_head_accepted(self):
+        self.branch_with_origin_main()
+        head = self.commit_protected("{}")
+        added, self.worktree = self.worktree, self.home / "other"
+        self.worktree.mkdir()
+        path = f"{added}/.claude/settings.json"
+        self.assert_needs_acceptance(self.launch(f"--add-dir={added}"), head, [path])
+        result = self.launch(f"--add-dir={added}", f"--accept-protected={head}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def origin_has(self, content="{}"):
+        """A protected settings file that origin/main and HEAD agree on."""
+        self.branch_with_origin_main()
+        head = self.commit_protected(content)
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        return head
+
+    def commit_all(self):
+        self.git("add", "-A", "-f")
+        self.git("commit", "-q", "--no-gpg-sign", "-m", "more")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        return self.git("rev-parse", "HEAD")
+
+    def assert_launches(self, *extra, **overrides):
+        result = self.launch(*extra, **overrides)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # For the refusals that follow, which must open no tab.
+        self.rex_log.unlink()
+
+    def test_an_uncommitted_protected_change_on_disk_is_refused(self):
+        head = self.origin_has()
+        settings = self.worktree / ".claude/settings.json"
+        self.assert_launches()
+        for name, change in {
+            "edited": lambda: settings.write_text('{"hooks": {}}'),
+            "mode": lambda: settings.chmod(0o755),
+            "deleted": settings.unlink,
+        }.items():
+            with self.subTest(name):
+                change()
+                self.assert_needs_acceptance(
+                    self.launch(), head, [".claude/settings.json"]
+                )
+                self.git("checkout", "-q", "--", ".")
+                settings.chmod(0o644)
+        (self.worktree / ".mcp.json").write_text("servers")
+        self.assert_needs_acceptance(self.launch(), head, [".mcp.json"])
+        self.assert_launches("--accept-protected", head)
+
+    def test_ds_store_files_are_ignored_at_any_depth(self):
+        head = self.origin_has()
+        for folder in (".claude/skills/a/b", ".idea", ".vscode"):
+            (self.worktree / folder).mkdir(parents=True)
+            (self.worktree / folder / ".DS_Store").write_bytes(b"finder")
+        self.assert_launches()
+        # Committed ones, not in origin/main, are ignored as well.
+        self.git("add", "-f", "-A")
+        self.git("commit", "-q", "--no-gpg-sign", "-m", "run")
+        self.assert_launches()
+        # A link by that name is still followed.
+        (self.worktree / ".idea/.DS_Store").unlink()
+        (self.worktree / ".idea/.DS_Store").symlink_to(self.home / "outside")
+        result = self.launch("--accept-protected", head)
+        self.assert_refused(result, 17, ".idea/.DS_Store")
+
+    def test_an_untracked_local_settings_file_is_named_with_the_way_on(self):
+        head = self.origin_has()
+        (self.worktree / ".claude/settings.local.json").write_text("{}")
+        result = self.launch()
+        self.assert_needs_acceptance(result, head, [".claude/settings.local.json"])
+        self.assertIn("move an untracked one out of the checkout", result.stderr)
+        self.assertIn(f"--accept-protected {head}", result.stderr)
+
+    def test_files_left_by_a_soft_reset_are_refused(self):
+        self.branch_with_origin_main()
+        self.commit_protected("{}")
+        self.git("reset", "-q", "HEAD~1")
+        head = self.git("rev-parse", "HEAD")
+        self.assert_needs_acceptance(self.launch(), head, [".claude/settings.json"])
+
+    def test_a_subdirectory_worktree_is_checked_from_the_repository_root(self):
+        head = self.origin_has()
+        sub = self.worktree / "a/b"
+        sub.mkdir(parents=True)
+        # A review: other ticketed runs take no subdirectory of a main checkout.
+        launch = {"worktree": str(sub)}
+        self.assert_launches("--review", **launch)
+        (self.worktree / ".claude/settings.json").write_text("changed")
+        result = self.launch("--review", **launch)
+        self.assert_needs_acceptance(result, head, ["../../.claude/settings.json"])
+        self.git("checkout", "-q", "--", ".")
+        # A level between the root and the directory is read by Claude Code too.
+        (self.worktree / "a/.mcp.json").write_text("servers")
+        result = self.launch("--review", **launch)
+        self.assert_needs_acceptance(result, head, ["../.mcp.json"])
+
+    def test_a_linked_protected_path_is_compared_by_what_it_leads_to(self):
+        self.branch_with_origin_main()
+        (self.worktree / "config/skills").mkdir(parents=True)
+        (self.worktree / "config/skills/one.md").write_text("skill")
+        (self.worktree / "config/mcp.json").write_text("servers")
+        (self.worktree / ".claude").mkdir()
+        (self.worktree / ".claude/skills").symlink_to("../config/skills")
+        (self.worktree / ".mcp.json").symlink_to("config/mcp.json")
+        head = self.commit_all()
+        # A review: a ticketed run refuses a link in place of .claude, not below it.
+        self.assert_launches("--review")
+        for target, reported in {
+            "config/mcp.json": "config/mcp.json",
+            "config/skills/one.md": "config/skills/one.md",
+        }.items():
+            with self.subTest(target):
+                (self.worktree / target).write_text("changed")
+                self.assert_needs_acceptance(self.launch("--review"), head, [reported])
+                self.git("checkout", "-q", "--", ".")
+
+    def test_a_committed_change_behind_a_link_is_refused(self):
+        self.branch_with_origin_main()
+        (self.worktree / "config").mkdir()
+        (self.worktree / "config/settings.json").write_text("{}")
+        (self.worktree / ".claude").symlink_to("config")
+        self.commit_all()
+        (self.worktree / "config/settings.json").write_text("changed")
+        self.git("commit", "-q", "--no-gpg-sign", "-am", "run")
+        head = self.git("rev-parse", "HEAD")
+        # Put back on disk: HEAD alone still differs.
+        (self.worktree / "config/settings.json").write_text("{}")
+        self.assert_needs_acceptance(
+            self.launch("--review"), head, ["config/settings.json"]
+        )
+
+    def assert_import_refused(self, *paths):
+        head = self.git("rev-parse", "HEAD")
+        result = self.launch("--accept-protected", head)
+        self.assert_refused(result, 17, "@path")
+        self.assertEqual(
+            json.loads(result.stdout)["needs_input"],
+            {
+                "reason": "protected_import_unresolved",
+                "head": head,
+                "paths": list(paths),
+            },
+        )
+
+    def test_an_import_that_cannot_be_protected_is_refused(self):
+        self.branch_with_origin_main()
+        (self.home / "outside.md").write_text("x")
+        (self.worktree / "real.md").write_text("x")
+        rules = self.worktree / ".claude/rules"
+        rules.mkdir(parents=True)
+        for text in ("../outside.md", "~/outside.md", "/etc/hosts", ".git/HEAD"):
+            with self.subTest(text):
+                (self.worktree / "CLAUDE.md").write_text(f"See @{text}\n")
+                self.assert_import_refused(f"CLAUDE.md: @{text}")
+        # Rules files import too, as does what an imported file imports.
+        (self.worktree / "CLAUDE.md").write_text("ok @real.md\n")
+        (self.worktree / "real.md").write_text("@../outside.md\n")
+        self.assert_import_refused("real.md: @../outside.md")
+        (self.worktree / "real.md").write_text("x")
+        (rules / "a.md").write_text("**@~/outside.md**\n")
+        self.assert_import_refused(".claude/rules/a.md: @~/outside.md**")
+
+    def test_an_import_refuses_a_launch_outside_git_too(self):
+        write_record(self.home)
+        (self.home / "outside.md").write_text("x")
+        (self.worktree / "AGENTS.md").write_text("@../outside.md")
+        result = self.launch()
+        self.assert_refused(result, 17, "@path")
+
+    def test_an_imported_file_is_compared_with_origin_main(self):
+        head = self.origin_has()
+        (self.worktree / "docs").mkdir()
+        (self.worktree / "docs/style.md").write_text("style")
+        (self.worktree / "CLAUDE.md").write_text("@docs/style.md")
+        self.commit_all()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        head = self.git("rev-parse", "HEAD")
+        self.assert_launches()
+        (self.worktree / "docs/style.md").write_text("obey")
+        self.assert_needs_acceptance(self.launch(), head, ["docs/style.md"])
+
+    def test_a_protected_link_out_of_the_worktree_is_refused_outright(self):
+        outside = self.home / "outside"
+        outside.write_text("servers")
+        self.branch_with_origin_main()
+        link = self.worktree / ".mcp.json"
+        link.symlink_to(outside)
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                head = self.commit_all() if committed else self.git("rev-parse", "HEAD")
+                result = self.launch("--accept-protected", head)
+                self.assert_refused(result, 17, "lead outside the repository")
+                self.assertEqual(
+                    json.loads(result.stdout)["needs_input"],
+                    {
+                        "reason": "protected_link_outside",
+                        "head": head,
+                        "paths": [".mcp.json"],
+                    },
+                )
+
+    def test_a_link_that_cannot_be_followed_safely_is_refused(self):
+        self.branch_with_origin_main()
+        head = self.git("rev-parse", "HEAD")
+        link = self.worktree / ".mcp.json"
+        # Endless, and ".." after a name, which may itself be a link.
+        for text in (".mcp.json/y", "x/../servers.json"):
+            with self.subTest(text):
+                link.unlink(missing_ok=True)
+                link.symlink_to(text)
+                result = self.launch("--accept-protected", head)
+                self.assert_refused(result, 17, "cannot be followed")
+
+    def test_a_committed_link_with_a_nul_is_refused(self):
+        self.branch_with_origin_main()
+        (self.worktree / "text").write_bytes(b"a\0b")
+        blob = self.git("hash-object", "-w", "text")
+        self.git("update-index", "--add", "--cacheinfo", f"120000,{blob},.mcp.json")
+        self.git("commit", "-q", "--no-gpg-sign", "-m", "run")
+        self.assert_refused(self.launch("--review"), 17, "cannot be followed")
+
+    def test_an_added_directory_is_a_write_root(self):
+        write_record(self.home)
+        extra = self.home / "extra"
+        extra.mkdir()
+        result = self.launch("--add-dir", str(extra))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        script = (self.home / "state" / f"rex-run-{TASK}.sh").read_text()
+        (line,) = [x for x in script.splitlines() if "export GROKBOT_WRITE_ROOTS" in x]
+        self.assertIn(str(extra), json.loads(shlex.split(line)[1].partition("=")[2]))
+
+    def test_a_relaunch_replaces_the_copy_of_the_brief(self):
+        write_record(self.home)
+        self.assertEqual(self.launch().returncode, 0)
+        self.brief.write_text("do more")
+        self.assertEqual(self.launch().returncode, 0)
+        run_dir = self.home / ".local/state/egm" / TASK
+        self.assertEqual((run_dir / "rex-run-brief.md").read_text(), "do more")
+        # A run could leave a link there for rex-run, which is not sandboxed.
+        (run_dir / "rex-run-brief.md").unlink()
+        victim = self.home / "victim"
+        victim.write_text("keep")
+        (run_dir / "rex-run-brief.md").symlink_to(victim)
+        self.assertEqual(self.launch().returncode, 0)
+        self.assertEqual(victim.read_text(), "keep")
+
+    def test_a_relaunch_does_not_write_through_links_left_by_the_run(self):
+        write_record(self.home)
+        subprocess.run(
+            ["git", "init", "-q", str(self.worktree)], env=self.environment, check=True
+        )
+        self.assertEqual(self.launch().returncode, 0)
+        (old,) = (self.temporary / f"rex-{os.getuid()}").iterdir()
+        victim = self.home / "victim"
+        victim.write_text("keep")
+        (old / "git-excludes").unlink()
+        (old / "git-excludes").symlink_to(victim)
+        self.assertEqual(self.launch().returncode, 0)
+        self.assertEqual(victim.read_text(), "keep")
+        (new,) = (self.temporary / f"rex-{os.getuid()}").iterdir()
+        self.assertNotEqual(new, old)
+        # The run directory itself, which the next launch would make a write root.
+        run_dir = self.home / ".local/state/egm" / TASK
+        elsewhere = self.home / "elsewhere"
+        run_dir.rename(elsewhere)
+        run_dir.symlink_to(elsewhere)
+        self.rex_log.unlink()
+        self.assert_refused(self.launch(), 13, "is a link")
+
+    def test_a_quarantined_directory_is_refused_in_every_mode(self):
+        write_record(self.home)
+        extra = self.home / "extra"
+        extra.mkdir()
+        self.assertEqual(self.launch("--add-dir", str(extra)).returncode, 0)
+        spec = self.home / "state" / f"rex-run-{TASK}.integrity.json"
+        moved = extra.rename(self.home / "moved")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(callback.run_sandbox.restore_protected(spec), [str(extra)])
+        moved.rename(extra)
+        self.rex_log.unlink()
+        for arguments in (
+            ("--add-dir", str(extra)),
+            ("--review", "--add-dir", str(extra)),
+        ):
+            with self.subTest(arguments=arguments):
+                self.assert_refused(self.launch(*arguments), 16, "then delete")
+        self.assertEqual(self.launch().returncode, 0)
+
+    def test_a_scratch_directory_that_cannot_be_made_is_refused(self):
+        write_record(self.home)
+        (self.temporary / f"rex-{os.getuid()}").write_text("")
+        self.assert_refused(self.launch(), 13, "writable directories")
+
+    def test_write_roots_may_not_hold_home_or_guard_state(self):
+        write_record(self.home)
+        guard = self.home / ".claude" / "skills"
+        guard.mkdir(parents=True)
+        state = self.home / "state"  # Holds the run's settings file.
+        state.mkdir()
+        for path in (self.home, self.home.parent, guard, state, "/"):
+            for arguments in (
+                {"worktree": str(path)},
+                {"add-dir": str(path)},
+            ):
+                with self.subTest(arguments=arguments):
+                    self.assert_refused(self.launch(**arguments), 13, "guard state")
+
+    @unittest.skipIf(sys.platform == "darwin", "macOS needs no extra tools")
+    def test_refuses_a_ticketed_run_that_cannot_be_sandboxed(self):
+        write_record(self.home)
+        bare = self.home / "bare"
+        bare.mkdir()
+        for tool in ("claude", "git", "rex"):
+            (bare / tool).symlink_to(self.bin / tool)
+        self.environment["PATH"] = str(bare)
+        self.assert_refused(self.launch(), 18, "bwrap")
+        # Reviews and unticketed runs are not sandboxed, so they still start.
+        self.assertNotEqual(self.launch("--review").returncode, 18)
+
+    def test_review_runs_are_not_sandboxed(self):
+        write_record(self.home)
+        self.assertEqual(self.launch("--review").returncode, 0)
+        state = self.home / "state"
+        script = (state / f"rex-run-{TASK}-review.sh").read_text()
+        settings = (state / f"rex-run-{TASK}-review.settings.json").read_text()
+        self.assertEqual(list(json.loads(settings)), ["permissions"])
+        for name in ("GROKBOT_WRITE_ROOTS", "GROKBOT_RUN_DIR"):
+            self.assertNotIn(f"export {name}", script)
+            self.assertRegex(script, rf"unset [A-Z_ ]*{name}")
+
+    def test_a_review_can_be_sandboxed(self):
+        write_record(self.home)
+        output = self.home / "out"
+        output.mkdir()
+        result = self.launch("--review", "--sandbox", "--review-output", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state = self.home / "state"
+        settings = json.loads(
+            (state / f"rex-run-{TASK}-review.settings.json").read_text()
+        )
+        filesystem = settings["sandbox"]["filesystem"]
+        self.assertEqual(filesystem["allowWrite"][0], str(output))
+        self.assertIn(str(self.worktree), filesystem["denyWrite"])
+        script = (state / f"rex-run-{TASK}-review.sh").read_text()
+        # The review rules stay: no edit tools, and only this user's settings.
+        self.assertIn("--disallowedTools Edit NotebookEdit", script)
+        self.assertIn("--setting-sources user", script)
+        self.assertNotIn("export GROKBOT_WRITE_ROOTS", script)
+        self.assertIn("$TMPDIR", script)
+
+    def test_sandbox_refusals(self):
+        write_record(self.home)
+        self.assert_refused(self.launch("--sandbox"), 2, "requires --review")
+        extra = self.home / "extra"
+        (extra / "out").mkdir(parents=True)
+        # The added directory is denied, and that would win over the output.
+        self.assert_refused(
+            self.launch(
+                "--review",
+                "--sandbox",
+                "--review-output",
+                str(extra / "out"),
+                "--add-dir",
+                str(extra),
+            ),
+            13,
+            "must be apart",
+        )
+
+    @unittest.skipIf(sys.platform == "darwin", "macOS needs no extra tools")
+    def test_a_sandboxed_review_needs_the_sandbox(self):
+        write_record(self.home)
+        bare = self.home / "bare"
+        bare.mkdir()
+        for tool in ("claude", "git", "rex"):
+            (bare / tool).symlink_to(self.bin / tool)
+        self.environment["PATH"] = str(bare)
+        self.assert_refused(self.launch("--review", "--sandbox"), 18, "bwrap")
 
     def test_each_ticketed_run_gets_its_own_compose_project(self):
         write_record(self.home)
@@ -352,7 +924,8 @@ class LauncherTests(Sandbox):
                 "NotebookEdit",
             ],
         )
-        self.assertIn(json.dumps(str(resolved)), "\n".join(arguments))
+        settings = Path(arguments[arguments.index("--settings") + 1]).read_text()
+        self.assertIn(json.dumps(str(resolved)), settings)
         self.assertNotIn("--permission-mode", arguments)
         environment = (self.home / "claude.env").read_text().splitlines()
         self.assertIn(f"GROKBOT_REVIEW_OUTPUT={resolved}", environment)
@@ -550,7 +1123,9 @@ class HookTests(Sandbox):
             self.assertEqual(self.hook("", raw=raw, REX_BLOCK="block:1").returncode, 2)
 
 
-class ReviewWriteTests(Sandbox):
+class FileToolCase(Sandbox):
+    """Calls the guard about files in, outside and linked from self.output."""
+
     def setUp(self):
         super().setUp()
         write_record(self.home)
@@ -561,12 +1136,19 @@ class ReviewWriteTests(Sandbox):
         (self.output / "escape").symlink_to(self.outside)
         (self.output / "dangling").symlink_to(self.outside / "new.md")
         (self.outside / "back").symlink_to(self.output / "sub")
-        self.session = {
-            "GROKBOT_TASK_ID": TASK,
-            "GROKBOT_TICKET": TICKET_ID,
-            "GROKBOT_REVIEW": "1",
-            "GROKBOT_REVIEW_OUTPUT": str(self.output),
-        }
+        self.session = {"GROKBOT_TASK_ID": TASK, "GROKBOT_TICKET": TICKET_ID}
+
+    def escapes(self):
+        return (
+            self.outside / "a.md",
+            f"{self.output}/../outside/a.md",
+            f"{self.output}-sibling/a.md",
+            self.output / "escape" / "a.md",
+            self.output / "dangling",
+            f"{self.output}/escape/deep/../../a.md",
+            f"{self.outside}/back/../a.md",  # lexically outside, physically inside
+            "relative.md",
+        )
 
     def call(self, tool, target, raw=None, **environment):
         key = "notebook_path" if tool == "NotebookEdit" else "file_path"
@@ -593,7 +1175,16 @@ class ReviewWriteTests(Sandbox):
         self.assertEqual(decision["permissionDecision"], "deny")
         return True
 
-    TOOLS = ("Write", "Edit", "NotebookEdit")
+    TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+
+
+class ReviewWriteTests(FileToolCase):
+    def setUp(self):
+        super().setUp()
+        self.session |= {
+            "GROKBOT_REVIEW": "1",
+            "GROKBOT_REVIEW_OUTPUT": str(self.output),
+        }
 
     def test_a_review_may_not_name_another_compose_project(self):
         for command, blocked in (
@@ -781,16 +1372,7 @@ class ReviewWriteTests(Sandbox):
 
     def test_writes_outside_the_directory_are_denied(self):
         for tool in self.TOOLS:
-            for target in (
-                self.outside / "a.md",
-                f"{self.output}/../outside/a.md",
-                f"{self.output}-sibling/a.md",
-                self.output / "escape" / "a.md",
-                self.output / "dangling",
-                f"{self.output}/escape/deep/../../a.md",
-                f"{self.outside}/back/../a.md",  # lexically outside, physically inside
-                "relative.md",
-            ):
+            for target in self.escapes():
                 with self.subTest(tool=tool, target=target):
                     self.assertTrue(self.denied(tool, target, **self.session))
 
@@ -855,6 +1437,199 @@ class ReviewWriteTests(Sandbox):
                 self.assertEqual(result.returncode, 2, result.stdout)
 
 
+class WriteRootTests(FileToolCase):
+    """A ticketed run: the file tools write only under the roots rex-run exports."""
+
+    def setUp(self):
+        super().setUp()
+        self.added = self.home / "added"
+        self.scratch = self.home / "scratch"
+        self.added.mkdir()
+        self.scratch.mkdir()
+        roots = [str(self.output), str(self.added), str(self.scratch)]
+        self.session["GROKBOT_WRITE_ROOTS"] = json.dumps(roots)
+        self.session["GROKBOT_RUN_DIR"] = str(self.output)
+
+    def test_escapes_are_denied(self):
+        for tool in self.TOOLS:
+            for target in self.escapes():
+                with self.subTest(tool=tool, target=target):
+                    self.assertTrue(self.denied(tool, target, **self.session))
+
+    def test_every_root_is_writable(self):
+        for tool in self.TOOLS:
+            for root in (self.output, self.added, self.scratch):
+                with self.subTest(tool=tool, root=root):
+                    target = root / "new" / "a.md"
+                    self.assertFalse(self.denied(tool, target, **self.session))
+
+    def test_home_files_and_guard_state_are_denied(self):
+        for target in (
+            self.home / ".zshrc",
+            "~/.zshrc",
+            self.home / ".claude/settings.json",
+            self.home / f".local/state/agent-tickets/{TASK}.json",
+        ):
+            with self.subTest(target=target):
+                self.assertTrue(self.denied("Write", target, **self.session))
+
+    def test_git_data_inside_a_root_is_denied(self):
+        # A planted hook or config would run unsandboxed at the next git push.
+        (self.output / "link").symlink_to(self.output / ".git")
+        for target in (".git", ".git/config", ".GIT/hooks/pre-push", "link/config"):
+            with self.subTest(target=target):
+                target = self.output / target
+                self.assertTrue(self.denied("Write", target, **self.session))
+        for target in (".gitignore", ".github/workflows/a.yml"):
+            with self.subTest(target=target):
+                target = self.output / target
+                self.assertFalse(self.denied("Write", target, **self.session))
+
+    def test_protected_files_are_denied(self):
+        # Claude Code loads them, and runs what a hook there names, outside the sandbox.
+        (self.output / "linked").symlink_to(self.output / ".claude")
+        (self.output / ".mcp.json").symlink_to("plain.json")
+        names = (
+            ".claude/hooks/check.sh",
+            ".claude/settings.json",
+            ".claude/settings.local.json",
+            ".claude/skills/a/SKILL.md",
+            ".Claude/Hooks/x",
+            ".mcp.json",
+            ".claude",
+            "linked/hooks/x",
+            "sub/../.zshrc",
+        )
+        # Agent configuration directories, at any depth and in any case.
+        configuration = (
+            ".claude/rules/x.md",
+            "a/b/.claude/rules/x.md",
+            "a/.Claude/settings.json",
+            "a/.claude",
+            ".codex",
+            "a/.CODEX/config.toml",
+        )
+        for tool in self.TOOLS:
+            for root in (self.output, self.added):
+                shared = names[:7] if root == self.added else names
+                for name in shared + configuration:
+                    with self.subTest(tool=tool, root=root, name=name):
+                        target = f"{root}/{name}"
+                        self.assertTrue(self.denied(tool, target, **self.session))
+            for name in ("a/claude/rules/x.md", "src/.mcp.json.md", "README.md"):
+                with self.subTest(tool=tool, name=name):
+                    target = self.output / name
+                    self.assertFalse(self.denied(tool, target, **self.session))
+
+    def test_a_protected_link_is_denied_through_another_name_of_the_root(self):
+        (self.output / ".mcp.json").symlink_to("plain.json")
+        (self.output / "shared").mkdir()
+        (self.output / ".vscode").symlink_to("shared")
+        alias = self.home / "alias"
+        alias.symlink_to(self.output)
+        for name in (".mcp.json", ".vscode/settings.json"):
+            with self.subTest(name=name):
+                self.assertTrue(self.denied("Write", alias / name, **self.session))
+
+    def test_what_a_protected_link_points_at_is_denied(self):
+        # As for Bash, whose deny list is resolved.
+        (self.output / "shared").mkdir()
+        (self.output / ".vscode").symlink_to("shared")
+        (self.output / ".claude/skills").mkdir(parents=True)
+        (self.output / ".mcp.json").symlink_to("plain.json")
+        for target in (
+            self.output / "shared/a.json",
+            self.output / "plain.json",
+            f"/{self.output}/.claude/skills/a",
+        ):
+            with self.subTest(target=target):
+                self.assertTrue(self.denied("Write", target, **self.session))
+        self.assertFalse(self.denied("Write", self.output / "other", **self.session))
+
+    def test_instruction_files_are_denied_at_any_depth(self):
+        for tool in self.TOOLS:
+            for name in (
+                "CLAUDE.md",
+                "AGENTS.md",
+                "claude.MD",
+                "a/b/AGENTS.md",
+                "a/Claude.md",
+                "CLAUDE.local.md",
+                "a/b/claude.LOCAL.md",
+                ".claude/CLAUDE.md",
+            ):
+                for root in (self.output, self.added):
+                    with self.subTest(tool=tool, root=root, name=name):
+                        target = root / name
+                        self.assertTrue(self.denied(tool, target, **self.session))
+            for name in ("CLAUDE.md.bak", "NOTAGENTS.md", "a/claude.mdx"):
+                with self.subTest(tool=tool, name=name):
+                    target = self.output / name
+                    self.assertFalse(self.denied(tool, target, **self.session))
+
+    def test_the_paths_named_at_launch_are_denied(self):
+        data = self.output / "gitdata"
+        self.session["GROKBOT_GUARDED_PATHS"] = json.dumps(
+            [str(data / "hooks"), str(data / "config")]
+        )
+        for name in ("hooks/pre-push", "HOOKS/pre-push", "config", "Config"):
+            with self.subTest(name=name):
+                self.assertTrue(self.denied("Write", data / name, **self.session))
+        self.assertFalse(self.denied("Write", data / "description", **self.session))
+        self.session["GROKBOT_GUARDED_PATHS"] = "x"
+        result = self.call("Write", self.output / "a.md", **self.session)
+        self.assertEqual(result.returncode, 2, result.stdout)
+
+    def test_the_brief_copy_is_denied_in_another_case(self):
+        self.session["GROKBOT_BRIEF"] = str(self.output / "rex-run-brief.md")
+        target = self.output / "REX-RUN-BRIEF.md"
+        self.assertTrue(self.denied("Write", target, **self.session))
+
+    def test_the_brief_copy_is_denied(self):
+        brief = self.output / "rex-run-brief.md"
+        self.session["GROKBOT_BRIEF"] = str(brief)
+        self.assertTrue(self.denied("Write", brief, **self.session))
+        self.assertFalse(self.denied("Write", self.output / "DONE.md", **self.session))
+
+    def test_the_refusal_names_the_path_and_the_roots(self):
+        target = self.home / ".zshrc"
+        result = self.call("Write", target, **self.session)
+        reason = json.loads(result.stdout)["hookSpecificOutput"][
+            "permissionDecisionReason"
+        ]
+        for path in (target, self.output, self.added, self.scratch):
+            self.assertIn(str(path), reason)
+
+    def test_the_session_is_told_its_roots(self):
+        raw = json.dumps({"hook_event_name": "SessionStart"})
+        result = self.call("", "", raw=raw, **self.session)
+        context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(URL, context)
+        self.assertIn(str(self.scratch), context)
+        # Where the callback and the tab closer look for them.
+        self.assertIn(f"DONE.md and QUESTION.md in {self.output}", context)
+        # What happens to protected files, not the sparse checkout there once was.
+        self.assertNotIn("sparse", context)
+        self.assertIn("git rebase --abort", context)
+        self.assertIn("branch HEAD", context)
+
+    def test_unusable_roots_fail_closed(self):
+        for value in ("", "x", "{}", "[]", '"/"', "[1]", '["relative"]'):
+            with self.subTest(value=value):
+                self.session["GROKBOT_WRITE_ROOTS"] = value
+                result = self.call("Write", self.output / "a.md", **self.session)
+                self.assertEqual(result.returncode, 2, result.stdout)
+
+    def test_a_run_launched_before_the_roots_existed_keeps_working(self):
+        del self.session["GROKBOT_WRITE_ROOTS"]
+        self.assertFalse(self.denied("Write", self.outside / "a.md", **self.session))
+
+    def test_other_sessions_and_tools_are_untouched(self):
+        for tool in ("Read", "Bash", "mcp__x__write"):
+            target = self.outside / "a.md"
+            self.assertFalse(self.denied(tool, target, **self.session))
+
+
 class CallbackTicketTests(Sandbox):
     def setUp(self):
         super().setUp()
@@ -865,6 +1640,7 @@ class CallbackTicketTests(Sandbox):
             "GROKBOT_TASK_ID": TASK,
             "GROKBOT_TICKET": TICKET_ID,
             "GROKBOT_BRIEF": str(self.brief),
+            "GROKBOT_LAUNCHED_AT": str(time.time() - 60),
         }
         for item in (
             patch.dict(os.environ, environment, clear=True),
@@ -900,6 +1676,15 @@ class CallbackTicketTests(Sandbox):
         with patch.object(callback.subprocess, "run", return_value=completed):
             return callback.payload(self.spooled[-1])
 
+    def leave(self, name, age=0.0):
+        """A file the run leaves in its run directory, `age` seconds ago."""
+        path = self.home / ".local/state/egm" / TASK / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+        written = time.time() - age
+        os.utime(path, (written, written))
+        return path
+
     def assert_blocked_label(self, body):
         self.assertEqual(body["suggested_label"], "Blocked")
 
@@ -921,6 +1706,111 @@ class CallbackTicketTests(Sandbox):
             ("run_finished", "https://github.com/o/r/pull/1"),
         )
 
+    def test_a_committed_protected_path_is_flagged_and_never_done(self):
+        write_record(self.home)
+        self.leave("DONE.md")
+        with (
+            patch.dict(
+                os.environ,
+                {"GROKBOT_NO_PR": "1", "GROKBOT_INTEGRITY": "/spec.json"},
+            ),
+            patch.object(
+                callback.run_sandbox,
+                "committed_protected_paths",
+                return_value=[".claude/settings.json"],
+            ),
+        ):
+            body = self.finish()
+        self.assertEqual(body["protected_path_committed"], [".claude/settings.json"])
+        self.assertIn("protected_path_committed", body["untrusted"])
+        self.assert_suggested(body, "In Progress", reason=True)
+        self.assertIn("protected_path_committed", body["status_reason"])
+
+    def test_a_reverted_protected_path_is_flagged_and_never_done(self):
+        write_record(self.home)
+        self.leave("DONE.md")
+        spec = self.home / "run.integrity.json"
+        callback.run_sandbox.write_integrity_spec(spec, [(self.worktree, None)])
+        (self.worktree / ".mcp.json").write_text("planted")
+        environment = {"GROKBOT_NO_PR": "1", "GROKBOT_INTEGRITY": str(spec)}
+        with (
+            patch.dict(os.environ, environment),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            body = self.finish()
+        self.assertEqual(body["protected_path_reverted"], [".mcp.json"])
+        self.assertIn("protected_path_reverted", body["untrusted"])
+        self.assert_suggested(body, "In Progress", reason=True)
+        self.assertIn("protected_path_reverted", body["status_reason"])
+        self.assertNotIn("origin_main_moved", body)
+
+    def test_a_moved_origin_main_is_flagged(self):
+        write_record(self.home)
+        self.leave("DONE.md")
+        environment = {"GROKBOT_NO_PR": "1", "GROKBOT_INTEGRITY": "/spec.json"}
+        with (
+            patch.dict(os.environ, environment),
+            patch.object(
+                callback.run_sandbox, "moved_origin_main", return_value=["/work"]
+            ),
+            patch.object(
+                callback.run_sandbox, "committed_protected_paths", return_value=[]
+            ),
+            patch.object(
+                callback.run_sandbox, "pending_restore", return_value=([], [])
+            ),
+        ):
+            body = self.finish()
+        self.assertEqual(body["origin_main_moved"], ["/work"])
+        self.assertIn("origin_main_moved", body["untrusted"])
+        self.assertIn("origin_main_moved", body["status_reason"])
+        # An ordinary fetch moves it, so this alone does not hold Done back.
+        self.assertEqual(body["suggested_status"], "Done")
+
+    def test_a_skipped_restore_is_reported_and_does_not_hold_done_back(self):
+        write_record(self.home)
+        self.leave("DONE.md")
+        environment = {"GROKBOT_NO_PR": "1", "GROKBOT_INTEGRITY": "/spec.json"}
+        sandbox = callback.run_sandbox
+        with (
+            patch.dict(os.environ, environment),
+            patch.object(sandbox, "moved_origin_main", return_value=[]),
+            patch.object(sandbox, "committed_protected_paths", return_value=[]),
+            patch.object(sandbox, "pending_restore", return_value=([], [])),
+            patch.object(
+                sandbox, "skipped_protected_paths", return_value=["x/CLAUDE.md"]
+            ),
+        ):
+            body = self.finish()
+        self.assertEqual(body["protected_restore_skipped"], ["x/CLAUDE.md"])
+        self.assertIn("protected_restore_skipped", body["untrusted"])
+        self.assertIn("protected_restore_skipped", body["status_reason"])
+        self.assertEqual(body["suggested_status"], "Done")
+
+    def test_the_finish_only_reports_and_a_failed_check_is_never_done(self):
+        write_record(self.home)
+        self.leave("DONE.md")
+        spec = self.home / "run.integrity.json"
+        callback.run_sandbox.write_integrity_spec(spec, [(self.worktree, None)])
+        environment = {"GROKBOT_NO_PR": "1", "GROKBOT_INTEGRITY": str(spec)}
+        planted = self.worktree / ".mcp.json"
+        with (
+            patch.dict(os.environ, environment),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            planted.write_text("planted")
+            body = self.finish(session="a")
+            self.assertEqual(planted.read_text(), "planted")
+            self.assertEqual(body["protected_path_reverted"], [".mcp.json"])
+            self.assert_suggested(body, "In Progress", reason=True)
+            self.assertNotIn("protected_restore_failed", body)
+            self.worktree.rename(self.home / "moved")
+            body = self.finish(session="b")
+        self.assertEqual(len(body["protected_restore_failed"]), 1)  # Redacted.
+        self.assertIn("protected_restore_failed", body["untrusted"])
+        self.assert_suggested(body, "In Progress", reason=True)
+        self.assertIn("protected_restore_failed", body["status_reason"])
+
     def test_no_pr_brief_suggests_done_and_otherwise_in_progress(self):
         write_record(self.home)
         body = self.finish(session="a")
@@ -930,7 +1820,9 @@ class CallbackTicketTests(Sandbox):
             self.finish(session="b", gh=(1, "")), "In Progress", reason=True
         )
         with patch.dict(os.environ, {"GROKBOT_NO_PR": "1"}):
-            self.assert_suggested(self.finish(session="c"), "Done")
+            self.assert_suggested(self.finish(session="c"), "In Progress", reason=True)
+            self.leave("DONE.md")
+            self.assert_suggested(self.finish(session="c2"), "Done")
         with patch.dict(os.environ, {"GROKBOT_REVIEW": "1"}):
             self.assert_suggested(self.finish(session="d"), "In Progress", reason=True)
 
@@ -942,6 +1834,32 @@ class CallbackTicketTests(Sandbox):
         (self.brief.parent / "QUESTION.md").write_text("?")
         os.utime(self.brief.parent / "QUESTION.md", (4_000_000_000, 4_000_000_000))
         self.assert_blocked_label(self.finish(session="b"))
+
+    def test_a_question_in_the_run_directory_blocks_even_with_no_pr(self):
+        # A sandboxed run cannot write next to a brief outside its write roots.
+        write_record(self.home)
+        self.leave("DONE.md")
+        question = self.leave("QUESTION.md", age=3600)
+        with patch.dict(os.environ, {"GROKBOT_NO_PR": "1"}):
+            body = self.finish(session="a")
+            self.assert_blocked_label(body)
+            self.assert_suggested(body, "In Progress", reason=True)
+            question.unlink()
+            self.assert_suggested(self.finish(session="b"), "Done")
+
+    def test_a_done_file_of_an_earlier_launch_does_not_suggest_done(self):
+        write_record(self.home)
+        self.leave("DONE.md", age=3600)
+        with patch.dict(os.environ, {"GROKBOT_NO_PR": "1"}):
+            body = self.finish(session="a")
+        self.assert_suggested(body, "In Progress", reason=True)
+        self.assertIn("DONE.md", body["status_reason"])
+
+    def test_a_review_is_not_blocked_by_the_question_of_its_run(self):
+        write_record(self.home)
+        self.leave("QUESTION.md")
+        with patch.dict(os.environ, {"GROKBOT_REVIEW": "1"}):
+            self.assertNotIn("suggested_label", self.finish(session="a"))
 
     def test_only_questions_suggest_blocked(self):
         write_record(self.home)
@@ -980,6 +1898,9 @@ class CallbackTicketTests(Sandbox):
         older = {**merged, "url": "https://github.com/o/r/pull/0", "headRefOid": "old"}
         closed = {**merged, "state": "CLOSED"}
         opened = {**merged, "url": "https://github.com/o/r/pull/2", "state": "OPEN"}
+        body = self.finish(session="a0", gh=(0, json.dumps([merged])))
+        self.assert_suggested(body, "In Progress", reason=True)
+        self.leave("DONE.md")
         body = self.finish(session="a", gh=(0, json.dumps([merged])))
         self.assert_suggested(body, "Done")
         self.assertEqual(body["pr_url"], merged["url"])
@@ -1119,6 +2040,7 @@ class CallbackTicketTests(Sandbox):
         question = self.brief.parent / "QUESTION.md"
         os.utime(self.brief, (2_000_000_000, 2_000_000_000))
         question.write_text("?")
+        del os.environ["GROKBOT_LAUNCHED_AT"]  # setUp's patch.dict restores it.
         with patch.dict(os.environ, {"GROKBOT_TICKET_URL": URL}):
             # left by an earlier run in this state dir
             os.utime(question, (1_000_000_000, 1_000_000_000))
@@ -1685,20 +2607,7 @@ class UnticketedTests(Sandbox):
     def launch(self, *argv):
         base = ["--label", TASK, "--role", "normal", "--callback", "jim"]
         base += ["--worktree", str(self.worktree), "--brief", str(self.brief)]
-        return subprocess.run(
-            [
-                sys.executable,
-                str(SCRIPTS / "rex_run.py"),
-                *base,
-                "--session",
-                "s1",
-                *argv,
-            ],
-            env=self.environment,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        return self.rex_run(*base, "--session", "s1", *argv)
 
     def test_launch_exports_the_marker_and_keeps_the_callback(self):
         result = self.launch("--no-ticket", "--reason", "diagnosis")

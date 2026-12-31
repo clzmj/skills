@@ -45,6 +45,7 @@ from question_guard import scan_assumptions
 from question_redact import redact
 import rex_autoclose
 import rex_client as rex
+import run_sandbox
 import ticket_guard
 from ticket_guard import TicketLabel, TicketStatus
 
@@ -141,7 +142,8 @@ class TicketInfo(TypedDict):
     ticket_url: str
     review: bool
     no_pr: bool
-    blocked: bool  # The run left a QUESTION.md next to its brief.
+    blocked: bool  # The run left a QUESTION.md: see left_question.
+    done: NotRequired[bool]  # This launch's DONE.md is there. Needed to suggest Done.
     unverified: NotRequired[
         str
     ]  # Why the ids come from the launch environment, not the record.
@@ -177,6 +179,16 @@ class Payload(GitMetadata):
     no_ticket_reason: NotRequired[str]
     status_reason: NotRequired[str]
     pr_url: NotRequired[str]
+    # Protected paths the run's commits change; the review accepts or rejects them.
+    protected_path_committed: NotRequired[list[str]]
+    # Those that could not be put back. rex-run refuses the directory until a person acts.
+    protected_restore_failed: NotRequired[list[str]]
+    # Uncommitted protected changes that were saved and undone.
+    protected_path_reverted: NotRequired[list[str]]
+    # Files not put back, the nested checkout that held them being gone.
+    protected_restore_skipped: NotRequired[list[str]]
+    # Checkouts whose local origin/main changed during the run.
+    origin_main_moved: NotRequired[list[str]]
 
 
 class TestPayload(TypedDict):
@@ -217,6 +229,10 @@ class Envelope(TypedDict):
     ticket: NotRequired[TicketInfo]
     no_ticket_reason: NotRequired[str]  # Present only for unticketed runs.
     status_reason: NotRequired[str]  # Why the run was rejected, or its host error code.
+    protected_path_committed: NotRequired[list[str]]
+    protected_restore_failed: NotRequired[list[str]]
+    protected_path_reverted: NotRequired[list[str]]
+    origin_main_moved: NotRequired[list[str]]
 
 
 class HeldStop(TypedDict):
@@ -357,6 +373,32 @@ UNTRUSTED_FIELDS = (
     "task_id",
 )
 UNTICKETED_UNTRUSTED_FIELD = "no_ticket_reason"  # Only unticketed events carry it.
+# What a finished run did to protected files. The paths are the run's own words.
+PROTECTED_FIELDS = (
+    run_sandbox.Outcome.COMMITTED,
+    run_sandbox.Outcome.FAILED,
+    run_sandbox.Outcome.REVERTED,
+    run_sandbox.Outcome.SKIPPED,
+    run_sandbox.Outcome.ORIGIN_MOVED,
+)
+# Reported, but none of the run's doing need be: these alone do not hold back Done.
+INFORMATIONAL_FIELDS = (
+    run_sandbox.Outcome.SKIPPED,
+    run_sandbox.Outcome.ORIGIN_MOVED,
+)
+
+
+MAX_LISTED_PATHS = 20
+
+
+def listed_paths(paths: list[str]) -> list[str]:
+    """A run's paths for the payload, saying how many were left out."""
+    # A check that failed is never one of those left out.
+    first = sorted(paths, key=lambda path: run_sandbox.CHECK_FAILED not in path)
+    listed = [redact(path[:200]).text for path in first[:MAX_LISTED_PATHS]]
+    if (more := len(paths) - MAX_LISTED_PATHS) > 0:
+        listed.append(f"+{more} more")
+    return listed
 
 
 def private_fd(path: Path, flags: int) -> int:
@@ -891,6 +933,22 @@ def sync_sessions(sessions: dict[str, SessionState], members, current_key=""):
         sync(key, set())
 
 
+def left_question(brief: str, review: bool, since: float) -> bool:
+    """Whether QUESTION.md is in the run directory, or was left by the brief since then.
+
+    The brief's directory may be shared, so an older one there is another run's. A
+    review shares the run directory of the run it reviews: a question there is not its.
+    """
+    own = rex_autoclose.run_dir(os.environ, Path.home())
+    if not review and own and os.path.lexists(own / rex_autoclose.QUESTION_FILE):
+        return True
+    try:
+        question = Path(brief).parent / rex_autoclose.QUESTION_FILE
+        return bool(brief) and question.stat().st_mtime >= since
+    except OSError:
+        return False
+
+
 def ticket_report(
     agent: AgentKind, *, at_prompt: bool
 ) -> tuple[TicketInfo | None, str]:
@@ -902,7 +960,7 @@ def ticket_report(
     is gone or unreadable by then, the ids rex-run exported are reported.
     """
     unverified = ""
-    brief = os.environ.get("GROKBOT_BRIEF", "")
+    brief = os.environ.get(ticket_guard.BRIEF_ENV, "")
     try:
         ticket = ticket_guard.session_ticket(current=at_prompt)
         identifier, url, since = ticket.id, ticket.url, ticket.verified_at.timestamp()
@@ -932,19 +990,15 @@ def ticket_report(
         unverified = (
             f"refusal {error.refusal.name}; ticket taken from the launch environment"
         )
-    try:
-        blocked = (
-            bool(brief)
-            and (Path(brief).parent / "QUESTION.md").stat().st_mtime >= since
-        )
-    except OSError:
-        blocked = False
+    review = os.environ.get(ticket_guard.REVIEW_ENV) == "1"
     info = TicketInfo(
         ticket_id=identifier,
         ticket_url=url,
-        review=os.environ.get("GROKBOT_REVIEW") == "1",
+        review=review,
         no_pr=os.environ.get("GROKBOT_NO_PR") == "1",
-        blocked=blocked,
+        blocked=left_question(brief, review, since),
+        # 0.0: any turn of this launch may have written it.
+        done=rex_autoclose.file_blocker(os.environ, Path.home(), 0.0) is None,
     )
     if unverified:
         info["unverified"] = unverified
@@ -1005,7 +1059,9 @@ def suggest_status(
     if ticket["review"] or (pr and pr.state == PrState.OPEN):
         return TicketStatus.IN_PROGRESS, "awaiting review"
     if ticket["no_pr"] or (pr and pr.state == PrState.MERGED):
-        return TicketStatus.DONE, ""
+        if ticket.get("done"):
+            return TicketStatus.DONE, ""
+        return TicketStatus.IN_PROGRESS, "run left no current DONE.md"
     return (
         TicketStatus.IN_PROGRESS,
         "PR lookup failed" if pr is None else "finished without an open PR",
@@ -1379,6 +1435,21 @@ def _notify(agent, data, members):
             envelope["status_reason"] = rejection
         elif event == Event.RUN_FINISHED and isinstance(data.get("error"), str):
             envelope["status_reason"] = redact(data["error"][:100]).text
+        spec = os.environ.get(run_sandbox.INTEGRITY_ENV)
+        if spec and event == Event.RUN_FINISHED and not item["parent"]:
+            if changed := run_sandbox.committed_protected_paths(Path(spec)):
+                envelope["protected_path_committed"] = listed_paths(changed)
+            # Claude Code is still running, so only report: the tab's script restores.
+            pending, failed = run_sandbox.pending_restore(Path(spec))
+            if failed:
+                envelope["protected_restore_failed"] = listed_paths(failed)
+            earlier = run_sandbox.reverted_protected_paths(Path(spec))
+            if reverted := sorted({*earlier, *pending}):
+                envelope["protected_path_reverted"] = listed_paths(reverted)
+            if skipped := run_sandbox.skipped_protected_paths(Path(spec)):
+                envelope["protected_restore_skipped"] = listed_paths(skipped)
+            if moved := run_sandbox.moved_origin_main(Path(spec)):
+                envelope["origin_main_moved"] = listed_paths(moved)
         # Inside the transaction: a failed spool write must roll back finished_turn so a later Stop can retry.
         # Cost: BEGIN IMMEDIATE holds the write lock across the fsync and Popen for every webhook event,
         # and concurrent hooks wait on it up to the 5 s sqlite timeout.
@@ -1639,6 +1710,20 @@ def payload(envelope) -> Payload:
             body["status_reason"] = "; ".join(
                 filter(None, (body.get("status_reason"), unverified))
             )
+    for outcome in PROTECTED_FIELDS:
+        if paths := envelope.get(outcome.value):
+            body[outcome.value] = paths
+            body["untrusted"].append(outcome.value)
+            # Also in the fields a receiver already reads; never Done before a review.
+            # An ordinary fetch moves origin/main, and an owner removes a worktree.
+            if (
+                outcome not in INFORMATIONAL_FIELDS
+                and body.get("suggested_status") == TicketStatus.DONE
+            ):
+                body["suggested_status"] = TicketStatus.IN_PROGRESS
+            body["status_reason"] = "; ".join(
+                filter(None, (body.get("status_reason"), outcome.value))
+            )
     if "no_ticket_reason" in envelope:
         body["no_ticket"] = True
         body["no_ticket_reason"] = envelope["no_ticket_reason"]
@@ -1655,7 +1740,11 @@ def post(body):
     fields = (
         DIGEST_UNTRUSTED_FIELDS
         if body.get("schema") == DIGEST_SCHEMA
-        else (*UNTRUSTED_FIELDS, UNTICKETED_UNTRUSTED_FIELD)
+        else (
+            *UNTRUSTED_FIELDS,
+            UNTICKETED_UNTRUSTED_FIELD,
+            *(field.value for field in PROTECTED_FIELDS),
+        )
     )
     outgoing["untrusted"] = [field for field in fields if field in body]
     encoded = json.dumps(outgoing).encode()

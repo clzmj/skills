@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import grokbot_callback as callback
 import rex_autoclose
+import run_sandbox
 import test_grokbot_callback as host
 from rex_autoclose import AutocloseOutcome as Outcome
 from rex_autoclose import AutocloseReason as Reason
@@ -301,6 +302,33 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.receipts()[-1], ("autoclose_closed", None))
         self.assertEqual(self.hook(), [])  # A second Stop of the same turn.
         self.assertEqual(self.receipts()[-1][0], "autoclose_skipped")
+
+    def test_protected_files_are_restored_only_after_the_tab_is_closed(self):
+        closer = self.closer_after_clean_stop()
+        closer[1]["GROKBOT_INTEGRITY"] = "/state/run.integrity.json"
+        closer[1]["GROKBOT_TAB_PID"] = "4242"
+        calls = []
+        with (
+            patch.object(run_sandbox, "tab_group", lambda pid: int(pid)),
+            patch.object(
+                run_sandbox,
+                "restore_after_exit",
+                lambda spec, group: calls.append((spec, group, list(self.fake.closed))),
+            ),
+        ):
+            self.finish(closer)
+        self.assertEqual(
+            calls, [(Path("/state/run.integrity.json"), 4242, [CLOSE_OWN])]
+        )
+
+    def test_a_kept_tab_is_not_restored(self):
+        closer = self.closer_after_clean_stop()
+        closer[1]["GROKBOT_INTEGRITY"] = "/state/run.integrity.json"
+        self.append(row("assistant"))
+        with patch.object(run_sandbox, "restore_after_exit") as restore:
+            self.finish(closer)
+        self.assertEqual(self.fake.closed, [])
+        restore.assert_not_called()
 
     def test_stop_without_done_does_not_close(self):
         self.assert_no_close("no_done", self.stop_after_prompt())

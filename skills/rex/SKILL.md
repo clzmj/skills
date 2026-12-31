@@ -29,6 +29,22 @@ Start every delegated Claude Code run with `rex-run`, in one of two modes:
   `rex-run --no-ticket --reason "..."`. It may read, and create Linear issues
   when Carlos asks; it may not edit files. It still fires `GROKBOT_CALLBACK`.
 
+A Mode 1 run without `--review` may write only in its worktree, its `--add-dir`
+directories, its run directory (`~/.local/state/egm/<label>`, for `DONE.md` and
+`QUESTION.md`) and its scratch directory, which also holds its caches. `--review
+--sandbox` limits a review's Bash to `--review-output` and a scratch directory. Bash runs in Claude Code's sandbox, which on Linux needs
+`bubblewrap` and `socat`; without them `rex-run` refuses the run. It also refuses
+(exit 17, `needs_input` on stdout) while the `HEAD` or the disk of the worktree or an
+`--add-dir` differs from `origin/main` in protected files such as `.claude/settings.json`;
+only a person decides to pass `--accept-protected <sha>`. A run cannot change any
+`.claude`, `.codex` or `.agents` directory, instruction file, or file that the
+instructions name with `@path`, even in code; an import of a file outside the checkout,
+or one that cannot be read, refuses the launch. A file that an `@path` names but that is
+not there is removed if the run creates it without committing it. `git push`,
+`git fetch`, `docker compose` and, on macOS, some `gh` and `glab` subcommands run
+outside the sandbox. See [scripts/README.md](scripts/README.md#write-limits-of-a-ticketed-run)
+for the allowed paths, the reasons and the gaps.
+
 Related runs share a window of panes: `--group <repo>-w<wave>` for wave runs, and
 `--beside <block_id>` to put a review or fix next to its implementing run.
 Panes are kept even; after closing one by hand, run `rex-run --rebalance`. See

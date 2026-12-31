@@ -15,6 +15,9 @@ file tools to the review output directory, and refuses Bash and Monitor commands
 that name a Docker or Podman Compose project other than the run's own. MCP tools
 are not covered.
 
+In other ticketed runs PreToolUse limits the file tools to the directories in
+GROKBOT_WRITE_ROOTS, set by rex-run. Bash is limited by run_sandbox's settings.
+
 Unticketed runs (GROKBOT_NO_TICKET, set by rex-run --no-ticket) need no record.
 PreToolUse denies the file tools, asks before a shell command unless read_only
 recognises a Bash command (in bypassPermissions mode no Bash command gets a
@@ -51,6 +54,12 @@ ENFORCING_ENV = ("GROKBOT_CALLBACK", "GROKBOT_TASK_ID", "REX_BLOCK", NO_TICKET_E
 MAX_AGE_ENV = "GROKBOT_TICKET_MAX_AGE_HOURS"
 REVIEW_ENV = "GROKBOT_REVIEW"
 REVIEW_OUTPUT_ENV = "GROKBOT_REVIEW_OUTPUT"
+WRITE_ROOTS_ENV = "GROKBOT_WRITE_ROOTS"  # JSON list of resolved directories.
+RUN_DIR_ENV = "GROKBOT_RUN_DIR"  # For DONE.md and QUESTION.md.
+BRIEF_ENV = "GROKBOT_BRIEF"
+# JSON list of what rex-run found at launch that the file tools may not write: the hooks
+# and config of the git directories, and what instruction links point at.
+GUARDED_ENV = "GROKBOT_GUARDED_PATHS"
 # Under $HOME: hooks, settings, the installed runtime and launcher, and ticket records.
 GUARD_STATE_DIRS = (
     ".claude",
@@ -156,6 +165,7 @@ class FileTool(StrEnum):
 
     WRITE = "Write"
     EDIT = "Edit"
+    MULTI_EDIT = "MultiEdit"  # Only in older Claude Code releases.
     NOTEBOOK_EDIT = "NotebookEdit"
 
 
@@ -229,6 +239,9 @@ class Refusal(IntEnum):
     BAD_PATH = 13
     REX_FAILED = 14
     UNSUPPORTED_PROFILE = 15
+    QUARANTINED = 16
+    PROTECTED_UNACCEPTED = 17
+    NO_SANDBOX = 18
 
 
 class TicketError(Exception):
@@ -403,10 +416,117 @@ def hook(event: object, environment: Mapping[str, str] = os.environ) -> dict | N
             )
         return _specific(event, additionalContext=reason)
     if event == HookEvent.SESSION_START:
-        return _specific(
-            event, additionalContext=f"Linear ticket for this run: {ticket.url}"
-        )
+        context = f"Linear ticket for this run: {ticket.url}"
+        if environment.get(WRITE_ROOTS_ENV) and not is_review(environment):
+            context += _write_limits(
+                write_roots(environment), environment.get(RUN_DIR_ENV, "")
+            )
+        return _specific(event, additionalContext=context)
     return None
+
+
+def _listed(paths: list[Path]) -> str:
+    return ", ".join(map(str, paths))
+
+
+# What a run may not change in a checkout: run_sandbox denies Bash, and root_refusal the
+# file tools, so keep the one list. It is the agent instruction files, and what Claude
+# Code's sandbox protects in the worktree. On Linux that also puts a device file at each
+# missing one of the latter while a command runs, which makes git add -A and a rebase
+# fail.
+# The instruction files and the agent configuration directories, with all under them,
+# are protected at any depth and in any case. The rest are paths from the top.
+INSTRUCTION_FILES = ("CLAUDE.md", "AGENTS.md", "CLAUDE.local.md", "AGENTS.override.md")
+INSTRUCTION_NAMES = frozenset(name.casefold() for name in INSTRUCTION_FILES)
+CONFIG_DIRS = (".claude", ".codex", ".agents")
+ANY_DEPTH = INSTRUCTION_FILES + CONFIG_DIRS
+ANY_DEPTH_NAMES = frozenset(name.casefold() for name in ANY_DEPTH)
+# Installed packages bring their own instruction files; these are not searched for them.
+UNSEARCHED_DIRS = frozenset((".git", ".venv", "node_modules"))
+PROTECTED = ANY_DEPTH + tuple(
+    """
+    .bash_profile .bashrc .gitconfig .gitmodules .idea .mcp.json .profile .ripgreprc
+    .vscode .zprofile .zshrc
+    """.split()
+)
+
+
+def is_protected(name: str) -> bool:
+    """Whether a path from the top of a checkout is one a run may not change.
+
+    Casefold it first, except for ANY_DEPTH, which is found in any case. What the
+    instruction files import is protected too: see run_sandbox.find_imports.
+    """
+    if ANY_DEPTH_NAMES.intersection(name.casefold().split("/")):
+        return True
+    return any(name == path or name.startswith(f"{path}/") for path in PROTECTED)
+
+
+def _changes_protected(target: str, root: Path) -> bool:
+    """Whether writing target changes a protected path of the checkout at root.
+
+    Case is ignored. The name may be a link, so it is tried below each parent that is
+    the root by any name; or it may lead to one, so it is tried with links followed.
+    """
+    normal = Path(os.path.normpath(target))
+    top = _folded(root)
+    paths = [_folded(os.path.realpath(path)) for path in (normal, target)]
+    paths += [
+        top / _folded(normal.relative_to(parent))
+        for parent in normal.parents
+        if _folded(os.path.realpath(parent)) == top
+    ]
+    for path in paths:
+        if path.is_relative_to(top):
+            name = path.relative_to(top).as_posix()
+            if is_protected(name):
+                return True
+    # What a protected link points at, which Bash is denied too.
+    return any(
+        paths[1].is_relative_to(_folded(os.path.realpath(root / name)))
+        for name in PROTECTED
+    )
+
+
+PROTECTED_LIMITS = (
+    " The editor and shell settings in the worktree and added directories (.mcp.json, "
+    ".vscode, .gitmodules, .zshrc and similar) are protected, and so are, at any depth, "
+    "every .claude, .codex and .agents directory, CLAUDE.md, CLAUDE.local.md, AGENTS.md "
+    "and AGENTS.override.md, and every file that the instructions name with @path, in "
+    "code or not. Bash, Edit "
+    "and Write cannot write them, so a merge, rebase or "
+    "checkout that changes one fails or stops half way: undo it with git merge --abort or "
+    "git rebase --abort, and say in DONE.md that a person has to do it. After Claude Code "
+    "exits they are put back on disk as in the branch HEAD, and new ones are removed. A "
+    "commit that changes one is kept, but reported for the review to accept or reject, "
+    "so make one only if the ticket asks for it."
+)
+MACOS_LIMITS = (
+    " gh pr, gh api, gh run list|view|watch, glab mr, glab api and glab ci "
+    "list|status|trace need the same; pass long text from a file, with gh --body-file "
+    "or glab --description-file. Give mktemp a template under $TMPDIR."
+)
+LINUX_LIMITS = (
+    " Those that do not exist show up as device files while a command runs. git "
+    "ignores them, but a formatter or linter run on the whole tree can fail on them: "
+    "pass it the files from git ls-files."
+)
+
+
+def _write_limits(roots: list[Path], run_dir: str) -> str:
+    # A run launched before rex-run exported its run directory has none.
+    own = f"Write DONE.md and QUESTION.md in {run_dir}. " if run_dir else ""
+    return (
+        f"\nThis run may write only under: {_listed(roots)}. The last one is your "
+        "scratch directory; $TMPDIR is in it, so use no other temporary directory. "
+        f"{own}Delete QUESTION.md once it is answered. Bash is sandboxed to the same "
+        "directories, and caches and tool installs go to the scratch directory. "
+        "git push, git fetch and docker compose need to leave the sandbox: run each "
+        "alone from the worktree, without cd, git -C, redirection or command "
+        "substitution. Instead of git pull, use git fetch and then merge or rebase."
+        + PROTECTED_LIMITS
+        + (MACOS_LIMITS if sys.platform == "darwin" else LINUX_LIMITS)
+    )
 
 
 def _folded(path: str | Path) -> Path:
@@ -419,7 +539,7 @@ def overlaps(first: str | Path, second: str | Path) -> bool:
     return one.is_relative_to(other) or other.is_relative_to(one)
 
 
-def unsafe_review_output(directory: Path) -> bool:
+def unsafe_write_root(directory: Path) -> bool:
     """$HOME, / or any parent of them, or anything overlapping guard state.
 
     Case is ignored, as on APFS ~/.CLAUDE is ~/.claude. On a case-sensitive volume
@@ -434,6 +554,73 @@ def unsafe_review_output(directory: Path) -> bool:
         overlaps(output, guard)
         for name in GUARD_STATE_DIRS
         for guard in (home / name, os.path.realpath(home / name))
+    )
+
+
+def is_review(environment: Mapping[str, str]) -> bool:
+    return bool(
+        environment.get(REVIEW_OUTPUT_ENV) or environment.get(REVIEW_ENV) == "1"
+    )
+
+
+def _written_path(data: Mapping) -> str:
+    """The path a FileTool call writes."""
+    notebook = data["tool_name"] == FileTool.NOTEBOOK_EDIT
+    return data["tool_input"]["notebook_path" if notebook else "file_path"]
+
+
+def _is_inside(target: str, directory: Path) -> bool:
+    """Whether writing target changes a file under directory, which must be resolved.
+
+    ".." can be applied before or after following a symlink; both results must be inside.
+    """
+    return os.path.isabs(target) and all(
+        Path(os.path.realpath(path)).is_relative_to(directory)
+        for path in (target, os.path.normpath(target))
+    )
+
+
+def write_roots(environment: Mapping[str, str]) -> list[Path]:
+    """The directories a ticketed run may write under. Raises if they are unusable."""
+    roots = json.loads(environment[WRITE_ROOTS_ENV])
+    if not isinstance(roots, list) or not roots or not all(map(os.path.isabs, roots)):
+        raise ValueError(WRITE_ROOTS_ENV)
+    return [Path(root) for root in roots]
+
+
+def root_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
+    """Why a ticketed run may not write this file, or None. Raises on malformed input."""
+    # shortcut: a run started before rex-run exported the roots has none, and is not
+    # limited. Fail closed here once every machine has reinstalled for over 24 hours.
+    if WRITE_ROOTS_ENV not in environment:
+        return None
+    target, roots = _written_path(data), write_roots(environment)
+    # A planted hook or config would run outside the sandbox at the next git push.
+    if ".git" in _folded(os.path.realpath(target)).parts:
+        return f"Blocked: {target} is git data; change it with git commands."
+    # A separate git directory need not be called .git.
+    written = [
+        _folded(os.path.realpath(path)) for path in (target, os.path.normpath(target))
+    ]
+    for entry in json.loads(environment.get(GUARDED_ENV) or "[]"):
+        guarded = _folded(os.path.realpath(entry))
+        if any(path.is_relative_to(guarded) for path in written):
+            return f"Blocked: {target} is git hooks, git config or agent instructions."
+    # Question escalation reads it for what the run was asked to do.
+    brief = environment.get(BRIEF_ENV)
+    if brief and _folded(os.path.realpath(target)) == _folded(os.path.realpath(brief)):
+        return f"Blocked: {target} is this run's brief."
+    # Claude Code would load it, or run what it names, outside the sandbox.
+    if any(_changes_protected(target, root) for root in roots):
+        return (
+            f"Blocked: {target} is protected: a ticketed run may not change Claude Code, "
+            "editor or shell settings, or agent instruction files."
+        )
+    if any(_is_inside(target, root) for root in roots):
+        return None
+    return (
+        f"Blocked: {target} is outside the directories this run may write to "
+        f"(absolute paths only): {_listed(roots)}."
     )
 
 
@@ -663,17 +850,12 @@ def review_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
         return None
     if not output:
         return "Blocked: this review run may not write files."
-    key = "notebook_path" if tool == FileTool.NOTEBOOK_EDIT else "file_path"
-    target = data["tool_input"][key]
+    target = _written_path(data)
     # DIR is not resolved: rex-run exports it resolved, so swapping it for a symlink gains nothing.
     allowed = Path(os.path.normpath(output))
-    if unsafe_review_output(allowed):
+    if unsafe_write_root(allowed):
         return f"Blocked: {REVIEW_OUTPUT_ENV} may not be $HOME, / or hold guard state."
-    # ".." can be applied before or after following a symlink; both results must be inside.
-    if os.path.isabs(target) and all(
-        Path(os.path.realpath(path)).is_relative_to(allowed)
-        for path in (target, os.path.normpath(target))
-    ):
+    if _is_inside(target, allowed):
         return None
     return f"Blocked: this review run may only write under {allowed}."
 
@@ -1086,8 +1268,12 @@ def main() -> int:
             decision = None
             if os.environ.get(NO_TICKET_ENV):
                 decision = unticketed_decision(data)
-            elif reason := review_refusal(data, os.environ):
-                decision = Decision.DENY, reason
+            elif is_review(os.environ):
+                if reason := review_refusal(data, os.environ):
+                    decision = Decision.DENY, reason
+            elif data["tool_name"] in tuple(FileTool):
+                if reason := root_refusal(data, os.environ):
+                    decision = Decision.DENY, reason
             if decision:
                 output = _specific(
                     HookEvent.PRE_TOOL_USE,

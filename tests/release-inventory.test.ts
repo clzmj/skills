@@ -107,6 +107,7 @@ test("release --list returns the filtered tracked inventory", () => {
     "skills/rex/scripts/rex_run.py",
     "skills/rex/scripts/role_models.py",
     "skills/rex/scripts/run_records.py",
+    "skills/rex/scripts/run_sandbox.py",
     "skills/rex/scripts/ticket_guard.py",
   ]);
   expect(

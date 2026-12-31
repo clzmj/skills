@@ -2,6 +2,8 @@
 
 Independent uv-managed helpers for the installed Rex CLI. They cover Claude Code runs in Rex tabs (`rex-run`), the Grok Bot callback and closing finished runs' tabs. [POLICY.md](POLICY.md) covers other machines and run tabs; [COORDINATION.md](COORDINATION.md) covers delegation, model roles and the session registry.
 
+**On a Linux host, first run `sudo apt-get install bubblewrap socat`**: without both, `rex-run` refuses every ticketed run (see [Write limits of a ticketed run](#write-limits-of-a-ticketed-run)).
+
 Install from this skill with `uv run --script scripts/install_hooks.py` (optionally `--agents claude-code`). It manages Rex hooks, their coordination instruction block and, for `claude-code`, the Rex Claude subagents. Codex is dropped: a Codex host gets only the question hooks and the coordination block. Every install also removes the `rex_visible.py` and `codex_sessions.py` hooks and the "Visible terminal work" block that older installs added, after backing up each changed file. Files an older install copied into the runtime directory are left in place. The runtime runs from `~/.local/share/agent-tooling/rex`. Mutable state lives in `~/.local/state/rex-visible` (override with `REX_VISIBLE_STATE_DIR`) so skill updates preserve session bindings, receipts, and the local coordination database. Neither state nor transcripts belong in Git.
 
 Question escalation is operator-controlled: `--question-escalation on` enables it for the selected hosts, and `--question-escalation off` disables it. The default is `off`; generated hooks explicitly set `GROKBOT_QE=0` even when the parent environment has it enabled. Reinstall with the desired setting to switch it, then review the hooks. This changes installed hook commands, not an already-running session's environment.
@@ -165,12 +167,15 @@ say) is already trusted.
 - A path that is not valid UTF-8 is not recorded.
 - A missing config, or one without a `projects` object, is left as it is.
 
-The brief and `--review-output` directories are granted through `--settings`,
-which asks nothing; a `--add-dir` directory Claude Code does not know still asks.
+The brief and `--review-output` directories are granted through `--settings`, which
+asks nothing. In a ticketed run the brief directory gets a read rule only, and none
+if its path contains any of `*?[]()\`. A `--add-dir` directory Claude
+Code does not know still asks.
 
 Refusal exit codes: 3 task id, 4 no record, 5 invalid record, 6 other task,
 7 closed status, 8 stale, 10 ticket mismatch, 11 bad `--ticket`, 12 model,
-13 path, 14 Rex.
+13 path, 14 Rex, 15 no sandbox, 16 quarantined directory (both
+[below](#write-limits-of-a-ticketed-run)).
 
 #### Panes: `--group` and `--beside`
 
@@ -261,7 +266,7 @@ requires Claude Code >= 2.1.295. The installer warns below that version but stil
 installs. In an enforced session a missing uv or a crashing guard exits 2, which
 blocks without that field; only a hook timeout still depends on it. The record
 is rechecked on every tool call, so a run stops when it expires until Dinesh
-verifies again. This is a guardrail, not a sandbox: a process running as the same
+verifies again. The ticket check is a guardrail: a process running as the same
 user can write records.
 
 To remove the guard hooks (including the review write limit) and the `rex-run` shim (other hooks stay, a `rex-run`
@@ -270,6 +275,310 @@ that the install replaced is restored, and reinstalling adds the guard back):
 ```sh
 uv run --script ~/.local/share/agent-tooling/rex/install_hooks.py --uninstall-ticket-guard
 ```
+
+### Write limits of a ticketed run
+
+A `rex-run --ticket` run without `--review` may write only under its **write
+roots**: the worktree, each `--add-dir`, its run directory
+`~/.local/state/egm/<label>`, and a private scratch directory
+`/tmp/rex-<uid>/<random name>`. Every launch makes a new one and removes the one of the
+label's last launch, so do not relaunch a label whose run is still working. The scratch
+path is short because Claude Code ignores a temporary directory longer than 32
+characters and uses the shared `/tmp/claude-<uid>`. Reads get no new limit, except that Claude Code's sandbox hides
+common credential locations such as `~/.ssh` and `~/.aws` from Bash. Unticketed runs
+are not sandboxed; reviews are with [`--sandbox`](#sandboxed-reviews).
+
+`rex-run` copies the brief to `rex-run-brief.md` in the run directory, read-only to the
+run, and `QUESTION.md` and `DONE.md` go next to it. Settings are written to
+`rex-run-<tab>.settings.json` in `~/.local/state/rex-visible`, which the run cannot
+write, and passed with `--settings`; nothing is put in the worktree's `.claude`.
+Two layers enforce the limits:
+
+- **File tools.** `ticket_guard.py` denies `Write`, `Edit`, `MultiEdit` and
+  `NotebookEdit` outside the roots (symlinks and `..` resolved), and says which
+  roots are allowed. It also denies `.git` inside the roots, where a planted hook
+  would run at the next `git push`, and the [protected paths](#protected-files) at the
+  top of every root, scratch and run directory included. It reads the roots from
+  `GROKBOT_WRITE_ROOTS`, a JSON list.
+- **Bash and Monitor.** `run_sandbox.py` turns on Claude Code's sandbox through
+  `--settings`. Besides the roots, commands may write only to a linked worktree's own
+  git directory, the main repository's `objects`, `refs` and `logs`, and
+  `~/.npm/_logs`, which Claude Code always allows. Denied even if your own settings
+  allow them:
+  - git `hooks` and `config` of the worktree's and each `--add-dir`'s repository,
+    wherever `git rev-parse` says they are at launch (also `--separate-git-dir`); the
+    file tools are refused them too;
+  - `~/.rustup`, `~/.cargo/bin`, `~/.local/bin`, uv's data directory, Go's `bin`, and
+    the global directories of Bun and npm (moved locations are followed);
+  - `/tmp/claude-<uid>`, `/var/tmp` and, on macOS, the per-user temporary directory;
+  - `~/.local/state/rex-visible`. `~/.local/state/agent-tickets` is not writable
+    either, a deliberate change from the first design: a run must not rewrite its own
+    ticket record.
+
+`TMPDIR` and the Bun, Cargo, Go, npm and uv caches point into the scratch directory, so
+each run downloads its own packages. Tools do not install or update themselves
+(`RUSTUP_AUTO_INSTALL=0`, `UV_PYTHON_DOWNLOADS=manual`, `GOTOOLCHAIN=local`,
+`HOMEBREW_NO_AUTO_UPDATE=1`); a global install fails.
+
+#### Protected files
+
+In the worktree and each `--add-dir`, neither Bash nor the file tools can write
+`.mcp.json`, `.vscode`, `.gitmodules` or shell files (one list, `PROTECTED` in
+`ticket_guard.py`). The file tools are refused by the path as written and with links
+followed, ignoring case.
+
+**Agent instructions and configuration.** Every `CLAUDE.md`, `CLAUDE.local.md`,
+`AGENTS.md` and `AGENTS.override.md`, and every `.claude`, `.codex` and `.agents`
+directory with all in it (rules, settings, commands, agents, hooks, skills), at any depth
+and in any case, is protected too, and so is what a link by one of those names, or in one
+of those directories, points at. The file tools and Bash also refuse `.claude/worktrees`
+(runs do not create nested worktrees). The launch check, the snapshot and the restore
+leave the top-level one alone, as it holds other sessions' work: nothing in it is
+compared, copied, restored or removed. Bash is denied the
+ones there at launch; on macOS a pattern also denies new ones. Linux drops such
+patterns, so there a new one is only removed after the run. The launch check, the commit
+flags and the restore cover them. They are not searched for on disk in `node_modules`,
+`.venv` or `.git`, so that installed packages do not refuse every launch. A nested
+checkout is searched, because a run could plant a `.git` to hide one: a nested worktree
+or populated submodule with such a file refuses the launch, and with
+`--accept-protected` a change another session makes there during the run is undone too.
+On macOS the pattern also applies in `node_modules` and `.venv`, so installing a package that ships one of them in the run
+can fail. A ticket that changes such a file needs a person to make that edit. On
+Linux only files that exist at launch can be denied in an `--add-dir`; new ones are
+removed after the run. In the worktree the missing ones even appear as device files
+there while a command runs, so `rex-run` sets an excludes file (with
+your global one copied in) in the run's environment only, and `git add -A` works. A
+rebase, merge or checkout that changes a protected file fails in the run, or stops
+half way.
+
+**Imported files.** At launch `rex-run` follows the `@path` references of every
+`CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md` and
+`.claude/rules/**/*.md`, and theirs in turn. **Every `@` that names an existing file in
+the checkout protects it**, from the folder of the file that holds it, in prose, code
+spans and fenced blocks alike: Bash, the file tools, the launch check, the restore and
+the commit flag. So a `README.md` or `package.json` named that way **cannot be changed by
+a run**. A link protects the link and the file. Prose such as `@types/node` or `@someone`
+names no file and is ignored.
+
+A second, code-aware parse (outside code spans and fences) decides the rest. An import it
+finds of a file outside the checkout, under `.git` or unreadable is refused with reason
+`protected_import_unresolved`, and no sha accepts it. A file it imports that `HEAD` or
+`origin/main` has but the disk lacks (deleted, or left out by sparse checkout) counts as
+a difference from `origin/main` and refuses the launch.
+
+**Absent targets.** Every `@` that names nothing in the checkout, in prose or code, is
+recorded at launch. It is not denied, but if the run creates that file, it is saved,
+removed and listed in `protected_path_reverted` (a committed one is kept and flagged).
+A name part over 255 bytes, or an otherwise invalid one, is not a file and is ignored.
+Neither parse is a Markdown parser: imports are followed past Claude Code's depth limit, and a commit to an
+imported file above a subdirectory `--worktree` is not flagged (the next launch compares
+it).
+
+**Removed nested checkouts.** If a nested worktree or submodule that held a protected
+file at launch is gone, with its `.git`, the restore does not recreate the file.
+`run_finished` lists it in `protected_restore_skipped`, which does not hold back `Done`.
+
+**Only a commit changes a protected file for later sessions.** For the worktree and each
+`--add-dir`, `rex-run` records at launch the base commit (`git merge-base HEAD
+origin/main`, or the launch `HEAD` without an `origin/main`), the protected files of
+`HEAD`, any that are on disk but not tracked, and the commit of `origin/main`. After
+Claude Code has exited, outside the sandbox, it makes the tracked files match the
+branch's `HEAD`, puts the untracked ones back and removes any other protected file.
+Nothing writes them while it runs, as it would load them, hooks included. A committed change is never
+reverted: a run's own commit of one stays on disk, and the next launch is
+[refused](#committed-protected-changes-stop-the-next-launch) until someone deals with
+it. If `HEAD` cannot be read or holds an unsafe path, the launch state is
+put back instead. The tab's script does this when Claude Code exits, also on an
+interrupt or hangup. Closing the tab may kill the script first, so after the finished-run
+closer closes one, it waits up to 30 seconds for every process of the tab's group to be
+gone and then does the same. If something is still there, it writes nothing. If neither
+runs (a reboot, or another way of closing that kills the script), the next launch
+compares the disk as usual.
+
+When the finish is reported, Claude Code is still running, so the callback only reads:
+`run_finished` lists what will be undone and what could not be checked. Each list holds
+20 paths, then `+N more`.
+
+Uncommitted edits are undone in an `--add-dir` too, including ones you made before the
+launch. That is intended: a ticketed run never gets to change another repository's
+hooks or settings. Each is saved first, logged, and listed by `run_finished` in
+`protected_path_reverted`, which adds that to `status_reason` and does not suggest
+`Done`.
+
+The restore follows no link: one in place of `.claude` or of a protected path is
+removed, and the recorded files are put there. It gives back permissions that the run
+took away. If a path still cannot be restored, the others are, and:
+
+- `run_finished` lists a path it could not check in `protected_restore_failed`, adds
+  that to `status_reason` and does not suggest `Done`. A failure of the restore itself,
+  at exit, is in the log.
+- The directory is quarantined: `rex-run` refuses it, and any directory in or around
+  it, in every mode with exit 16. Check it, then delete the
+  `rex-run-quarantine-*.json` file that the refusal names. Nothing else lifts it.
+
+A commit that changes a protected path (adds, deletes, renames, content or mode, in any
+letter case, or a link in place of `.claude`) is logged, and `run_finished` lists it in
+`protected_path_committed`, adds that to `status_reason` and does not suggest `Done`:
+the review accepts or rejects it. This compares the final `HEAD` with the base, so it
+covers changes the branch had before the launch or got from a newer `origin/main`, and
+with the launch `HEAD`, so it covers a commit that undoes one.
+
+`origin/main` is the local ref, which a run can move, and a later launch takes its base
+from it. Runs do not push or merge `main`, so this is accepted. If the ref changed during
+a run, `run_finished` lists the checkout in `origin_main_moved` and `status_reason`. An
+ordinary `git fetch` moves it too, so this alone does not hold back `Done`.
+
+The log and the saved files are `rex-run-<tab>.integrity.log` and `.saved/` in
+`~/.local/state/rex-visible`. It reads git with `ls-tree` and `cat-file` only, never
+`diff` or `checkout`, which would run filters and hooks that the run could have
+planted.
+A link among the protected files, such as `.claude/skills/x`, is kept as a link.
+What it points at cannot be written by Bash or the file tools, but is not restored; the
+next launch compares it.
+
+#### Changed protected files stop the next launch
+
+Before every launch, `rex-run` compares the protected paths of the `HEAD` and of the
+disk, in the worktree and in each `--add-dir`, with that repository's local
+`origin/main`. If either differs, it exits 17, writes nothing, opens no tab, names the
+paths, and prints one line for the caller on stdout:
+
+```json
+{"needs_input": {"reason": "protected_path_unaccepted", "head": "<sha>", "paths": [".claude/settings.json"]}}
+```
+
+Restore the files, or have a person review them and launch with
+`--accept-protected <sha>`, the full sha of the current `HEAD`, once for each such
+checkout. Another commit makes a sha stale; the sha does not pin what is on disk.
+Without an `origin/main`, every protected file needs accepting. A branch behind an
+`origin/main` that changed a protected path is refused too: update the branch.
+
+- **Disk.** Files git does not track count too, so your own
+  `.claude/settings.local.json` needs accepting. After a plain `git reset` the files
+  are still there. They are read without running git's filters.
+- **Subdirectories.** For a `--worktree` or `--add-dir` inside a repository, the
+  protected paths at every level from the repository root down to it are checked. A
+  run's commit to one above the worktree is flagged in `protected_path_committed`.
+- **Links.** What a protected link leads to is compared too, in `HEAD` and on disk. One
+  that leads out of the repository checkout or to all of it, or cannot be followed (a
+  loop, `..` after a name), is refused with reason `protected_link_outside`, and no sha
+  accepts it.
+- **Refused until accepted.** `__pycache__` under a protected folder, a populated
+  submodule there, and files that git's line-ending or LFS filters change. Files named
+  `.DS_Store` are ignored at any depth, here and by the restore after a run, which
+  neither removes nor flags them. A link by that name is treated like any other.
+- A directory outside git has nothing to compare with and is not checked. So a run is
+  denied writes to the `.git` file of a linked worktree; a `.git` that it plants in a
+  subdirectory is not detected.
+
+`--settings` outranks project settings for the sandbox and `env`, but project
+**hooks** are added to it, not replaced, and run outside the sandbox. That is why
+the launch is refused.
+
+A launch does not trust what an earlier run could change. `rex-run` refuses (exit 13) a
+`--worktree` or `--add-dir` that is itself a link, a
+`.claude` that is not a directory, a run directory or shared git directory that is a
+link, a `.git` that git cannot read, and a worktree whose git directory is outside it
+and does not point back to it. That includes submodules.
+
+On macOS, sandboxed commands may look up `com.apple.trustd` and
+`com.apple.trustd.agent`: `uv` and other programs ask it to verify TLS certificates,
+and otherwise fail with `OSStatus -26276`. It grants no write. Claude Code documents
+this service as a possible way around its network proxy, as `trustd` makes requests of
+its own.
+
+`rex-run` refuses a worktree or `--add-dir` that is or holds `$HOME`, or overlaps
+[guard state](#review-runs) (exit 13).
+
+**Linux needs `bubblewrap` and `socat`**
+(`sudo apt-get install bubblewrap socat`). Without them `rex-run` refuses ticketed
+runs with exit 18 and names the missing ones, and Claude Code itself would not start
+(`failIfUnavailable`). There is no unsandboxed fallback. On Ubuntu 24.04 or later,
+AppArmor can also stop `bwrap`, and every Bash call then fails: see
+[Claude Code's fix](https://code.claude.com/docs/en/sandbox-troubleshooting#apparmor-restriction-stops-bubblewrap)
+and the `sandbox` job in `.github/workflows/check.yml`.
+macOS needs nothing.
+
+The run cannot turn the limits off: `dangerouslyDisableSandbox` is ignored,
+`--settings` takes precedence over project and local settings (including `env`), and
+Claude Code (2.1.314 or later) refuses edits to its settings files, even in the
+worktree. So a ticket that changes a repository's `.claude/settings.json` needs a
+person to make that edit.
+
+These commands run **outside** the sandbox (`ExcludedCommand`), because they fail
+inside it:
+
+| Commands | Why |
+| --- | --- |
+| `git push`, `git fetch` | SSH remotes: the sandbox hides keys and blocks the agent socket |
+| macOS only: `gh pr`, `gh api`, `gh run list\|view\|watch` | The macOS sandbox breaks their TLS checks |
+| macOS only: `glab mr`, `glab api`, `glab ci list\|status\|trace` | Same: also a Go program |
+| `docker compose` | Needs the Docker socket |
+
+An excluded command can write anywhere, and can run code that the run wrote: a
+compose file can mount `$HOME`, and `git push` runs a pre-push hook that the repository
+keeps in the worktree (`core.hooksPath`). `git fetch --upload-pack` can name a program
+too, although Claude Code 2.1.358 kept the case we tried sandboxed. Nothing stops a run that does this on purpose. What limits accidents: only these
+subcommands are listed, not `gh run download` or `docker run`, and Claude Code
+keeps a call sandboxed if it also has another command, a `cd`, a redirection, a
+substitution or a subshell. So run them alone, from the worktree, without `cd` or
+`git -C`.
+
+**Known limits.** A ticketed run cannot:
+
+- Write auto memory or plan files with the file tools.
+- On Linux, run a formatter or linter on the whole tree: it can fail on the device
+  files. Pass it the output of `git ls-files`.
+- On macOS, pass long text to `gh` or `glab` with a substitution, which keeps the call
+  in the sandbox: use `--body-file` or `--description-file`. Give `mktemp` a template
+  under `$TMPDIR`.
+- Use `EnterWorktree`, or isolated subagents whose worktree is outside the roots.
+- Use `rex`, `rex-run` or `claude_sessions.py note` from Bash: the sandbox blocks
+  Unix sockets and `~/.local/state/rex-visible`.
+- Use `git pull` over SSH: use `git fetch`, then merge or rebase.
+- On Linux, reach a server on localhost from another Bash call, such as a database
+  that `docker compose` started: each sandboxed command has its own localhost. On
+  macOS every localhost port is open to it (`allowLocalBinding`).
+- Commit with a GPG or SSH signature: the keys are hidden.
+- Commit in an `--add-dir` that is itself a linked worktree: only the main
+  repository of `--worktree` is writable.
+
+On macOS, Go module downloads may be blocked too: `go` may fail TLS checks as `gh`
+does. This is not tested; if it happens, run `go mod download` outside the run first.
+
+Not covered: MCP servers, hooks, commands typed after `!`, and any `Edit(...)`
+allow rule, `additionalDirectories` or `sandbox` entry in your user settings, which
+widens the Bash limits. A run can also leave code in its worktree, its git
+directory that you or a hook later runs. Anthropic does not call
+the Bash sandbox a security boundary: this stops stray files, not an attacker.
+
+Upgrading a machine, in this order:
+
+1. On Linux, install `bubblewrap` and `socat`.
+2. Reinstall the hooks. Runs already open keep working without the new limits,
+   because they have no `GROKBOT_WRITE_ROOTS` and the guard then does not apply it.
+3. Run the smoke test. It runs Claude Code in the sandbox against a scripted local
+   model, so it needs no login, and tries to write outside. CI runs it on Linux:
+
+   ```sh
+   REX_SANDBOX_SMOKE=1 uv run --script skills/rex/scripts/test_run_sandbox.py SmokeTest ReviewSmokeTest
+   ```
+
+### Sandboxed reviews
+
+`rex-run --review --sandbox` also limits Bash: it writes only under `--review-output`
+and a scratch directory that holds its caches. The worktree, `--add-dir` directories
+and git data are read-only, so tests run in a copy under `$TMPDIR`. Only reading `gh`
+and `glab` commands leave the sandbox, and only on macOS. The other
+[review rules](#review-runs) stay. To use it from a branch that is not installed:
+
+```sh
+uv run --script <branch checkout>/skills/rex/scripts/rex_run.py --ticket PER-7 \
+  --label <task id> --role review --review --sandbox --review-output <dir> \
+  --worktree <dir> --brief <file> --callback dinesh
+```
+
+It needs a valid ticket record. The installed hooks still apply the file-tool limit.
 
 ### Unticketed runs (Mode 2)
 
@@ -285,7 +594,7 @@ exports `GROKBOT_NO_TICKET=1` and keeps `GROKBOT_CALLBACK`, so the finish is
 still reported; ticketed launches clear an inherited marker. The run needs no
 record, and `ticket_guard.py` restricts it:
 
-- `Edit`, `Write` and `NotebookEdit` are denied, so it cannot write
+- `Edit`, `Write`, `MultiEdit` and `NotebookEdit` are denied, so it cannot write
   `DONE.md`; its tab stays until the [reaper](#scheduled-reaper) or you close it.
 - `Monitor` and `PowerShell` ask for permission, and so does `Bash` unless
   `ticket_guard.read_only` recognises every command in it: a shell command can
@@ -329,7 +638,7 @@ or sits inside the worktree or guard state (`~/.claude`, `~/.agents`,
 The run keeps your own permission mode.
 
 The `ticket_guard.py` PreToolUse hook enforces the limit: with
-`GROKBOT_REVIEW_OUTPUT` set it denies `Write`, `Edit` and
+`GROKBOT_REVIEW_OUTPUT` set it denies `Write`, `Edit`, `MultiEdit` and
 `NotebookEdit` outside DIR (symlinks and `..` resolved). **With
 `GROKBOT_REVIEW=1` and no `GROKBOT_REVIEW_OUTPUT` it denies every one of those
 writes, on purpose.** A `GROKBOT_REVIEW_OUTPUT` that is `$HOME`, `/` or guard
@@ -381,7 +690,7 @@ This does **not** make a review read-only:
   disable this guard.
 
 For a stronger guard, optionally enable Claude Code's Bash sandbox through
-`--settings`. `rex-run` does not do this.
+`--settings`: pass [`--sandbox`](#sandboxed-reviews).
 
 ## Grok Bot callbacks
 
@@ -408,10 +717,10 @@ uv run --script ~/.local/share/agent-tooling/rex/grokbot_callback.py test
 `run_finished` and `needs_input` carry `ticket_id`, `ticket_url` and
 `suggested_status` for Dinesh to apply. Linear has no blocked or review status,
 so: `suggested_label` `Blocked` for a question (not a routine approval, which
-carries no suggestion) or a `QUESTION.md` written next to the brief since
+carries no suggestion), a `QUESTION.md` in the run directory, or one written next to the brief since
 verification; `In Progress` with `status_reason` for a failed run, one that
 finished with no PR, one that left a `QUESTION.md`, or one awaiting review (open
-PR, with `pr_url`, or a review run); `Done` for a `--no-pr` run, or (with
+PR, with `pr_url`, or a review run); `Done`, only with this launch's `DONE.md` and no `QUESTION.md`, for a `--no-pr` run, or (with
 `pr_url`) when the PR of the current head is already merged.
 
 An unticketed run's events carry `no_ticket: true` and `no_ticket_reason`

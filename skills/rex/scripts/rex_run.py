@@ -25,8 +25,10 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
+from enum import StrEnum
 from pathlib import Path
+from typing import TypedDict
 
 import claude_models
 import guard_profiles
@@ -35,7 +37,9 @@ import rex_autoclose
 import rex_client as rex
 import rex_layout
 import run_records
+import run_sandbox
 import ticket_guard
+from run_sandbox import write_private
 from ticket_guard import Refusal, TicketError
 
 WRITE_TOOLS = ("Edit", "Write", "NotebookEdit")
@@ -54,6 +58,83 @@ BRIEF_COMPOSE_LINE = re.compile(
 )
 
 
+class NeedsInputReason(StrEnum):
+    """Why a launch waits for a person."""
+
+    PROTECTED_UNACCEPTED = "protected_path_unaccepted"
+    # No sha accepts it.
+    PROTECTED_LINK_OUTSIDE = "protected_link_outside"
+    PROTECTED_IMPORT_UNRESOLVED = "protected_import_unresolved"
+
+
+class NeedsInput(TypedDict):
+    reason: NeedsInputReason
+    head: str
+    paths: list[str]
+
+
+class LaunchRefusal(TypedDict):
+    """The line on stdout for the caller."""
+
+    needs_input: NeedsInput
+
+
+class NeedsInputError(TicketError):
+    def __init__(self, refusal: Refusal, message: str, needs: NeedsInput):
+        super().__init__(refusal, message)
+        self.needs = needs
+
+
+def require_accepted(directories: Sequence[Path], accepted: Sequence[str]) -> None:
+    """Refuse a launch over protected files that differ from origin/main.
+
+    Each such checkout, the worktree listed first, needs its HEAD accepted. A
+    protected link that leads out of one is refused whatever was accepted, and so is
+    an @path import of an instruction file that cannot be protected.
+    """
+    for index, path in enumerate(directories):
+        git = git_dirs(path)
+        found = run_sandbox.protected_differences(git, path) if git else None
+        head, outside = (found.head, found.outside) if found else ("", [])
+        imports = []
+        # An unsafe directory is refused as a write root, and may be all of $HOME.
+        if not (outside or unsafe_root(path)):
+            imports = run_sandbox.find_imports(path).unresolved
+        paths = outside or imports or (found.changed if found else [])
+        if not paths or (not (outside or imports) and head and head in accepted):
+            continue
+        if index:
+            paths = [f"{path}/{name}" for name in paths]
+        named = ", ".join(map(repr, paths))
+        if outside:
+            reason = NeedsInputReason.PROTECTED_LINK_OUTSIDE
+            message = (
+                f"protected links in {path} lead outside the repository checkout or "
+                f"to all of it, or cannot be followed: {named}. Remove them"
+            )
+        elif imports:
+            reason = NeedsInputReason.PROTECTED_IMPORT_UNRESOLVED
+            message = (
+                f"instruction files of {path} have @path imports that cannot be "
+                f"protected: {named}. An import must name a readable file in the "
+                "checkout, outside .git. Fix or remove it, or put it in backticks"
+            )
+        else:
+            reason = NeedsInputReason.PROTECTED_UNACCEPTED
+            message = (
+                f"protected paths of {path} differ from origin/main, in HEAD {head} "
+                f"or on disk: {named}. To proceed, restore a tracked file in both "
+                "(git reset alone leaves it on disk) and move an untracked one out of "
+                "the checkout, or have a person review them and relaunch with "
+                f"--accept-protected {head}"
+            )
+        raise NeedsInputError(
+            Refusal.PROTECTED_UNACCEPTED,
+            message,
+            {"reason": reason, "head": head, "paths": paths},
+        )
+
+
 def model_for(role: str, override: str | None) -> claude_models.ClaudeModel:
     if override is None:
         return claude_models.resolve(role)
@@ -66,8 +147,12 @@ def model_for(role: str, override: str | None) -> claude_models.ClaudeModel:
     return claude_models.ClaudeModel(override)
 
 
-def directory(value: str, name: str) -> Path:
-    path = Path(value).expanduser().resolve()
+def directory(value: str, name: str, *, links: bool = True) -> Path:
+    given = Path(value).expanduser()
+    # An earlier run could have put it there, and what it points at would be granted.
+    if not links and given.is_symlink():
+        raise TicketError(Refusal.BAD_PATH, f"{name} is a link: {given}")
+    path = given.resolve()
     if not path.is_dir():
         raise TicketError(Refusal.BAD_PATH, f"{name} is not a directory: {path}")
     return path
@@ -85,22 +170,47 @@ def git(path: Path, *arguments: str) -> bytes:
     ).stdout
 
 
+def rev_parse_paths(path: Path, *flags: str) -> list[Path]:
+    output = git(path, "rev-parse", "--path-format=absolute", *flags)
+    return [Path(os.fsdecode(line)).resolve() for line in output.splitlines()]
+
+
 def checkout(path: Path) -> tuple[Path, Path | None]:
     """The top of path's checkout, and the folder of its common .git directory.
 
     That folder need not be a checkout: see is_main_checkout.
     """
-    top, common = (
-        Path(os.fsdecode(line)).resolve()
-        for line in git(
-            path,
-            "rev-parse",
-            "--path-format=absolute",
-            "--show-toplevel",
-            "--git-common-dir",
-        ).splitlines()
-    )
+    top, common = rev_parse_paths(path, "--show-toplevel", "--git-common-dir")
     return top, common.parent if common.name == ".git" else None
+
+
+def git_dirs(path: Path) -> run_sandbox.GitDirs | None:
+    """The git directories of path's checkout, or None outside git."""
+    try:
+        own, common = rev_parse_paths(path, "--git-dir", "--git-common-dir")
+        prefix = git(path, "rev-parse", "--show-prefix").rstrip(b"\n")
+    except (OSError, subprocess.SubprocessError):
+        # An earlier run may have broken it so that its files are not checked.
+        if any(os.path.lexists(d / ".git") for d in (path, *path.parents)):
+            raise TicketError(
+                Refusal.BAD_PATH, f"git cannot read the checkout {path}"
+            ) from None
+        return None
+    if excludes := git_config(path, "path", "core.excludesFile"):
+        ignore = path / excludes
+    else:
+        config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+        ignore = Path(config) / "git/ignore"
+    return run_sandbox.GitDirs(own, common, ignore, os.fsdecode(prefix))
+
+
+def git_config(path: Path, kind: str, key: str) -> str:
+    """The value of a git setting for path, empty if not set."""
+    try:
+        value = git(path, "config", f"--type={kind}", "--get", key)
+    except subprocess.CalledProcessError:
+        return ""
+    return os.fsdecode(value.rstrip(b"\n"))
 
 
 def is_main_checkout(path: Path) -> bool:
@@ -211,6 +321,48 @@ def _record_trust(config: Path, paths: list[Path]) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def unsafe_root(path: Path) -> bool:
+    """Whether a run that writes there could change its own limits."""
+    return ticket_guard.unsafe_write_root(path) or ticket_guard.overlaps(
+        path, rex.STATE.resolve()
+    )
+
+
+def require_sandbox() -> None:
+    if missing := run_sandbox.missing_tools():
+        raise TicketError(
+            Refusal.NO_SANDBOX,
+            f"this run needs Claude Code's sandbox; install {' and '.join(missing)} "
+            "(Debian: sudo apt-get install bubblewrap socat)",
+        )
+
+
+def prepare_write_roots(
+    label: str, worktree: Path, add_dirs: list[Path], settings_file: Path
+) -> run_sandbox.WriteRoots:
+    """Where a ticketed run may write, refused if that cannot be enforced."""
+    require_sandbox()
+    run_dir = rex_autoclose.default_run_dir(Path.home(), label)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    if run_dir.is_symlink():
+        # The label's last run may have put it there, to write where it points.
+        raise TicketError(Refusal.BAD_PATH, f"the run directory is a link: {run_dir}")
+    run_dir = run_dir.resolve()
+    for path in (worktree, *add_dirs, run_dir):
+        if unsafe_root(path):
+            raise TicketError(
+                Refusal.BAD_PATH,
+                f"a ticketed run may not write to $HOME, / or guard state: {path}",
+            )
+    return run_sandbox.WriteRoots(
+        worktree, tuple(add_dirs), run_dir, run_sandbox.scratch_dir(settings_file)
+    )
+
+
+def tab_label(args: argparse.Namespace) -> str:
+    return f"{args.label}-review" if args.review else args.label
+
+
 def review_number(project: str) -> int:
     """The first number no earlier review of the project has taken."""
     folder = rex.state_dir() / "reviews"
@@ -265,33 +417,87 @@ def compose_project(label: str, brief: Path, review: bool) -> str | None:
 def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) -> str:
     """A None ticket is an unticketed run."""
     model = model_for(args.role, args.model)
-    worktree = directory(args.worktree, "worktree")
+    worktree = directory(args.worktree, "worktree", links=False)
     brief = Path(args.brief).expanduser().resolve()
     if not brief.is_file():
         raise TicketError(Refusal.BAD_PATH, f"brief is not a file: {brief}")
-    # --add-dir asks about a directory Claude has not seen; settings do not.
-    granted = [str(brief.parent)]
-    add_dirs = [directory(value, "add-dir") for value in args.add_dir]
+    add_dirs = [directory(value, "add-dir", links=False) for value in args.add_dir]
     output = None
     if args.review_output is not None:
         output = directory(args.review_output, "review-output")
-        if set("*?[]()\\") & set(str(output)):
+        if run_sandbox.RULE_CHARACTERS & set(str(output)):
             raise TicketError(
                 Refusal.BAD_PATH,
                 f"review-output has permission-rule characters: {output}",
             )
         # Case is ignored here too: on APFS another spelling is the same directory.
-        if ticket_guard.overlaps(output, worktree) or ticket_guard.unsafe_review_output(
-            output
+        apart = [worktree, *(add_dirs if args.sandbox else [])]
+        if unsafe_root(output) or any(
+            ticket_guard.overlaps(output, path) for path in apart
         ):
             raise TicketError(
                 Refusal.BAD_PATH,
-                f"review-output must be apart from the worktree, $HOME, / and guard state: {output}",
+                "review-output must be apart from the worktree, a sandboxed review's "
+                f"add-dirs, $HOME, / and guard state: {output}",
             )
-        granted.append(str(output))
     claude = shutil.which("claude")
     if not claude:
         raise TicketError(Refusal.BAD_PATH, "claude is not on PATH")
+    roots = None
+    integrity = None
+    task = brief
+    tab = tab_label(args)
+    # In Rex's state directory, which no sandboxed run can write.
+    state = rex.state_dir().resolve()
+    settings_file = state / f"rex-run-{tab}.settings.json"
+    if marker := run_sandbox.quarantined(state, [worktree, *add_dirs]):
+        raise TicketError(
+            Refusal.QUARANTINED,
+            "a run left protected files here that could not be restored; check the "
+            f"directory named in {marker}, then delete that file",
+        )
+    try:
+        # Before anything is written.
+        checkouts = list(dict.fromkeys([worktree, *add_dirs]))
+        require_accepted(checkouts, args.accept_protected)
+        if ticket and not args.review:
+            roots = prepare_write_roots(args.label, worktree, add_dirs, settings_file)
+            # So QUESTION.md, looked for next to the brief, is where the run can write.
+            task = write_private(
+                roots.run_dir / run_sandbox.BRIEF_COPY, brief.read_bytes()
+            )
+            found = git_dirs(worktree)
+            added = [(path, git_dirs(path)) for path in dict.fromkeys(add_dirs)]
+            settings = run_sandbox.settings(
+                roots, brief.parent, found, [dirs for _, dirs in added if dirs]
+            )
+            # In the state directory, so the run cannot redirect the check.
+            integrity = run_sandbox.write_integrity_spec(
+                state / f"rex-run-{tab}.integrity.json", [(worktree, found), *added]
+            )
+            # A repository's settings could otherwise point the closer elsewhere.
+            settings["env"][run_sandbox.INTEGRITY_ENV] = str(integrity)
+        elif args.sandbox:
+            require_sandbox()
+            settings = run_sandbox.review_settings(
+                run_sandbox.ReviewRoots(
+                    worktree,
+                    tuple(add_dirs),
+                    output,
+                    run_sandbox.scratch_dir(settings_file),
+                ),
+                brief.parent,
+                git_dirs(worktree),
+            )
+        else:
+            # --add-dir asks about a directory Claude has not seen; settings do not.
+            granted = [str(path) for path in (brief.parent, output) if path]
+            settings = {"permissions": {"additionalDirectories": granted}}
+        write_private(settings_file, json.dumps(settings, indent=2).encode())
+    except (OSError, subprocess.SubprocessError) as error:
+        raise TicketError(
+            Refusal.BAD_PATH, f"cannot prepare the writable directories: {error}"
+        ) from None
     if ticket:
         identity = {
             ticket_guard.TICKET_ENV: ticket.id,
@@ -308,7 +514,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
         "PATH": os.environ.get("PATH", ""),
         **identity,
         "GROKBOT_CALLBACK": args.callback,
-        "GROKBOT_BRIEF": str(brief),
+        ticket_guard.BRIEF_ENV: str(task),
         "GROKBOT_LAUNCHED_AT": str(int(time.time())),  # UTC epoch seconds
     }
     if ticket and (project := compose_project(args.label, brief, args.review)):
@@ -322,6 +528,11 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
         environment[ticket_guard.REVIEW_ENV] = "1"
     if output:
         environment[ticket_guard.REVIEW_OUTPUT_ENV] = str(output)
+    if roots:
+        environment[ticket_guard.WRITE_ROOTS_ENV] = roots.exported()
+        environment[ticket_guard.RUN_DIR_ENV] = str(roots.run_dir)
+    if integrity:
+        environment[run_sandbox.INTEGRITY_ENV] = str(integrity)
     if args.no_pr:
         environment["GROKBOT_NO_PR"] = "1"
     # Reviewer tabs are left to reap_blocks; unticketed runs cannot write DONE.md.
@@ -334,12 +545,12 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
         "--effort",
         claude_models.effort(args.role).value,
         "--settings",
-        json.dumps({"permissions": {"additionalDirectories": granted}}),
+        str(settings_file),  # Absolute: the tab starts in the worktree.
     ]
     for path in add_dirs:
         command += ["--add-dir", str(path)]
     if args.review:
-        # ponytail: removes the edit tools only; Bash is not restricted. Sandbox if that is not enough.
+        # Removes the edit tools only: Bash is limited just with --sandbox.
         # The worktree under review must not configure its own reviewer: project and local
         # settings can disable hooks or set env. This also drops project instructions and skills.
         command += ["--setting-sources", "user"]
@@ -353,38 +564,58 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
     elif not ticket:
         # As for reviews: project settings could disable the guard hooks.
         command += ["--setting-sources", "user", "--disallowedTools", *WRITE_TOOLS]
-    prompt = f"Read and carry out the brief at {brief}."
+    prompt = f"Read and carry out the brief at {task}."
+    if task != brief:
+        prompt += f" It is a copy: files it names may be in {brief.parent}."
     if not ticket:
         prompt = f"Read AGENTS.md and CLAUDE.md in the worktree if present. {prompt}"
+    if args.sandbox:
+        prompt += (
+            " Bash is sandboxed: the worktree is read-only and you can write only under "
+            f"{f'{output} and ' if output else ''}$TMPDIR. To run tests or anything "
+            "else that writes, copy the worktree into $TMPDIR first."
+        )
     command += ["--", prompt]
+    run = ["exec " + shlex.join(command)]
+    if integrity:
+        # Not exec: the check follows Claude Code, also when the tab is interrupted.
+        check = shlex.join([sys.executable, run_sandbox.__file__, str(integrity)])
+        run = [
+            f"export {run_sandbox.TAB_PID_ENV}=$$",
+            f"trap {shlex.quote(check)} EXIT",
+            "trap : INT",
+            "trap 'exit 129' HUP",
+            "trap 'exit 143' TERM",
+            shlex.join(command),
+        ]
     return "\n".join(
         [
             "#!/bin/sh",
             "unset GROKBOT_REVIEW GROKBOT_REVIEW_OUTPUT GROKBOT_NO_PR GROKBOT_PARENT_SESSION "
             f"{ticket_guard.TICKET_ENV} {ticket_guard.TICKET_URL_ENV} "
             f"{ticket_guard.NO_TICKET_ENV} {ticket_guard.NO_TICKET_REASON_ENV} "
-            f"{rex_autoclose.OPT_IN_ENV}",
+            f"{rex_autoclose.OPT_IN_ENV} {ticket_guard.WRITE_ROOTS_ENV} "
+            f"{ticket_guard.RUN_DIR_ENV} {run_sandbox.INTEGRITY_ENV} "
+            f"{ticket_guard.GUARDED_ENV} {run_sandbox.TAB_PID_ENV}",
             *(
                 f"export {key}={shlex.quote(value)}"
                 for key, value in environment.items()
             ),
             f"cd {shlex.quote(str(worktree))} || exit 1",
-            "exec " + shlex.join(command),
+            *run,
             "",
         ]
     )
 
 
 def open_tab(args: argparse.Namespace, script_text: str) -> tuple[str, str]:
-    tab = f"{args.label}-review" if args.review else args.label
+    tab = tab_label(args)
     try:
-        script = rex.state_dir() / f"rex-run-{tab}.sh"
-        script.unlink(missing_ok=True)
-        with os.fdopen(
-            os.open(script, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700), "w"
-        ) as stream:
-            os.fchmod(stream.fileno(), 0o700)
-            stream.write(script_text)
+        script = write_private(
+            rex.state_dir().resolve() / f"rex-run-{tab}.sh",
+            script_text.encode(),
+            0o700,
+        )
         cwd = str(Path(args.worktree).expanduser().resolve())
         command = ["/bin/sh", str(script)]
         if args.group or args.beside:
@@ -542,11 +773,27 @@ def main(argv: list[str] | None = None) -> int:
         "--review-output",
         metavar="DIR",
         help="with --review: let Write create files under DIR only. User and managed "
-        "settings allow rules still apply, and Bash is not restricted",
+        "settings allow rules still apply, and Bash is limited only with --sandbox",
+    )
+    parser.add_argument(
+        "--sandbox",
+        action="store_true",
+        help="with --review: Bash also writes only under --review-output and a "
+        "scratch directory. Other ticketed runs are always sandboxed",
+    )
+    parser.add_argument(
+        "--accept-protected",
+        metavar="SHA",
+        action="append",
+        default=[],
+        help="a person accepts how the protected files of a HEAD, at this full sha, "
+        "differ from origin/main; once for the worktree and each such --add-dir",
     )
     args = parser.parse_args(argv)
     if args.review_output is not None and not args.review:
         parser.error("--review-output requires --review")
+    if args.sandbox and not args.review:
+        parser.error("--sandbox requires --review")
     if args.no_ticket and not args.reason.strip():
         parser.error("--no-ticket requires --reason")
     if args.no_ticket and args.review:
@@ -596,6 +843,8 @@ def main(argv: list[str] | None = None) -> int:
         return Refusal.UNSUPPORTED_PROFILE
     except TicketError as error:
         print(f"rex-run refused: {error}", file=sys.stderr)
+        if isinstance(error, NeedsInputError):
+            print(json.dumps(LaunchRefusal(needs_input=error.needs)))
         return error.refusal
     print(
         json.dumps(

@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Any
 
 import rex_client as rex
+import run_sandbox
+from ticket_guard import RUN_DIR_ENV
 import rex_layout
 from idle_shell import HOME_WINDOW, session_emptied
 
@@ -120,13 +122,17 @@ def skipped(reason: AutocloseReason) -> Result:
     return Result(AutocloseOutcome.SKIPPED, reason)
 
 
+def default_run_dir(home: Path, task: str) -> Path:
+    return home / ".local/state/egm" / task
+
+
 def run_dir(environ: Mapping[str, str], home: Path) -> Path | None:
-    if explicit := environ.get("GROKBOT_RUN_DIR"):
+    if explicit := environ.get(RUN_DIR_ENV):
         return Path(explicit) if Path(explicit).is_absolute() else None
     task = environ.get("GROKBOT_TASK_ID", "")
     if task in ("", ".", "..") or "/" in task:
         return None
-    return home / ".local/state/egm" / task
+    return default_run_dir(home, task)
 
 
 def file_blocker(
@@ -386,9 +392,15 @@ def main(argv: list[str]) -> int:
         if reason := blocker(mark):
             result = skipped(reason)
         else:
+            # Asked while the tab's script is sure to run.
+            group = run_sandbox.tab_group(os.environ.get(run_sandbox.TAB_PID_ENV))
             result = close_own_tab(
                 block, rex.rex_json, rex.rex_cli, subprocess.run, lambda: blocker(mark)
             )
+            # The close may kill the script before it restores the protected files.
+            spec = os.environ.get(run_sandbox.INTEGRITY_ENV)
+            if spec and result.outcome == AutocloseOutcome.CLOSED:
+                run_sandbox.restore_after_exit(Path(spec), group)
     state = callback.actor_state(actor)
     callback.autoclose_receipt(
         result.outcome,
