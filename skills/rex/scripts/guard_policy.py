@@ -56,7 +56,9 @@ class ToolIntent:
 
     @property
     def arguments_digest(self) -> str:
-        payload = json.dumps(_thaw(self.arguments), sort_keys=True, separators=(",", ":"))
+        payload = json.dumps(
+            _thaw(self.arguments), sort_keys=True, separators=(",", ":")
+        )
         return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -142,7 +144,11 @@ def _remote_operation(method: str, arguments: Mapping[str, object]) -> str:
     if method in ticket_guard.LINEAR_CREATE_ISSUE_TOOLS:
         return "create_issue"
     if method == ticket_guard.LINEAR_SAVE_ISSUE:
-        return "create_issue" if ticket_guard.creates_issue(_thaw(arguments)) else "update_issue"
+        return (
+            "create_issue"
+            if ticket_guard.creates_issue(_thaw(arguments))
+            else "update_issue"
+        )
     return "unknown"
 
 
@@ -175,14 +181,20 @@ def evaluate(intent: ToolIntent, context: PolicyContext) -> GuardDecision:
         except (KeyError, TypeError, AttributeError):
             return _deny("Malformed tool intent", "M2-08")
         if result is None:
-            return _allow("Legacy Claude Mode 2 policy allows native permission handling", "M2-02")
+            return _allow(
+                "Legacy Claude Mode 2 policy allows native permission handling", "M2-02"
+            )
         decision, reason = result
         if decision == ticket_guard.Decision.ASK:
             return GuardDecision(DecisionKind.PENDING, reason, "M2-03")
         return _deny(reason, "M2-01")
 
     profile = context.profile
-    if profile == Profile.CODEX_REVIEW_READ_ONLY and intent.tool_name not in {"Read", "Grep", "Glob"}:
+    if profile == Profile.CODEX_REVIEW_READ_ONLY and intent.tool_name not in {
+        "Read",
+        "Grep",
+        "Glob",
+    }:
         return _deny("No-command reviewer permits only Read, Grep, and Glob", "ROLE-01")
     if intent.arguments.get("isolation"):
         return _deny("This profile does not permit isolation changes", "M2-06")
@@ -195,6 +207,16 @@ def evaluate(intent: ToolIntent, context: PolicyContext) -> GuardDecision:
             return _deny("No-command reviewer does not permit shell", "ROLE-01")
         command = intent.arguments.get("command")
         if (
+            intent.arguments.get("sandbox_permissions") not in (None, "use_default")
+            or intent.arguments.get("dangerouslyDisableSandbox")
+            or intent.permission_mode == ticket_guard.PermissionMode.BYPASS_PERMISSIONS
+        ):
+            return GuardDecision(
+                DecisionKind.PENDING,
+                "Strict profiles cannot grant escalation or bypass",
+                "M2-04",
+            )
+        if (
             intent.tool_name == ticket_guard.ShellTool.BASH
             and isinstance(command, str)
             and not intent.arguments.get("dangerouslyDisableSandbox")
@@ -204,25 +226,43 @@ def evaluate(intent: ToolIntent, context: PolicyContext) -> GuardDecision:
                 return _allow("Recognized read-only shell command", "ROLE-02")
             return _allow("Recognized read-only shell command", "M2-02")
         if profile == Profile.LEGACY_CLAUDE_MODE_2:
-            return _allow("Legacy Claude Mode 2 defers shell permission to Claude", "M2-03")
-        return GuardDecision(DecisionKind.PENDING, "Command requires explicit authorization", "M2-03")
+            return _allow(
+                "Legacy Claude Mode 2 defers shell permission to Claude", "M2-03"
+            )
+        return GuardDecision(
+            DecisionKind.PENDING, "Command requires explicit authorization", "M2-03"
+        )
 
     if intent.tool_name in ticket_guard.UNTICKETED_DENIED_TOOLS:
-        return _deny("This profile does not permit child or remote-trigger tools", "M2-05")
+        return _deny(
+            "This profile does not permit child or remote-trigger tools", "M2-05"
+        )
     if intent.tool_name.startswith("mcp__"):
         if _remote_allowed(intent, context):
-            return _allow("Trusted ticket-scoped remote grant matched exact method", "M2-07")
-        return _deny("No trusted ticket-scoped grant for this exact remote operation", "M2-08")
+            return _allow(
+                "Trusted ticket-scoped remote grant matched exact method", "M2-07"
+            )
+        return _deny(
+            "No trusted ticket-scoped grant for this exact remote operation", "M2-08"
+        )
 
     if profile == Profile.CODEX_REVIEW_READ_ONLY:
         if intent.tool_name in {"Read", "Grep", "Glob"}:
             if context.review_output_available_to_model:
-                return _deny("Read-only review may not write model-controlled output", "REV-03")
+                return _deny(
+                    "Read-only review may not write model-controlled output", "REV-03"
+                )
             return _allow("No-command reviewer read tool", "ROLE-01")
         return _deny("No-command reviewer permits only Read, Grep, and Glob", "ROLE-01")
 
-    if intent.tool_name in {"Read", "Grep", "Glob"} and profile in (Profile.STRICT_NO_TICKET, Profile.CODEX_REVIEW_CONSTRAINED):
-        return _allow("Approved read tool", "M2-02" if profile == Profile.STRICT_NO_TICKET else "ROLE-02")
+    if intent.tool_name in {"Read", "Grep", "Glob"} and profile in (
+        Profile.STRICT_NO_TICKET,
+        Profile.CODEX_REVIEW_CONSTRAINED,
+    ):
+        return _allow(
+            "Approved read tool",
+            "M2-02" if profile == Profile.STRICT_NO_TICKET else "ROLE-02",
+        )
 
     if profile == Profile.CODEX_REVIEW_CONSTRAINED:
         return _deny("Unknown review tool is unsupported", "ROLE-02")

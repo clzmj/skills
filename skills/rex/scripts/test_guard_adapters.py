@@ -69,7 +69,7 @@ class NativeNormalizerTests(unittest.TestCase):
                 )
                 self.assertEqual(intent.tool_name, "Bash")
                 self.assertEqual(intent.arguments["command"], "git status --short")
-                self.assertEqual(intent.arguments["sandbox_permissions"], ["network"])
+                self.assertEqual(intent.arguments["sandbox_permissions"], ("network",))
 
     def test_conflicting_exec_command_fields_refuse(self) -> None:
         with self.assertRaises(ValueError):
