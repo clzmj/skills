@@ -588,7 +588,8 @@ def review_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
     if not output and environment.get(REVIEW_ENV) != "1":
         return None
     tool = data["tool_name"]
-    if tool == SHELL_TOOL:
+    # Monitor runs the same command text as Bash, so it is parsed the same way.
+    if tool in (SHELL_TOOL, ShellTool.MONITOR):
         command = data["tool_input"].get("command", "")
         try:
             leaves = leaves_compose_project(command, environment.get(COMPOSE_ENV, ""))

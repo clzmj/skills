@@ -696,6 +696,27 @@ class ReviewWriteTests(Sandbox):
                 )
                 self.assertEqual("deny" in result.stdout, blocked, result.stderr)
 
+    def test_a_review_monitor_may_not_name_another_compose_project(self):
+        for command, blocked in (
+            ("docker compose -p per57 down -v", True),
+            ("bash -ceu 'docker compose -p per57 down -v'", True),
+            ("podman compose -p per57 down", True),
+            ("rg -n COMPOSE_PROJECT_NAME env", False),
+            ("docker compose -p per57_review_1 exec db ls", False),
+        ):
+            for tool in ("Bash", "Monitor"):
+                data = {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": tool,
+                    "tool_input": {"command": command},
+                }
+                with self.subTest(tool=tool, command=command):
+                    own = {"COMPOSE_PROJECT_NAME": "per57_review_1"}
+                    result = self.call(
+                        tool, "", raw=json.dumps(data), **self.session, **own
+                    )
+                    self.assertEqual("deny" in result.stdout, blocked, result.stderr)
+
     def test_writes_inside_the_directory_are_allowed(self):
         for tool in self.TOOLS:
             for target in (
