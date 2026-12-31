@@ -256,6 +256,61 @@ class ControllerStore(BindingRegistry):
             db.execute("COMMIT")
             return True
 
+    def controller_failure(self, spec: RunSpec, turn: str, reason: str) -> None:
+        """Owned wrapper failure observation, never inferred native success."""
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT * FROM runs WHERE run_id=? AND generation=?",
+                (spec.run_id, spec.generation),
+            ).fetchone()
+            if not row or _spec_from_json(row["spec_json"]) != spec:
+                raise BindingError("controller diagnostic lacks immutable ownership")
+            if (
+                row["state"] in ("retired", "cleanup_ready")
+                or db.execute(
+                    "SELECT 1 FROM runtime_results WHERE run_id=? AND generation=? AND turn_id=?",
+                    (spec.run_id, spec.generation, turn),
+                ).fetchone()
+            ):
+                return
+            pending = self._pending(db, spec.run_id, spec.generation)
+            key = hashlib.sha256(
+                _dump(
+                    [spec.run_id, spec.generation, turn, "controller-failure"]
+                ).encode()
+            ).hexdigest()
+            payload = _dump(
+                {
+                    "schema": SCHEMA,
+                    "event": "run_rejected",
+                    "delivery_key": key,
+                    "run_id": spec.run_id,
+                    "generation": spec.generation,
+                    "turn_id": turn,
+                    "ticket_id": spec.ticket_id,
+                    "task_id": spec.task_id,
+                    "requester": spec.requester,
+                    "callback_ref": spec.callback_ref,
+                    "provider": spec.provider,
+                    "agent": spec.provider,
+                    "mode": spec.mode,
+                    "rex_session": spec.rex_session,
+                    "rex_window": spec.rex_window,
+                    "rex_block": spec.rex_block,
+                    "head_sha": spec.reviewed_head,
+                    "status": "waiting" if pending else "failed",
+                    "status_reason": reason,
+                    "usage_limit": None,
+                    "suggested_status": "In Progress",
+                }
+            )
+            db.execute(
+                "INSERT OR IGNORE INTO outbox VALUES (?,?,?,'run_rejected',?,NULL)",
+                (key, spec.run_id, spec.generation, payload),
+            )
+            db.execute("COMMIT")
+
     def record_serving(
         self, identity: NativeIdentity, turn: str, evidence: dict[str, object]
     ) -> None:

@@ -14,6 +14,7 @@ from native_resolver import (
     ResolverClient,
     ResolverServer,
     ResolverService,
+    dispatch_loop,
 )
 from provider_events import Event, Kind
 from run_controller import ControllerStore, LaunchPlan
@@ -21,6 +22,32 @@ from test_guard_binding import spec, identity
 
 
 class ResolverTests(unittest.TestCase):
+    def test_resolver_dispatch_retries_durable_outbox_after_sender_failure(self):
+        native, _ = self.ready()
+        self.store.event(
+            native,
+            Event(Kind.RESULT, "turn-1", completed=True, success=True, result="final"),
+        )
+        stopped = threading.Event()
+        attempts = []
+
+        def send(key, body):
+            attempts.append(key)
+            if len(attempts) == 1:
+                raise ValueError("temporary receiver config failure")
+            stopped.set()
+            return True
+
+        thread = threading.Thread(
+            target=dispatch_loop, args=(self.store, stopped, send)
+        )
+        thread.start()
+        thread.join(3)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0], attempts[1])
+        self.assertEqual(self.store.pending_outbox(), ())
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(dir="/private/tmp")
         self.addCleanup(self.temp.cleanup)

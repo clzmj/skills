@@ -286,6 +286,28 @@ class NativeProviderTests(unittest.TestCase):
         )
         self.assertEqual(clean, {"HOME": "/home/test", "TERM": "xterm"})
 
+    def test_declared_native_usage_error_is_limited_but_generic_throttle_unknown(self):
+        adapter = CodexAppServerAdapter(prompt="fixture")
+        adapter._pending["controller-turn"] = "released:native-turn"
+        for code, expected in (
+            ("usageLimitExceeded", True),
+            ("rateLimitExceeded", None),
+        ):
+            raw = {
+                "method": "turn/completed",
+                "params": {
+                    "turn": {
+                        "id": "native-turn",
+                        "status": "failed",
+                        "error": {"codexErrorInfo": code},
+                    }
+                },
+            }
+            event = adapter._frame(raw).event
+            self.assertEqual(event.usage.value, expected)
+            self.assertEqual(event.turn_id, "controller-turn")
+            self.assertFalse(event.success)
+
     def test_default_environment_does_not_forward_bot_or_project_secrets(self):
         from native_providers import subscription_environment
 

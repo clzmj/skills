@@ -55,7 +55,8 @@ if mode=="codex":
 else:
     initial=json.loads(sys.stdin.readline())
     session=initial["session_id"]
-    send({"type":"control_request","session_id":session,"request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Choose?"}]},"tool_use_id":"tool-q1"}})
+    send({"type":"system","subtype":"init","session_id":session})
+    send({"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Choose?"}]},"tool_use_id":"tool-q1"}})
     answer=json.loads(sys.stdin.readline())
     if answer.get("type")!="control_response":
         raise SystemExit(7)
@@ -336,6 +337,45 @@ class NativeRuntimeTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             write_request(path, plan, "codex_review_read_only")
         self.assertEqual(read_request(path)[0], plan)
+
+    def test_wrapper_transport_failure_is_durable_and_never_success(self):
+        run = spec(
+            "one",
+            "codex",
+            worktree=str(self.worktree),
+            artifact_roots=(str(self.root / "failed"),),
+        )
+        plan = LaunchPlan(
+            run, "codex-app-server-stdio", None, None, "connection-failed", "offline"
+        )
+        adapter = CodexAppServerAdapter(
+            executable=str(self.stub),
+            env={**os.environ, "FIXTURE_MODE": "codex"},
+            prompt="brief",
+        )
+        runtime = NativeRuntime(
+            plan,
+            adapter,
+            self.client,
+            ticket_check=lambda _: True,
+            config_check=lambda _: True,
+            send=lambda *_: False,
+        )
+        with patch.object(
+            adapter, "poll", side_effect=RuntimeError("fixture transport EOF")
+        ):
+            with self.assertRaises(RuntimeError):
+                runtime.run(timeout=2)
+        failures = [
+            json.loads(body)
+            for _, kind, body in self.store.pending_outbox()
+            if kind == "run_rejected"
+        ]
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0]["status"], "failed")
+        self.assertEqual(failures[0]["ticket_id"], run.ticket_id)
+        self.assertIsNone(failures[0]["usage_limit"])
+        self.assertIsNotNone(adapter.process.process.poll())
 
 
 if __name__ == "__main__":
