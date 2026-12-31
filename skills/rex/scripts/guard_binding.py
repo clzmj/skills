@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Callable, TypeVar
 
 from guard_policy import Provider
+from sqlite_retry import BUSY_TIMEOUT_MS, retry_busy, retry_write
 
 EffectResult = TypeVar("EffectResult")
 
@@ -75,6 +76,10 @@ class RunSpec:
     model_request: str = ""
     subagent_policy: str = "disabled"
     ticket_verified_at: str = ""
+    model_effort: str = ""
+    model_is_alias: bool = False
+    mapping_digest: str = ""
+    selection_reason: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "provider", _provider_name(self.provider))
@@ -174,14 +179,16 @@ class BindingRegistry:
                 raise PermissionError(
                     "binding registry database must be a private regular file"
                 )
-        self._initialize()
+        retry_busy(self._initialize, attempts=8)
         self.path.chmod(0o600)
 
     def _connect(self) -> sqlite3.Connection:
-        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db = sqlite3.connect(
+            self.path, timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None
+        )
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
-        db.execute("PRAGMA busy_timeout = 10000")
+        db.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
         return db
 
     def _initialize(self) -> None:
@@ -401,14 +408,20 @@ class BindingRegistry:
         """Commit ticket/config revalidation and exact turn before any guarded effect."""
         if not turn_id:
             raise BindingError("provider turn identity is required")
+        with closing(self._connect()) as snapshot_db:
+            snapshot = self._lookup(snapshot_db, identity)
+            expected = snapshot["spec_json"]
+            validated = _spec_from_json(expected)
+        if not validate_ticket(validated):
+            raise BindingError("ticket is stale or no longer valid")
+        if not validate_config(validated):
+            raise BindingError("effective provider configuration changed")
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             row = self._lookup(db, identity)
             spec = _spec_from_json(row["spec_json"])
-            if not validate_ticket(spec):
-                raise BindingError("ticket is stale or no longer valid")
-            if not validate_config(spec):
-                raise BindingError("effective provider configuration changed")
+            if row["spec_json"] != expected:
+                raise BindingError("binding changed during admission validation")
             lease = self.clock() + 300
             if row["state"] == "admitted" and row["current_turn"] == turn_id:
                 self._renew_rows(db, spec.run_id, spec.generation, lease)
@@ -488,10 +501,20 @@ class BindingRegistry:
         """
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
-        now = self.clock()
+        with closing(self._connect()) as snapshot_db:
+            snapshot = self._lookup(snapshot_db, identity, allow_expired_waiting=True)
+            expected = snapshot["spec_json"]
+            validated = _spec_from_json(expected)
+        if not validate_ticket(validated):
+            raise BindingError("ticket is stale or no longer valid")
+        if not validate_config(validated):
+            raise BindingError("effective provider configuration changed")
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             row = self._lookup(db, identity, allow_expired_waiting=True)
+            now = self.clock()
+            if row["spec_json"] != expected:
+                raise BindingError("binding changed during lease validation")
             state = row["state"]
             if state not in ("bound", "admitted", "waiting"):
                 raise BindingError("only an active or waiting run can renew")
@@ -499,10 +522,6 @@ class BindingRegistry:
             if expired and state != "waiting":
                 raise BindingError("expired active work cannot be renewed")
             spec = _spec_from_json(row["spec_json"])
-            if not validate_ticket(spec):
-                raise BindingError("ticket is stale or no longer valid")
-            if not validate_config(spec):
-                raise BindingError("effective provider configuration changed")
             lease = now + lease_seconds
             db.execute(
                 "UPDATE bindings SET lease_until=? WHERE run_id=? AND generation=?",
@@ -513,6 +532,12 @@ class BindingRegistry:
             )
             db.execute("COMMIT")
             return BoundRun(spec, identity, state, lease, row["current_turn"])
+
+    def lease_deadline(self, identity: NativeIdentity) -> float:
+        """Read committed lease without invoking external validators."""
+        with closing(self._connect()) as db:
+            row = self._lookup(db, identity, allow_expired_waiting=True)
+            return min(row["lease_until"], row["binding_lease"])
 
     def consume_approval(
         self,
@@ -603,6 +628,7 @@ class BindingRegistry:
             db.execute("COMMIT")
             return result
 
+    @retry_write
     def suspend(self, run_id: str) -> None:
         """Fence a run at controller/server restart until explicit revalidation."""
         with closing(self._connect()) as db:
@@ -622,6 +648,17 @@ class BindingRegistry:
         validate_config: Callable[[RunSpec], bool],
     ) -> BoundRun:
         """Revalidate a suspended exact identity before permitting a new turn."""
+        with closing(self._connect()) as snapshot_db:
+            snapshot = snapshot_db.execute(
+                "SELECT r.spec_json,r.state FROM bindings b JOIN runs r ON r.run_id=b.run_id WHERE b.provider=? AND b.server_id=? AND b.connection_id=? AND b.session_id=? AND b.agent_id=? AND b.generation=?",
+                self._identity_tuple(identity),
+            ).fetchone()
+            if not snapshot or snapshot["state"] != "suspended":
+                raise BindingError("resume requires the exact suspended native binding")
+            expected = snapshot["spec_json"]
+            validated = _spec_from_json(expected)
+        if not validate_ticket(validated) or not validate_config(validated):
+            raise BindingError("resume ticket or effective configuration is invalid")
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
@@ -634,20 +671,22 @@ class BindingRegistry:
             ).fetchone()
             if not row or row["state"] != "suspended":
                 raise BindingError("resume requires the exact suspended native binding")
+            if row["spec_json"] != expected:
+                raise BindingError("binding changed during resume validation")
             spec = _spec_from_json(row["spec_json"])
             pending = db.execute(
                 "SELECT turn_id FROM questions WHERE run_id=? AND generation=? "
                 "AND delivery_state='pending' ORDER BY rowid LIMIT 1",
                 (spec.run_id, spec.generation),
             ).fetchone()
+            if pending is None:
+                dependency_turn = self._resume_dependency_turn(db, spec)
+                if dependency_turn is not None:
+                    pending = {"turn_id": dependency_turn}
             expired = min(row["lease_until"], row["binding_lease"]) <= self.clock()
             if expired and pending is None:
                 raise BindingError(
                     "cannot resume an expired binding without pending work"
-                )
-            if not validate_ticket(spec) or not validate_config(spec):
-                raise BindingError(
-                    "resume ticket or effective configuration is invalid"
                 )
             state = "waiting" if pending else "bound"
             current_turn = pending["turn_id"] if pending else None
@@ -666,6 +705,13 @@ class BindingRegistry:
             db.execute("COMMIT")
             return BoundRun(spec, identity, state, lease, current_turn)
 
+    def _resume_dependency_turn(
+        self, db: sqlite3.Connection, spec: RunSpec
+    ) -> str | None:
+        """Subclass ledgers may retain native delivery dependencies on resume."""
+        return None
+
+    @retry_write
     def enqueue_question(
         self, identity: NativeIdentity, turn_id: str, request_id: str, payload: object
     ) -> str:
@@ -707,6 +753,9 @@ class BindingRegistry:
             key = "needs_input:" + hashlib.sha256(key_material).hexdigest()
             encoded = _dump(
                 {
+                    "schema": "rex.run.v1",
+                    "event": "needs_input",
+                    "delivery_key": key,
                     "run_id": bound.spec.run_id,
                     "generation": bound.spec.generation,
                     "task_id": bound.spec.task_id,
@@ -714,10 +763,20 @@ class BindingRegistry:
                     "callback_ref": bound.spec.callback_ref,
                     "ticket_id": bound.spec.ticket_id,
                     "label": bound.spec.label,
+                    "turn_id": turn_id,
+                    "request_id": request_id,
+                    "provider": bound.spec.provider,
+                    "agent": bound.spec.provider,
+                    "mode": bound.spec.mode,
+                    "status": "waiting",
+                    "suggested_label": "Blocked",
+                    "usage_limit": None,
+                    "untrusted": ["request"],
                     "rex_session": bound.spec.rex_session,
                     "rex_window": bound.spec.rex_window,
                     "rex_block": bound.spec.rex_block,
                     "request": payload,
+                    **self._question_metadata(db, bound),
                 }
             )
             existing = db.execute(
@@ -757,6 +816,31 @@ class BindingRegistry:
             db.execute("COMMIT")
         return key
 
+    def _question_metadata(
+        self, db: sqlite3.Connection, bound: BoundRun
+    ) -> dict[str, object]:
+        spec = bound.spec
+        return {
+            "model": spec.model_request,
+            "requested_model": spec.model_request,
+            "requested_effort": spec.model_effort,
+            "tier": spec.tier,
+            "model_is_alias": spec.model_is_alias,
+            "mapping_digest": spec.mapping_digest,
+            "head": spec.reviewed_head,
+            "head_sha": spec.reviewed_head,
+            "config_digest": spec.config_digest,
+            "client_build": None,
+            "server_build": None,
+            "resolved_backend": None,
+            "backend_reason": "not exposed by provider",
+            "effective_effort": None,
+            "effort_reason": "not exposed by provider",
+            "connection": bound.identity.connection_id,
+            "agent_session_id": bound.identity.session_id,
+        }
+
+    @retry_write
     def acknowledge_question_delivery(self, event_key: str) -> None:
         """Record transport acknowledgement while retaining pending authorization."""
         with closing(self._connect()) as db:
@@ -766,7 +850,15 @@ class BindingRegistry:
             )
 
     def answer_question(
-        self, identity: NativeIdentity, turn_id: str, request_id: str, answer: object
+        self,
+        identity: NativeIdentity,
+        turn_id: str,
+        request_id: str,
+        answer: object,
+        *,
+        resume_turn: bool = False,
+        before_commit: Callable[[sqlite3.Connection, BoundRun], None] | None = None,
+        replay: Callable[[sqlite3.Connection, BoundRun], bool] | None = None,
     ) -> None:
         """Consume an answer only when exact binding and pending native request match."""
         if isinstance(answer, dict) and answer.get("accepted") is True:
@@ -776,6 +868,18 @@ class BindingRegistry:
             # An exact pending human answer can recover an expired waiting
             # lease. Other expired state still fails in _lookup.
             row = self._lookup(db, identity, allow_expired_waiting=True)
+            if replay is not None and replay(
+                db,
+                BoundRun(
+                    _spec_from_json(row["spec_json"]),
+                    identity,
+                    row["state"],
+                    row["binding_lease"],
+                    row["current_turn"],
+                ),
+            ):
+                db.execute("COMMIT")
+                return
             if row["state"] != "waiting" or row["current_turn"] != turn_id:
                 raise BindingError("no pending question on this current turn")
             changed = db.execute(
@@ -796,11 +900,26 @@ class BindingRegistry:
             db.execute(
                 "UPDATE runs SET state=?, current_turn=? WHERE run_id=?",
                 (
-                    "waiting" if pending else "bound",
-                    turn_id if pending else None,
+                    "waiting" if pending else "admitted" if resume_turn else "bound",
+                    turn_id if pending or resume_turn else None,
                     row["run_id"],
                 ),
             )
+            if before_commit is not None:
+                before_commit(
+                    db,
+                    BoundRun(
+                        _spec_from_json(row["spec_json"]),
+                        identity,
+                        "waiting"
+                        if pending
+                        else "admitted"
+                        if resume_turn
+                        else "bound",
+                        lease,
+                        turn_id if pending or resume_turn else None,
+                    ),
+                )
             db.execute("COMMIT")
 
     def pending_questions(self, run_id: str) -> tuple[tuple[str, str, str], ...]:

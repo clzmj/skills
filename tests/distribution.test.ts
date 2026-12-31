@@ -42,9 +42,20 @@ describe("public distribution", () => {
     ).toBe(0o755);
     expect(statSync(join(temporary, "extracted/favorites.json")).mode & 0o7777).toBe(0o644);
     expect(paths).toContain("skills/rex/claude-agents/rex-worker.md");
-    expect(paths.some((path) => /test|\.git|runtime|\.state|__pycache__|infra/.test(path))).toBe(
-      false,
-    );
+    // These are committed policy sources, not installed runtime state. Keep
+    // the broad artifact check for every other path and the exact inventory
+    // in release-inventory.test.ts independent of the release builder.
+    const runtimeSources = new Set([
+      "skills/rex/scripts/config/runtime.toml",
+      "skills/rex/scripts/runtime_policy.py",
+      "skills/rex/scripts/qualify_runtime.py",
+    ]);
+    expect(
+      paths.some(
+        (path) =>
+          !runtimeSources.has(path) && /test|\.git|runtime|\.state|__pycache__|infra/.test(path),
+      ),
+    ).toBe(false);
     expect(
       paths.every(
         (path) =>

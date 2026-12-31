@@ -1,0 +1,32 @@
+{
+  "capture_scope": "existing daemon version and account/rateLimits/read only",
+  "daemon_metadata_sha256": "9b67b9332d212b809a89e9668ea5b2992a421f69e9bb7dfbf0531439de4346fe",
+  "daemon_versions": {
+    "appServerVersion": "0.180.0",
+    "cliVersion": "0.180.0",
+    "managedCodexVersion": "0.180.0"
+  },
+  "initialize_keys": [
+    "codexHome",
+    "platformFamily",
+    "platformOs",
+    "userAgent"
+  ],
+  "no_threads_or_turns_created": true,
+  "qualification": "not established",
+  "recorded_at": "2026-12-31T05:50:44.472158+00:00",
+  "result": {
+    "rateLimits": {
+      "limitId": "codex",
+      "planType": "prolite",
+      "primary": {
+        "usedPercent": 9,
+        "windowDurationMins": 10080
+      },
+      "rateLimitReachedType": null
+    }
+  },
+  "rpc_result_sha256": "81438beedf6bf65552e7f142686069fd6ddd4680034aafa3d75052173d5e7572",
+  "schema": "rex.codex-readonly-observation.v1",
+  "usage_semantics": "account snapshot only; selected model/pool provenance remains unqualified"
+}

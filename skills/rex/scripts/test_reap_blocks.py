@@ -688,6 +688,30 @@ class CliTests(unittest.TestCase):
         self.assertIn("work_open", self.run_reaper())
         self.assertEqual(self.calls(), [])
 
+    def test_controller_bound_record_is_never_closed_by_legacy_reaper(self):
+        self.pr("MERGED")
+        self.block("bound")
+        path = self.state / "runs/bound.json"
+        value = json.loads(path.read_text())
+        value.update(
+            run_id="run-1",
+            generation="generation-1",
+            provider="codex",
+            mode="implement",
+        )
+        path.write_text(json.dumps(value))
+        self.assertIn("keep block:bound controller_owned", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+        self.assertTrue(path.exists())
+
+    def test_malformed_record_remains_owned_and_is_not_closed_as_orphan(self):
+        self.block("broken")
+        path = self.state / "runs/broken.json"
+        path.write_text('{"run_id":')
+        self.assertIn("keep block:broken invalid_record", self.run_reaper())
+        self.assertEqual(self.calls(), [])
+        self.assertTrue(path.exists())
+
     def test_a_kept_on_error_item_says_what_failed_on_one_line(self):
         self.pr("MERGED")
         self.block("done")
@@ -806,7 +830,7 @@ class CliTests(unittest.TestCase):
         self.orphan("idle")
         (self.state / "runs").mkdir(parents=True)
         (self.state / "runs/idle.json").write_text("{")
-        self.assertNotIn("block:idle", self.run_reaper())
+        self.assertIn("keep block:idle invalid_record", self.run_reaper())
         self.assertEqual(self.calls(), [])
 
     def windows(self, session, *windows):

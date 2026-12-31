@@ -100,6 +100,8 @@ FINISHED_CHANGES = (ChangeState.MERGED, ChangeState.CLOSED)
 
 
 class Reason(StrEnum):
+    CONTROLLER_OWNED = "controller_owned"
+    INVALID_RECORD = "invalid_record"
     WORK_DONE = "work_done"  # Ticket closed, or PR/MR merged or closed.
     IDLE = "idle"  # Review or unticketed run, long idle.
     NOT_FINISHED = "not_finished"
@@ -848,6 +850,12 @@ def settle(
 
 def reap(record: RunRecord, session: str, dry_run: bool) -> None:
     name = f"{record.block_id} {record.ticket_id or record.task_id}"
+    # Bound runs have a controller-owned lifecycle. Their screen, callback state,
+    # and environment are not authority for this legacy reaper to close them.
+    if record.malformed or record.controller_owned:
+        reason = Reason.INVALID_RECORD if record.malformed else Reason.CONTROLLER_OWNED
+        print(f"keep {record.block_id} {reason.value}")
+        return
     work = WorkState.NOT_DONE
 
     def look() -> Verdict:

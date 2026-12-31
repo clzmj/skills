@@ -36,6 +36,23 @@ def thread_id(value):
     return str(uuid.UUID(value))
 
 
+def bound_event(resolver, channel, identity, event):
+    """Native controller stream adapter; never consult retired hook env/state."""
+    from dataclasses import asdict
+    from guard_binding import BindingError
+    from guard_policy import Provider
+
+    if identity.provider is not Provider.CODEX:
+        raise BindingError("Codex lifecycle adapter requires Codex binding")
+    bound = resolver.call(channel, op="resolve")
+    if (
+        bound.get("native_identity") != asdict(identity)
+        or bound.get("turn") != event.turn_id
+    ):
+        raise BindingError("native stream does not match current bound channel")
+    return resolver.event(channel, event)
+
+
 @contextmanager
 def database():
     DB.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

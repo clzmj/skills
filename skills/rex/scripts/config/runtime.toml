@@ -1,0 +1,34 @@
+schema_version = 1
+revision = "2026-12-30.1"
+
+[modes.implement]
+provider = "claude"
+profile = "implementation"
+admission_profile = "implement"
+role = "worker"
+tier = "default"
+reason = "PER-62 mode default: implementation on Claude; native strict mode remains gated."
+
+[modes.design]
+provider = "claude"
+profile = "implementation"
+admission_profile = "strict_no_ticket"
+role = "deep-worker"
+tier = "deep"
+reason = "PER-62 mode default: design on Claude; native strict mode remains gated."
+
+[modes.review]
+provider = "codex"
+profile = "no-command-review"
+admission_profile = "codex_review_read_only"
+role = "reviewer"
+tier = "default"
+reason = "PER-62 mode default: routine review on Codex; candidate mapping remains gated."
+
+[modes.mechanical]
+provider = "codex"
+profile = "implementation"
+admission_profile = "mechanical"
+role = "mechanical-worker"
+tier = "mechanical"
+reason = "PER-62 mode default: mechanical fixes on Codex; candidate mapping remains gated."

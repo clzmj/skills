@@ -1,5 +1,10 @@
 # Rex runtime
 
+[PER-62 controller foundation](../../../docs/agents/run-controller.md) documents
+versioned mode selection, the lease supervisor, offline lifecycle evidence and
+the native qualification work still required. New strict modes remain refused;
+the existing Claude launch forms below retain their compatibility behavior.
+
 Independent uv-managed helpers for the installed Rex CLI. They cover Claude Code runs in Rex tabs (`rex-run`), the Grok Bot callback and closing finished runs' tabs. [POLICY.md](POLICY.md) covers other machines and run tabs; [COORDINATION.md](COORDINATION.md) covers delegation, model roles and the session registry.
 
 **On a Linux host, first run `sudo apt-get install bubblewrap socat`**: without both, `rex-run` refuses every ticketed run (see [Write limits of a ticketed run](#write-limits-of-a-ticketed-run)).

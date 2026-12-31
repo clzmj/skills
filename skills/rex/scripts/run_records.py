@@ -24,6 +24,19 @@ class RunRecord:
     branch: str  # Checked out at launch; empty when that could not be read.
     brief: str
     launched_at: float  # UTC epoch seconds.
+    # Empty values identify records written by the legacy launcher. Bound runs
+    # are owned by their controller and the reaper must never infer completion.
+    run_id: str = ""
+    generation: int = 0
+    provider: str = ""
+    mode: str = ""
+    malformed: bool = False
+
+    @property
+    def controller_owned(self) -> bool:
+        return self.malformed or any(
+            (self.run_id, self.generation, self.provider, self.mode)
+        )
 
 
 def record_path(block_id: str) -> Path:
@@ -37,15 +50,37 @@ def save_record(record: RunRecord) -> None:
 
 
 def load_records() -> list[RunRecord]:
-    """Readable records only: a block without one is judged as unrecorded."""
+    """Load records, retaining unreadable paths as fail-closed sentinels.
+
+    A malformed record still owns its filename's block. Dropping it would make
+    the reaper mistake that block for an unrecorded orphan.
+    """
     records = []
     for path in sorted((rex.STATE / "runs").glob("*.json")):
         try:
             value = json.loads(path.read_text())
+            if not isinstance(value, dict):
+                raise ValueError("record is not an object")
+            allowed = set(RunRecord.__dataclass_fields__)
+            if set(value) - allowed:
+                raise ValueError("unknown record fields")
             value["kind"] = RunKind(value["kind"])
             record = RunRecord(**value)
+            if record_path(record.block_id) != path:
+                raise ValueError("record path mismatch")
         except (OSError, ValueError, TypeError, KeyError):
-            continue
-        if record_path(record.block_id) == path:
-            records.append(record)
+            block_id = f"block:{path.stem}"
+            record = RunRecord(
+                block_id=block_id,
+                kind=RunKind.NO_TICKET,
+                task_id=path.stem,
+                ticket_id="",
+                worktree="",
+                branch="",
+                brief="",
+                launched_at=0.0,
+                run_id="invalid-record",
+                malformed=True,
+            )
+        records.append(record)
     return records
