@@ -1013,12 +1013,21 @@ def safe_shell_options(tool_input: object) -> bool:
     """Only accept the exact option set whose read-only behavior we inspect.
 
     Shell choice, cwd, environment/PATH, argv and future options can alter the
-    executable or its behavior. Failing closed here is shared by the live hook
-    and provider adapters.
+    executable or its behavior. Claude Bash also supplies description, timeout
+    and run_in_background metadata. These fields do not change which command
+    the guard classifies, so they are ignored by both this live guard and the
+    provider adapter. All other fields fail closed.
     """
     if not isinstance(tool_input, Mapping):
         return False
-    if set(tool_input) - {"command", "dangerouslyDisableSandbox"}:
+    allowed = {
+        "command",
+        "dangerouslyDisableSandbox",
+        "description",
+        "timeout",
+        "run_in_background",
+    }
+    if set(tool_input) - allowed:
         return False
     return tool_input.get("dangerouslyDisableSandbox", False) is False
 

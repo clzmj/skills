@@ -113,6 +113,47 @@ class NativeNormalizerTests(unittest.TestCase):
                         DecisionKind.ALLOW,
                     )
 
+    def test_claude_bash_metadata_is_ignored_but_unknown_fields_remain_closed(
+        self,
+    ) -> None:
+        metadata_shapes = (
+            {"description": "Check the worktree status"},
+            {"timeout": 120000},
+            {"run_in_background": False},
+            {"run_in_background": True},
+            {
+                "description": "Check the worktree status",
+                "timeout": 120000,
+                "run_in_background": False,
+            },
+        )
+        for profile in (Profile.STRICT_NO_TICKET, Profile.CODEX_REVIEW_CONSTRAINED):
+            for metadata in metadata_shapes:
+                safe = normalize_claude(
+                    claude("Bash", {"command": "git status", **metadata})
+                )
+                with self.subTest(profile=profile, metadata=metadata):
+                    self.assertEqual(
+                        evaluate(safe, PolicyContext(profile)).kind, DecisionKind.ALLOW
+                    )
+            for metadata in metadata_shapes:
+                for extra in (
+                    {"shell": "/bin/sh"},
+                    {"args": ["-c", "git status"]},
+                    {"env": {"PATH": "/tmp/bin"}},
+                    {"future_option": True},
+                ):
+                    with self.subTest(profile=profile, metadata=metadata, extra=extra):
+                        unsafe = normalize_claude(
+                            claude(
+                                "Bash", {"command": "git status", **metadata, **extra}
+                            )
+                        )
+                        self.assertNotEqual(
+                            evaluate(unsafe, PolicyContext(profile)).kind,
+                            DecisionKind.ALLOW,
+                        )
+
     def test_provider_name_and_profile_types_are_shared(self) -> None:
         from guard_profiles import Profile as AdmissionProfile, Provider
         from guard_policy import Profile as SharedProfile
