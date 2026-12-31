@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from collections.abc import Generator
 from pathlib import Path
 
@@ -424,7 +425,141 @@ def open_tab(args: argparse.Namespace, script_text: str) -> tuple[str, str]:
         rex_layout.rebalance()  # Panes closed by hand since the last launch.
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
         print(f"rex-run: not balanced: {type(error).__name__}", file=sys.stderr)
+    args.placed_session = placed.session_id
     return placed.window_id, placed.block_id
+
+
+def launch_native(
+    args: argparse.Namespace, ticket: ticket_guard.Ticket
+) -> tuple[str, str]:
+    """Strict launcher path, reached only after require_launch admission.
+
+    A bootstrap pane waits for its private immutable plan. Native runner checks
+    admission again, then binds/mounts before releasing the first model input.
+    No project trust or legacy environment authority is transferred.
+    """
+    import native_runner
+    from native_resolver import ResolverConfig
+    from guard_binding import RunSpec
+    from run_controller import LaunchPlan, ControllerStore
+    import role_models
+
+    selected = args.mode_selection
+    if not getattr(args, "group", None) and not getattr(args, "beside", None):
+        args.group = "ticket-" + ticket.id.lower()
+        args.grid = rex_layout.resolve_grid(getattr(args, "grid", None))
+    worktree = directory(args.worktree, "worktree")
+    brief = Path(args.brief).expanduser().resolve()
+    if not brief.is_file():
+        raise TicketError(Refusal.BAD_PATH, "native brief is not a file")
+    config = ResolverConfig.load()
+    # Inspect references before allocating anything. Scope/keys and native
+    # serving evidence are independent qualification gates, not this file.
+    if config.requester != args.callback:
+        raise TicketError(
+            Refusal.BAD_PATH, "callback requester does not match fixed resolver"
+        )
+    if ticket_guard.overlaps(config.registry.parent, worktree):
+        raise TicketError(Refusal.BAD_PATH, "native controller state overlaps worktree")
+    store = ControllerStore(config.registry)
+    role = role_models.Policy().resolve(
+        selected.role, selected.tier, selected.provider, profile=selected.profile
+    )
+    branch = git(worktree, "rev-parse", "--abbrev-ref", "HEAD").decode().strip()
+    source_digest = native_runner.policy_digest(selected)
+    head = git(worktree, "rev-parse", "HEAD").decode().strip()
+    run_id = str(uuid.uuid4())
+    root = config.registry.parent / "launches" / run_id
+    root.mkdir(mode=0o700, parents=True, exist_ok=False)
+    request = root / "request.json"
+    owned_brief = root / "brief.md"
+    with os.fdopen(
+        os.open(owned_brief, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
+    ) as stream:
+        stream.write(brief.read_text())
+    runner = Path(__file__).with_name("native_runner.py")
+    command = [
+        shutil.which("uv") or "uv",
+        "run",
+        "--script",
+        str(runner),
+        "--request",
+        str(request),
+        "--provider",
+        args.provider.value,
+        "--guard-profile",
+        args.guard_profile.value,
+    ]
+    script = "#!/bin/sh\nexec " + shlex.join(command) + "\n"
+    window, block = open_tab(args, script)
+    spec = RunSpec(
+        run_id,
+        1,
+        args.provider,
+        ticket.task_id,
+        ticket.id,
+        args.callback,
+        args.callback,
+        args.label,
+        selected.mode,
+        str(worktree),
+        head,
+        str(owned_brief),
+        (str(root),),
+        None,
+        args.placed_session,
+        window,
+        block,
+        selected.runtime_digest,
+        source_digest,
+        read_roots=(str(worktree),),
+        role=selected.role,
+        tier=selected.tier,
+        model_request=selected.requested_model,
+        ticket_verified_at=ticket.verified_at.isoformat(),
+        model_effort=selected.effort,
+        model_is_alias=role.is_alias,
+        mapping_digest=selected.mapping_digest,
+        selection_reason=selected.reason,
+    )
+    route = args.native_route or (
+        "codex-app-server-stdio"
+        if args.provider is guard_profiles.Provider.CODEX
+        else "claude-print-stdio"
+    )
+    plan = LaunchPlan(
+        spec, route, None, None, str(uuid.uuid4()), "unqualified-native-route"
+    )
+    record = run_records.RunRecord(
+        block,
+        run_records.RunKind.REVIEW
+        if selected.mode == "review"
+        else run_records.RunKind.TICKET,
+        ticket.task_id,
+        ticket.id,
+        str(worktree),
+        branch,
+        str(owned_brief),
+        time.time(),
+        run_id,
+        1,
+        args.provider.value,
+        selected.mode,
+    )
+    store.attach(plan)
+    try:
+        run_records.save_record(record)
+        native_runner.write_request(request, plan, args.guard_profile.value)
+    except (OSError, ValueError) as error:
+        store.abort_bootstrap(
+            spec, f"bootstrap publication failed: {type(error).__name__}"
+        )
+        if store.cleanup_bootstrap(spec, close=native_runner.close_owned_rex):
+            native_runner.discard_owned_record(spec)
+        raise TicketError(
+            Refusal.REX_FAILED, "native bootstrap rejected; diagnostic/outbox retained"
+        ) from None
+    return window, block
 
 
 def record_run(
@@ -498,6 +633,10 @@ def main(argv: list[str] | None = None) -> int:
         help="strict profiles require qualified binding and independent containment",
     )
     parser.add_argument("--mode", choices=sorted(runtime_policy.MODES))
+    parser.add_argument(
+        "--native-route",
+        choices=("codex-app-server-stdio", "codex-daemon-proxy", "claude-print-stdio"),
+    )
     parser.add_argument("--tier", choices=("mechanical", "default", "deep"))
     parser.add_argument(
         "--effort",
@@ -558,6 +697,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.ticket_arg:
         args.ticket = args.ticket_arg
     if args.mode:
+        if args.add_dir or args.no_pr:
+            parser.error(
+                "--add-dir and --no-pr require separately qualified native semantics; use legacy CLI only"
+            )
         if args.role or args.review or args.no_ticket:
             parser.error(
                 "--mode cannot be combined with legacy --role, --review or --no-ticket"
@@ -585,9 +728,15 @@ def main(argv: list[str] | None = None) -> int:
         args.effort = selected.effort
         args.tier = selected.tier
         args.mode_selection = selected
+        if args.native_route is not None and not args.native_route.startswith(
+            args.provider.value + "-"
+        ):
+            parser.error("--native-route belongs to a different provider")
         if not args.ticket and not args.no_ticket:
             parser.error("--mode requires a positional ticket or --ticket")
     else:
+        if args.native_route is not None:
+            parser.error("--native-route requires --mode")
         if args.tier is not None or args.effort is not None:
             parser.error("--tier and --effort require --mode")
         if args.role is None:
@@ -613,7 +762,7 @@ def main(argv: list[str] | None = None) -> int:
             args.grid = rex_layout.resolve_grid(args.grid)
         except (OSError, ValueError) as error:
             parser.error(str(error))
-    elif args.grid is not None:
+    elif args.grid is not None and not args.mode:
         parser.error("--grid requires --group or --beside")
     if args.group and args.beside:
         owner = rex_layout.group_of(args.beside)
@@ -638,10 +787,15 @@ def main(argv: list[str] | None = None) -> int:
                 raise TicketError(
                     Refusal.TICKET_MISMATCH, "--ticket does not match the ticket record"
                 )
-        script = launch_script(args, ticket)
-        pre_trust(Path(args.worktree).expanduser())
-        window, block = open_tab(args, script)
-        record_run(args, ticket, block)
+        if args.mode:
+            if ticket is None:
+                raise TicketError(Refusal.BAD_TICKET, "native runs require a ticket")
+            window, block = launch_native(args, ticket)
+        else:
+            script = launch_script(args, ticket)
+            pre_trust(Path(args.worktree).expanduser())
+            window, block = open_tab(args, script)
+            record_run(args, ticket, block)
     except guard_profiles.AdmissionRefused as error:
         selected = getattr(args, "mode_selection", None)
         if selected:
@@ -666,6 +820,12 @@ def main(argv: list[str] | None = None) -> int:
     except TicketError as error:
         print(f"rex-run refused: {error}", file=sys.stderr)
         return error.refusal
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(
+            f"rex-run refused: native setup failed ({type(error).__name__})",
+            file=sys.stderr,
+        )
+        return Refusal.BAD_PATH
     print(
         json.dumps(
             {

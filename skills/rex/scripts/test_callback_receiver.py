@@ -22,7 +22,7 @@ class ReceiverTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.store = receiver.ReceiverStore(self.root / "state.sqlite3")
         self.secret = b"Bearer local-test-secret"
         self.server = ThreadingHTTPServer(
@@ -40,6 +40,27 @@ class ReceiverTests(unittest.TestCase):
         self.config_patch = patch.object(callback, "CONFIG", self.config)
         self.config_patch.start()
         self.addCleanup(self.config_patch.stop)
+        self.secret_file = self.root / "skills-local-rex-callback-receiver.key"
+        self.secret_file.write_bytes(self.secret)
+        self.secret_file.chmod(0o600)
+        self.bound = self.root / "bound-callback.json"
+        self.bound.write_text(
+            json.dumps(
+                {
+                    "schema": "rex.bound-callback.v1",
+                    "project": "skills",
+                    "environment": "local",
+                    "purpose": "per-62-callback",
+                    "url": f"http://127.0.0.1:{self.server.server_port}/callback",
+                    "header": "Authorization",
+                    "secret_file": str(self.secret_file),
+                }
+            )
+        )
+        self.bound.chmod(0o600)
+        bounded = patch.object(callback, "BOUND_CONFIG", self.bound)
+        bounded.start()
+        self.addCleanup(bounded.stop)
 
     def close_server(self):
         self.server.shutdown()
@@ -47,7 +68,12 @@ class ReceiverTests(unittest.TestCase):
         self.thread.join()
 
     def body(self, key, **fields):
-        return {"event": "run_finished", "delivery_key": key, "last_message": "done", **fields}
+        return {
+            "event": "run_finished",
+            "delivery_key": key,
+            "last_message": "done",
+            **fields,
+        }
 
     def test_commit_receipt_duplicate_and_conflict(self):
         key = "a" * 64
@@ -69,7 +95,11 @@ class ReceiverTests(unittest.TestCase):
         self.assertTrue(result["accepted"])
         self.assertFalse(result["should_notify"])
         self.assertEqual(self.store.pending(), [])
-        self.assertFalse(self.store.accept(key, self.body(key, usage_limit=True, last_message=""))["should_notify"])
+        self.assertFalse(
+            self.store.accept(key, self.body(key, usage_limit=True, last_message=""))[
+                "should_notify"
+            ]
+        )
 
     def test_needs_input_key_is_preserved_and_never_suppressed(self):
         key = "needs_input:" + "c" * 64
@@ -83,7 +113,9 @@ class ReceiverTests(unittest.TestCase):
         key = "f" * 64
         result = self.store.accept(
             key,
-            self.body(key, usage_limit=True, last_message="", prompt_text="Please help"),
+            self.body(
+                key, usage_limit=True, last_message="", prompt_text="Please help"
+            ),
         )
         self.assertTrue(result["should_notify"])
 
@@ -96,7 +128,9 @@ class ReceiverTests(unittest.TestCase):
             receiver.ReceiverStore(link / "state.sqlite3")
 
     def test_http_rejects_malformed_json_body(self):
-        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self.server.server_port, timeout=2
+        )
         try:
             connection.request(
                 "POST",

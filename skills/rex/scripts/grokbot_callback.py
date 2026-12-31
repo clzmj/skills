@@ -12,6 +12,7 @@ import http.client
 import json
 import math
 import os
+import re
 import sqlite3
 import stat
 import subprocess
@@ -49,6 +50,7 @@ import ticket_guard
 from ticket_guard import TicketLabel, TicketStatus
 
 CONFIG = Path.home() / ".config/agent-tooling/grokbot-callback.env"
+BOUND_CONFIG = Path.home() / ".config/agent-tooling/rex/bound-callback.json"
 
 
 class NotificationType(StrEnum):
@@ -1687,6 +1689,48 @@ def post(body):
     return status
 
 
+def bound_config():
+    """Dedicated native receiver reference; preserve legacy callback config."""
+    from native_resolver import private_read
+
+    data = json.loads(private_read(BOUND_CONFIG))
+    if set(data) != {
+        "schema",
+        "project",
+        "environment",
+        "purpose",
+        "url",
+        "header",
+        "secret_file",
+    } or (data["schema"], data["project"], data["environment"], data["purpose"]) != (
+        "rex.bound-callback.v1",
+        "skills",
+        "local",
+        "per-62-callback",
+    ):
+        raise ValueError("Invalid bound callback scope")
+    url = urlsplit(data["url"])
+    if (
+        url.scheme not in ("http", "https")
+        or not url.hostname
+        or url.username
+        or url.password
+        or (
+            url.scheme == "http"
+            and url.hostname not in ("127.0.0.1", "localhost", "::1")
+        )
+    ):
+        raise ValueError("Invalid bound callback destination")
+    if not isinstance(data["header"], str) or not re.fullmatch(
+        r"[A-Za-z0-9-]{1,64}", data["header"]
+    ):
+        raise ValueError("Invalid bound callback header")
+    secret = private_read(Path(data["secret_file"])).strip()
+    if not secret or len(secret) > 8192 or b"\r" in secret or b"\n" in secret:
+        raise ValueError("Invalid bound callback secret reference")
+    return url, data["header"], secret.decode()
+
+
 def send_bound_callback(key, body):
     """Send a callback and require an explicit durable receiver receipt.
 
@@ -1706,7 +1750,7 @@ def send_bound_callback(key, body):
         raise ValueError("Callback delivery key does not match body")
     if body.get("event") not in (*WEBHOOK_EVENTS, Event.TEST):
         return False
-    url, name, value = config()
+    url, name, value = bound_config()
     outgoing = body.copy()
     fields = (
         DIGEST_UNTRUSTED_FIELDS
@@ -1714,7 +1758,7 @@ def send_bound_callback(key, body):
         else (*UNTRUSTED_FIELDS, UNTICKETED_UNTRUSTED_FIELD)
     )
     if body.get("schema") == "rex.run.v1":
-        fields = (*fields,"request")
+        fields = (*fields, "request")
     outgoing["untrusted"] = [field for field in fields if field in body]
     encoded = json.dumps(outgoing).encode()
     for _ in range(3):

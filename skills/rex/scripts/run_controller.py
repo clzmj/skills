@@ -105,6 +105,15 @@ class ControllerStore(BindingRegistry):
                   turn_id TEXT NOT NULL, payload TEXT NOT NULL,
                   PRIMARY KEY(run_id,generation,turn_id)
                 );
+                CREATE TABLE IF NOT EXISTS runtime_answers (
+                  run_id TEXT NOT NULL, generation INTEGER NOT NULL,
+                  turn_id TEXT NOT NULL, request_id TEXT NOT NULL,
+                  payload TEXT NOT NULL, state TEXT NOT NULL,
+                  PRIMARY KEY(run_id,generation,turn_id,request_id)
+                );
+                CREATE TABLE IF NOT EXISTS runtime_serving (
+                  run_id TEXT PRIMARY KEY, payload TEXT NOT NULL
+                );
             """)
 
     def attach(self, plan: LaunchPlan) -> None:
@@ -160,6 +169,135 @@ class ControllerStore(BindingRegistry):
             )
             db.execute("COMMIT")
 
+    def abort_bootstrap(self, spec: RunSpec, reason: str) -> None:
+        """Persist rejection before any turn; cleanup waits for this outbox."""
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT state,spec_json FROM runs WHERE run_id=? AND generation=?",
+                (spec.run_id, spec.generation),
+            ).fetchone()
+            if (
+                not row
+                or row["state"] != "prepared"
+                or _spec_from_json(row["spec_json"]) != spec
+                or db.execute(
+                    "SELECT 1 FROM turns WHERE run_id=?", (spec.run_id,)
+                ).fetchone()
+            ):
+                raise BindingError("bootstrap no longer has pre-turn ownership")
+            key = hashlib.sha256(
+                _dump([spec.run_id, spec.generation, "bootstrap-rejected"]).encode()
+            ).hexdigest()
+            payload = _dump(
+                {
+                    "schema": SCHEMA,
+                    "event": "run_rejected",
+                    "delivery_key": key,
+                    "run_id": spec.run_id,
+                    "generation": spec.generation,
+                    "ticket_id": spec.ticket_id,
+                    "task_id": spec.task_id,
+                    "requester": spec.requester,
+                    "callback_ref": spec.callback_ref,
+                    "provider": spec.provider,
+                    "agent": spec.provider,
+                    "mode": spec.mode,
+                    "rex_session": spec.rex_session,
+                    "rex_window": spec.rex_window,
+                    "rex_block": spec.rex_block,
+                    "status": "failed",
+                    "status_reason": reason,
+                }
+            )
+            db.execute(
+                "INSERT OR IGNORE INTO outbox VALUES (?,?,?,'run_rejected',?,NULL)",
+                (key, spec.run_id, spec.generation, payload),
+            )
+            db.execute(
+                "UPDATE runs SET state='bootstrap_failed' WHERE run_id=?",
+                (spec.run_id,),
+            )
+            db.execute("COMMIT")
+
+    def cleanup_bootstrap(
+        self, spec: RunSpec, *, close: Callable[[RunSpec], bool]
+    ) -> bool:
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT state,spec_json FROM runs WHERE run_id=? AND generation=?",
+                (spec.run_id, spec.generation),
+            ).fetchone()
+            owner = db.execute(
+                "SELECT run_id,generation FROM block_owners WHERE block_id=?",
+                (spec.rex_block,),
+            ).fetchone()
+            output = db.execute(
+                "SELECT 1 FROM outbox WHERE run_id=? AND generation=? AND event_kind='run_rejected'",
+                (spec.run_id, spec.generation),
+            ).fetchone()
+            if (
+                not row
+                or row["state"] != "bootstrap_failed"
+                or _spec_from_json(row["spec_json"]) != spec
+                or not owner
+                or tuple(owner) != (spec.run_id, spec.generation)
+                or not output
+            ):
+                return False
+            if not close(spec):
+                return False
+            db.execute("UPDATE runs SET state='retired' WHERE run_id=?", (spec.run_id,))
+            db.execute(
+                "DELETE FROM block_owners WHERE block_id=? AND run_id=? AND generation=?",
+                (spec.rex_block, spec.run_id, spec.generation),
+            )
+            db.execute("COMMIT")
+            return True
+
+    def record_serving(
+        self, identity: NativeIdentity, turn: str, evidence: dict[str, object]
+    ) -> None:
+        """Freeze observed connection metadata, never inferred backend authority."""
+        allowed = {
+            "client_build",
+            "server_build",
+            "server_instance",
+            "transport_instance",
+            "serving_reason",
+        }
+        if set(evidence) != allowed or any(
+            v is not None and not isinstance(v, str) for v in evidence.values()
+        ):
+            raise BindingError("invalid serving observations")
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self._lookup(db, identity)
+            if row["current_turn"] != turn:
+                raise BindingError("serving observations require current admitted turn")
+            payload = _dump(evidence)
+            existing = db.execute(
+                "SELECT payload FROM runtime_serving WHERE run_id=?", (row["run_id"],)
+            ).fetchone()
+            if existing and existing["payload"] != payload:
+                raise BindingError("serving evidence changed; fresh admission required")
+            db.execute(
+                "INSERT OR IGNORE INTO runtime_serving VALUES (?,?)",
+                (row["run_id"], payload),
+            )
+            db.execute("COMMIT")
+
+    def _question_metadata(self, db, bound):
+        result = super()._question_metadata(db, bound)
+        for table in ("runtime_evidence", "runtime_serving"):
+            row = db.execute(
+                f"SELECT payload FROM {table} WHERE run_id=?", (bound.spec.run_id,)
+            ).fetchone()
+            if row:
+                result.update(json.loads(row["payload"]))
+        return result
+
     def dependency(
         self, identity: NativeIdentity, turn_id: str, key: str, kind: str, *, live: bool
     ) -> None:
@@ -192,7 +330,118 @@ class ControllerStore(BindingRegistry):
                 "SELECT 1 FROM runtime_dependencies WHERE run_id=? AND generation=? AND live=1 LIMIT 1",
                 (run_id, generation),
             ).fetchone()
+            or db.execute(
+                "SELECT 1 FROM runtime_answers WHERE run_id=? AND generation=? AND state!='delivered' LIMIT 1",
+                (run_id, generation),
+            ).fetchone()
         )
+
+    def queue_native_answer(
+        self, identity: NativeIdentity, turn: str, request: str, answer: object
+    ) -> None:
+        """Commit authorization and native delivery intent in one transaction."""
+
+        def record(db, bound):
+            db.execute(
+                "INSERT INTO runtime_answers VALUES (?,?,?,?,?,'pending')",
+                (
+                    bound.spec.run_id,
+                    bound.spec.generation,
+                    turn,
+                    request,
+                    _dump(answer),
+                ),
+            )
+
+        def replay(db, bound):
+            previous = db.execute(
+                "SELECT payload FROM runtime_answers WHERE run_id=? AND generation=? AND turn_id=? AND request_id=?",
+                (bound.spec.run_id, bound.spec.generation, turn, request),
+            ).fetchone()
+            if previous and previous["payload"] != _dump(answer):
+                raise BindingError(
+                    "native answer identity was reused with different content"
+                )
+            return previous is not None
+
+        self.answer_question(
+            identity,
+            turn,
+            request,
+            answer,
+            resume_turn=True,
+            before_commit=record,
+            replay=replay,
+        )
+
+    def _resume_dependency_turn(self, db, spec):
+        pending = db.execute(
+            "SELECT turn_id FROM runtime_answers WHERE run_id=? AND generation=? AND state!='delivered' ORDER BY rowid LIMIT 1",
+            (spec.run_id, spec.generation),
+        ).fetchone()
+        return pending["turn_id"] if pending else None
+
+    def claim_native_answers(
+        self, identity: NativeIdentity, turn: str
+    ) -> tuple[tuple[str, object], ...]:
+        """Claim once before sending. Restart never blindly retries attempted input."""
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self._lookup(db, identity)
+            if (
+                row["state"] not in ("admitted", "waiting")
+                or row["current_turn"] != turn
+            ):
+                raise BindingError("answer delivery requires its admitted turn")
+            answers = db.execute(
+                "SELECT request_id,payload FROM runtime_answers WHERE run_id=? AND generation=? AND turn_id=? AND state='pending' ORDER BY rowid LIMIT 1",
+                (row["run_id"], row["generation"], turn),
+            ).fetchall()
+            for answer in answers:
+                db.execute(
+                    "UPDATE runtime_answers SET state='attempted' WHERE run_id=? AND generation=? AND turn_id=? AND request_id=? AND state='pending'",
+                    (row["run_id"], row["generation"], turn, answer["request_id"]),
+                )
+            db.execute("COMMIT")
+            return tuple((a["request_id"], json.loads(a["payload"])) for a in answers)
+
+    def native_answer_receipt(
+        self, identity: NativeIdentity, turn: str, request: str, *, delivered: bool
+    ) -> None:
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self._lookup(db, identity)
+            if row["current_turn"] != turn:
+                raise BindingError("native answer receipt is for another turn")
+            changed = db.execute(
+                "UPDATE runtime_answers SET state=? WHERE run_id=? AND generation=? AND turn_id=? AND request_id=? AND state='attempted'",
+                (
+                    "written" if delivered else "uncertain",
+                    row["run_id"],
+                    row["generation"],
+                    turn,
+                    request,
+                ),
+            ).rowcount
+            if changed != 1:
+                raise BindingError(
+                    "native answer was not claimed or was already receipted"
+                )
+            controls = (
+                db.execute(
+                    "SELECT 1 FROM questions WHERE run_id=? AND generation=? AND delivery_state='pending' LIMIT 1",
+                    (row["run_id"], row["generation"]),
+                ).fetchone()
+                or db.execute(
+                    "SELECT 1 FROM runtime_answers WHERE run_id=? AND generation=? AND state NOT IN ('written','delivered') LIMIT 1",
+                    (row["run_id"], row["generation"]),
+                ).fetchone()
+            )
+            db.execute(
+                "UPDATE runs SET state=? WHERE run_id=?",
+                ("waiting" if controls else "admitted", row["run_id"]),
+            )
+            db.execute("COMMIT")
 
     def event(self, identity: NativeIdentity, event: Event) -> str | None:
         """Native Stop and wrapper result share binding/state/output/outbox.
@@ -268,6 +517,14 @@ class ControllerStore(BindingRegistry):
                 and event.completed
                 and event.success is not None
             )
+            if terminal and event.success is True:
+                # A pipe write alone is not native consumption. Only a
+                # qualified successful terminal observation settles writes;
+                # uncertain/never-sent answers remain pending and block it.
+                db.execute(
+                    "UPDATE runtime_answers SET state='delivered' WHERE run_id=? AND generation=? AND turn_id=? AND state='written'",
+                    (spec.run_id, spec.generation, event.turn_id),
+                )
             if event.usage.value is True:
                 db.execute(
                     "INSERT OR REPLACE INTO runtime_usage VALUES (?,?,?,?)",
@@ -314,6 +571,10 @@ class ControllerStore(BindingRegistry):
             if evidence_row is None:
                 raise BindingError("immutable launch evidence missing")
             evidence = json.loads(evidence_row["payload"])
+            observed = db.execute(
+                "SELECT payload FROM runtime_serving WHERE run_id=?", (spec.run_id,)
+            ).fetchone()
+            serving = json.loads(observed["payload"]) if observed else {}
             status = (
                 "blocked"
                 if event.usage.value is True
@@ -354,6 +615,7 @@ class ControllerStore(BindingRegistry):
                 "config_digest": spec.config_digest,
                 **evidence,
                 "server_instance": identity.server_id,
+                **serving,
                 "connection": identity.connection_id,
                 "agent_session_id": identity.session_id,
                 "native_agent_id": identity.agent_id,
@@ -396,6 +658,37 @@ class ControllerStore(BindingRegistry):
             db.execute("COMMIT")
             return key
 
+    def _terminal_row(self, db, identity: NativeIdentity):
+        row = db.execute(
+            "SELECT r.* FROM bindings b JOIN runs r ON r.run_id=b.run_id WHERE b.provider=? AND b.server_id=? AND b.connection_id=? AND b.session_id=? AND b.agent_id=? AND b.generation=?",
+            self._identity_tuple(identity),
+        ).fetchone()
+        if not row or row["state"] in ("retired", "suspended", "bootstrap_failed"):
+            raise BindingError("no current terminal binding")
+        return row
+
+    def close_model_authority(self, identity: NativeIdentity) -> None:
+        """Preserve cleanup receipts without retaining live model authority."""
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self._terminal_row(db, identity)
+            result = db.execute(
+                "SELECT payload FROM runtime_results WHERE run_id=? AND generation=? ORDER BY rowid DESC LIMIT 1",
+                (row["run_id"], row["generation"]),
+            ).fetchone()
+            if (
+                row["state"] not in ("bound", "cleanup_ready")
+                or row["current_turn"] is not None
+                or self._pending(db, row["run_id"], row["generation"])
+                or not result
+                or json.loads(result["payload"])["status"] != "completed"
+            ):
+                raise BindingError("model authority cannot close with pending work")
+            db.execute(
+                "UPDATE runs SET state='cleanup_ready' WHERE run_id=?", (row["run_id"],)
+            )
+            db.execute("COMMIT")
+
     def cleanup(
         self, identity: NativeIdentity, *, close: Callable[[RunSpec], bool]
     ) -> bool:
@@ -406,7 +699,7 @@ class ControllerStore(BindingRegistry):
         """
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
-            row = self._lookup(db, identity)
+            row = self._terminal_row(db, identity)
             spec = _spec_from_json(row["spec_json"])
             owner = db.execute(
                 "SELECT * FROM block_owners WHERE block_id=?", (spec.rex_block,)
@@ -416,7 +709,7 @@ class ControllerStore(BindingRegistry):
                 (spec.run_id, spec.generation),
             ).fetchone()
             if (
-                row["state"] != "bound"
+                row["state"] not in ("bound", "cleanup_ready")
                 or row["current_turn"] is not None
                 or not result
                 or json.loads(result["payload"])["status"] != "completed"
@@ -435,6 +728,22 @@ class ControllerStore(BindingRegistry):
             )
             db.execute("COMMIT")
             return True
+
+    def completed(self, identity: NativeIdentity) -> bool:
+        """Whether graceful process shutdown may retain cleanup authority."""
+        with closing(self._connect()) as db:
+            row = self._terminal_row(db, identity)
+            if row["state"] not in ("bound", "cleanup_ready") or self._pending(
+                db, row["run_id"], row["generation"]
+            ):
+                return False
+            result = db.execute(
+                "SELECT payload FROM runtime_results WHERE run_id=? AND generation=? ORDER BY rowid DESC LIMIT 1",
+                (row["run_id"], row["generation"]),
+            ).fetchone()
+            return bool(
+                result and json.loads(result["payload"])["status"] == "completed"
+            )
 
     def receive(self, key: str, payload: Mapping[str, object]) -> bool:
         """Receiver contract: durable dedup/state BEFORE notification filtering.
@@ -546,9 +855,11 @@ class RunController:
         *,
         validate_ticket: Callable[[RunSpec], bool],
         validate_config: Callable[[RunSpec], bool],
+        before_release: Callable[[BoundRun], None] | None = None,
     ):
         self.store, self.provider = store, provider
         self.validate_ticket, self.validate_config = validate_ticket, validate_config
+        self.before_release = before_release
         self.heartbeats: dict[NativeIdentity, LeaseHeartbeat] = {}
         self.run_ids: dict[NativeIdentity, str] = {}
         self.halted: set[NativeIdentity] = set()
@@ -556,7 +867,14 @@ class RunController:
 
     def start(self, plan: LaunchPlan) -> BoundRun:
         self.store.claim_bootstrap(plan)
-        native = self.provider.open_idle(plan)
+        try:
+            native = self.provider.open_idle(plan)
+        except Exception:
+            abort = getattr(self.provider, "abort_bootstrap", None)
+            if callable(abort):
+                abort()
+            self.store.abort_bootstrap(plan.spec, "native idle bootstrap failed")
+            raise
         try:
             if (
                 native.provider != plan.spec.provider
@@ -582,6 +900,8 @@ class RunController:
             )
             heartbeat.start()
             self.heartbeats[native] = heartbeat
+            if self.before_release is not None:
+                self.before_release(bound)
             self.provider.release_turn(native, turn)
             return bound
         except Exception:
@@ -634,10 +954,22 @@ class RunController:
         heartbeat.start()
         self.heartbeats[identity] = heartbeat
         self.run_ids[identity] = bound.spec.run_id
+        if self.before_release is not None:
+            try:
+                self.before_release(bound)
+            except Exception:
+                heartbeat.stop()
+                self.heartbeats.pop(identity, None)
+                self._halt(identity, bound.spec.run_id)
+                raise
         return bound
 
-    def stop(self) -> None:
+    def stop(self, *, preserve_completed: bool = False) -> None:
         for native, heartbeat in self.heartbeats.items():
             heartbeat.stop()
-            self._halt(native, self.run_ids[native])
+            if preserve_completed and self.store.completed(native):
+                self.provider.halt(native)
+                self.store.close_model_authority(native)
+            else:
+                self._halt(native, self.run_ids[native])
         self.heartbeats.clear()
