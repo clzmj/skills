@@ -37,6 +37,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import IntEnum, StrEnum
+from itertools import takewhile
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -79,8 +80,17 @@ WRAPPERS = frozenset(
 UNEXPORT_FLAG = re.compile(r"-[a-zA-Z]*n[a-zA-Z]*")
 # Without a value these can shadow the variable as unset in a function (or `+x` it).
 # Commands are read one at a time, so a top-level bare `declare` is refused too.
-DECLARATIONS = frozenset(("declare", "typeset", "local"))
+DECLARATIONS = frozenset(("declare", "typeset", "local", "readonly"))
 PRINT_FLAG = re.compile(r"-[a-zA-Z]*[pfF][a-zA-Z]*")
+# Quoted or escaped text (`literal`), or a redirection: its descriptor, operator and
+# `target`. `<(` and `>(` run a command, so they are left alone.
+_LITERAL = r"""'[^']*'|"(?:\\.|[^"\\])*"|\\."""
+REDIRECT = re.compile(
+    rf"(?P<literal>{_LITERAL})"
+    r"|(?:(?<![^\s;|&()<>])\d+)?(?:&>>?|<<<|<<-?|>>|>\||>&|<&|<>|>|<)(?!\()"
+    rf"""[ \t]*(?P<target>(?:{_LITERAL}|[^\s;|&()<>`'"\\])*)""",
+    re.DOTALL,
+)
 SHELL_NAMES = frozenset({"bash", "sh", "zsh"})
 SHELL_COMMAND_FLAG = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")  # -c, -lc, -ceu
 ENV_SPLIT_FLAG = re.compile(
@@ -423,10 +433,28 @@ def unsafe_review_output(directory: Path) -> bool:
     )
 
 
+def _without_redirects(command: str) -> str:
+    """The command text without redirections.
+
+    Done before splitting into words, which loses the quotes and spacing that tell
+    `>log` from `">"` and `2>x` from `2 >x`. A target that runs a command stays.
+    """
+
+    def strip(match: re.Match) -> str:
+        if match["literal"]:
+            return match[0]
+        target = match["target"]
+        return f" {target} " if "$(" in target or "`" in target else " "
+
+    return REDIRECT.sub(strip, command)
+
+
 def shell_commands(command: str) -> list[list[str]]:
     """The words of each command in a line or script. Raises if quotes don't close."""
     lexer = shlex.shlex(
-        command.replace("\\\n", " "), posix=True, punctuation_chars=SHELL_PUNCTUATION
+        _without_redirects(command.replace("\\\n", " ")),
+        posix=True,
+        punctuation_chars=SHELL_PUNCTUATION,
     )
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
@@ -444,7 +472,7 @@ def _compose_projects(words: list[str]) -> list[str]:
     """The projects named by the flags of a `docker compose` call's words."""
     named = []
     subcommand = None
-    rest = iter(_without_redirects(words))
+    rest = iter(words)
     for word in rest:
         flag, joined, value = word.partition("=")
         if subcommand == "run" and flag in PUBLISH_FLAGS:
@@ -542,24 +570,17 @@ def _compose_start(words: list[str]) -> int | None:
     return None
 
 
-def _without_redirects(words: list[str]) -> list[str]:
-    """A command's words without redirections, which may stand before its name.
+def _declares(words: list[str]) -> bool:
+    """Whether a declaration builtin does more than print.
 
-    The tokenizer drops spacing and quotes, so a word right after a Compose value
-    flag stays as that flag's value: `--parallel 1 >log`, `-f ">"`.
+    Only its own options count: in `command -p typeset`, -p belongs to `command`.
     """
-    kept: list[str] = []
-    rest = iter(words)
-    for word in rest:
-        is_redirect = set(word) <= set("<>&|") and set(word) & set("<>")
-        if is_redirect and not (kept and kept[-1] in COMPOSE_VALUE_FLAGS):
-            if kept[-1:] and kept[-1].isdigit():
-                if not (kept[-2:-1] and kept[-2] in COMPOSE_VALUE_FLAGS):
-                    kept.pop()  # The descriptor in `2>file`.
-            next(rest, None)
-        else:
-            kept.append(word)
-    return kept
+    for index, word in enumerate(words):
+        if Path(word).name in DECLARATIONS:
+            options = takewhile(lambda w: w.startswith(("-", "+")), words[index + 1 :])
+            if not any(map(PRINT_FLAG.fullmatch, options)):
+                return True
+    return False
 
 
 def _overrides(words: list[str], allowed: set[str], composed: bool) -> bool:
@@ -570,7 +591,7 @@ def _overrides(words: list[str], allowed: set[str], composed: bool) -> bool:
     """
     wrapped = False
     walked = []
-    for word in _without_redirects(words):
+    for word in words:
         walked.append(word)
         name, assigned, value = word.partition("=")
         base = Path(word).name
@@ -585,7 +606,7 @@ def _overrides(words: list[str], allowed: set[str], composed: bool) -> bool:
     unsets = (
         bool(names & {"env", "unset"})
         or ("export" in names and any(map(UNEXPORT_FLAG.fullmatch, walked)))
-        or (bool(names & DECLARATIONS) and not any(map(PRINT_FLAG.fullmatch, walked)))
+        or _declares(walked)
     )
     return unsets and any(
         word == COMPOSE_ENV or (word.startswith("-") and word.endswith(COMPOSE_ENV))
