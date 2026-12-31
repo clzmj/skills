@@ -12,11 +12,10 @@ the host must retain independent containment for that route.
 """
 
 from collections.abc import Mapping
-import re
 
 from guard_policy import ToolIntent
+import ticket_guard
 
-_MCP_NAME = re.compile(r"mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+\Z")
 _CODEX_EXEC_NAMES = frozenset(
     {"exec_command", "functions.exec_command", "unified_exec"}
 )
@@ -37,6 +36,8 @@ def _intent(
     if not isinstance(permission_mode, str):
         raise ValueError("permission_mode must be a string")
     arguments = _arguments(value)
+    if not ticket_guard.valid_tool_name(tool_name):
+        tool_name = "__malformed_tool_name__"
     return ToolIntent(tool_name, arguments, permission_mode)
 
 
@@ -46,7 +47,10 @@ def _exec_arguments(arguments: Mapping[str, object]) -> Mapping[str, object]:
         return arguments
     if "command" in arguments and arguments["command"] != arguments["cmd"]:
         raise ValueError("conflicting command and cmd fields")
-    return {**arguments, "command": arguments["cmd"]}
+    return {
+        **{key: value for key, value in arguments.items() if key != "cmd"},
+        "command": arguments["cmd"],
+    }
 
 
 def normalize_claude(event: object) -> ToolIntent:
@@ -58,14 +62,6 @@ def normalize_claude(event: object) -> ToolIntent:
     name = event.get("tool_name")
     arguments = event.get("tool_input")
     mode = event.get("permission_mode", "")
-    if (
-        isinstance(name, str)
-        and name.startswith("mcp__")
-        and not _MCP_NAME.fullmatch(name)
-    ):
-        return ToolIntent(
-            "Unknown", {"native_tool_name": name}, mode if isinstance(mode, str) else ""
-        )
     return _intent(name, arguments, mode)
 
 
@@ -95,12 +91,6 @@ def normalize_codex(event: object) -> ToolIntent:
         # write_stdin never has a PreToolUse hook. If observed through a wrapper,
         # it is a continuation, not a fresh authorization opportunity.
         return _intent("write_stdin", arguments, mode)
-    if name.startswith("mcp__") and _MCP_NAME.fullmatch(name):
-        return _intent(name, arguments, mode)
-    if name.startswith("mcp__"):
-        return ToolIntent(
-            "Unknown", {"native_tool_name": name}, mode if isinstance(mode, str) else ""
-        )
     if name in _CODEX_EXEC_NAMES:
         return _intent("Bash", _exec_arguments(arguments), mode)
     if name == "shell":
@@ -116,7 +106,7 @@ def malformed_intent(provider: str) -> ToolIntent:
     """A deny-by-default intent for invalid JSON or event structure."""
     if provider not in {"claude", "codex"}:
         raise ValueError("provider must be claude or codex")
-    return ToolIntent("Unknown", {"malformed_event": True}, "")
+    return ToolIntent("__malformed_tool_name__", {"malformed_event": True}, "")
 
 
 def encode_claude(decision: object, reason: str = "") -> dict[str, object] | None:

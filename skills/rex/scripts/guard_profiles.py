@@ -11,23 +11,10 @@ Existing Claude launch is a separately named compatibility surface.
 """
 
 from dataclasses import asdict, dataclass
-from enum import StrEnum
 import hashlib
 import json
 
-
-class Provider(StrEnum):
-    CLAUDE = "claude-code"
-    CODEX = "codex"
-
-
-class Profile(StrEnum):
-    LEGACY = "claude-compatibility"
-    MODE2 = "strict-mode2"
-    REVIEW = "review-no-command"
-    CONSTRAINED_REVIEW = "review-constrained-command"
-    MECHANICAL = "mechanical"
-    IMPLEMENT = "implement"
+from guard_policy import Profile, Provider
 
 
 @dataclass(frozen=True)
@@ -57,6 +44,10 @@ class CapabilityReport:
     multi_agent_v2: bool | None = None
     hooks_trusted: bool | None = None
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "provider", Provider.parse(self.provider))
+        object.__setattr__(self, "profile", Profile.parse(self.profile))
+
     @property
     def digest(self) -> str:
         return hashlib.sha256(
@@ -78,7 +69,7 @@ def require_launch(
     There is no force flag, environment override or evidence-file switch.
     Enabling a route requires an implemented, reviewed native transport.
     """
-    provider, profile = Provider(provider), Profile(profile)
+    provider, profile = Provider.parse(provider), Profile.parse(profile)
     if provider is Provider.CLAUDE and profile is Profile.LEGACY:
         return
     gaps = [

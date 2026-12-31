@@ -413,6 +413,24 @@ def creates_issue(tool_input: object) -> bool:
     )
 
 
+def valid_tool_name(value: object) -> bool:
+    """Shared native/live guard validator for tool-name shape.
+
+    Non-MCP names are left to the host permission layer unless their syntax is
+    malformed. MCP names must have generic server/method syntax here; each
+    policy separately applies its exact server and method allowlist.
+    """
+    if (
+        not isinstance(value, str)
+        or not value
+        or any(char.isspace() or ord(char) < 32 for char in value)
+    ):
+        return False
+    if value.startswith("mcp__"):
+        return re.fullmatch(r"mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+", value) is not None
+    return re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]*", value) is not None
+
+
 class Utility(StrEnum):
     """Commands that only read, given the flag limits in _utility_reads.
 
@@ -706,7 +724,7 @@ def read_only(command: str) -> bool:
 
 
 def _read_only_call(tool: str, tool_input: object) -> bool:
-    if tool != ShellTool.BASH or not isinstance(tool_input, dict):
+    if tool != ShellTool.BASH or not safe_shell_options(tool_input):
         return False
     command = tool_input.get("command")
     return (
@@ -716,12 +734,33 @@ def _read_only_call(tool: str, tool_input: object) -> bool:
     )
 
 
+def safe_shell_options(tool_input: object) -> bool:
+    """Only accept the exact option set whose read-only behavior we inspect.
+
+    Shell choice, cwd, environment/PATH, argv and future options can alter the
+    executable or its behavior. Failing closed here is shared by the live hook
+    and provider adapters.
+    """
+    if not isinstance(tool_input, Mapping):
+        return False
+    if set(tool_input) - {"command", "dangerouslyDisableSandbox"}:
+        return False
+    return tool_input.get("dangerouslyDisableSandbox", False) is False
+
+
 def unticketed_decision(data: Mapping) -> tuple[Decision, str] | None:
     """PreToolUse (decision, reason) for an unticketed run, or None to stay out."""
     tool = data["tool_name"]
+    if not valid_tool_name(tool):
+        return Decision.DENY, "Blocked: malformed tool name."
     if tool in tuple(FileTool):
         return Decision.DENY, "Blocked: an unticketed run may not edit files."
     if tool in tuple(ShellTool):
+        if not safe_shell_options(data.get("tool_input")):
+            return (
+                Decision.ASK,
+                "Unticketed run: unknown shell options require approval.",
+            )
         if _read_only_call(tool, data.get("tool_input")):
             return None
         # A hook's "ask" prompts even in bypass mode. PER-54 lifts it for Bash only.

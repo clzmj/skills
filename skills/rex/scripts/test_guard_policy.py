@@ -110,6 +110,8 @@ class GuardPolicyTests(unittest.TestCase):
         )
 
     def test_m2_07_exact_remote_grant_is_required(self):
+        from guard_policy import matching_remote_grant
+
         name = "mcp__linear__ListIssues"
         intent = ToolIntent(name, {})
         grant = RemoteGrant(
@@ -117,6 +119,17 @@ class GuardPolicyTests(unittest.TestCase):
         )
         self.assertEqual(
             self.decision(intent, self.strict([grant])), DecisionKind.ALLOW
+        )
+        approved_once = RemoteGrant(
+            "PER-60",
+            "linear",
+            "ListIssues",
+            "read",
+            intent.arguments_digest,
+            approval_id="controller-approval-1",
+        )
+        self.assertEqual(
+            matching_remote_grant(intent, self.strict([approved_once])), approved_once
         )
         wrong_ticket = RemoteGrant(
             "PER-59", "linear", "ListIssues", "read", intent.arguments_digest
@@ -132,6 +145,8 @@ class GuardPolicyTests(unittest.TestCase):
         )
 
     def test_m2_08_save_issue_is_create_only_and_unknown_remote_denied(self):
+        from guard_policy import matching_remote_grant
+
         name = "mcp__linear__save_issue"
         create = ToolIntent(name, {"team": "PER", "title": "Task"})
         update = ToolIntent(name, {"team": "PER", "title": "Task", "id": "PER-1"})
@@ -152,6 +167,17 @@ class GuardPolicyTests(unittest.TestCase):
         )
         self.assertEqual(
             self.decision(update, self.strict([update_grant])), DecisionKind.DENY
+        )
+        shadow_read_grant = RemoteGrant(
+            "PER-60", "linear", "save_issue", "read", create.arguments_digest
+        )
+        self.assertEqual(
+            self.decision(create, self.strict([shadow_read_grant, grants[0]])),
+            DecisionKind.ALLOW,
+        )
+        self.assertEqual(
+            matching_remote_grant(create, self.strict([shadow_read_grant, grants[0]])),
+            grants[0],
         )
         self.assertEqual(
             self.decision(ToolIntent("mcp__linear__CreateIssueTypo", {}), context),
@@ -186,7 +212,7 @@ class GuardPolicyTests(unittest.TestCase):
         context = PolicyContext(Profile.LEGACY_CLAUDE_MODE_2)
         self.assertEqual(
             self.decision(ToolIntent("Bash", {"command": "touch x"}), context),
-            DecisionKind.PENDING,
+            DecisionKind.ASK,
         )
         self.assertEqual(
             self.decision(
@@ -194,6 +220,28 @@ class GuardPolicyTests(unittest.TestCase):
             ),
             DecisionKind.ALLOW,
         )
+
+    def test_tool_intent_payload_round_trips_as_plain_json(self):
+        intent = ToolIntent(
+            "Bash",
+            {"command": "git status --short", "nested": {"items": ["a"]}},
+            "default",
+        )
+        payload = intent.payload()
+        self.assertEqual(
+            payload,
+            {
+                "tool_name": "Bash",
+                "arguments": {
+                    "command": "git status --short",
+                    "nested": {"items": ["a"]},
+                },
+                "permission_mode": "default",
+            },
+        )
+        self.assertEqual(ToolIntent(**payload), intent)
+        payload["arguments"]["nested"]["items"].append("changed")
+        self.assertEqual(intent.arguments["nested"]["items"], ("a",))
 
     def test_readonly_and_constrained_review_are_distinct(self):
         context = self.strict(profile=Profile.CODEX_REVIEW_READ_ONLY)

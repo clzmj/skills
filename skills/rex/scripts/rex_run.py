@@ -383,12 +383,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--provider",
+        type=guard_profiles.Provider.parse,
         choices=list(guard_profiles.Provider),
-        default="claude-code",
+        default=guard_profiles.Provider.CLAUDE,
         help="Codex routes refuse until their native guard transport is qualified",
     )
     parser.add_argument(
         "--guard-profile",
+        type=guard_profiles.Profile.parse,
         choices=list(guard_profiles.Profile),
         default=guard_profiles.Profile.LEGACY,
         help="strict profiles require qualified binding and independent containment",

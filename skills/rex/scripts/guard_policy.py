@@ -10,6 +10,8 @@ from an admitted binding; native arguments and environment variables are not
 sources of authority. Decisions never grant host permissions.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from enum import StrEnum
 import hashlib
@@ -30,17 +32,59 @@ class Effect(StrEnum):
     UNKNOWN = "unknown"
 
 
+class Provider(StrEnum):
+    CLAUDE = "claude"
+    CODEX = "codex"
+
+    @classmethod
+    def parse(cls, value: str | Provider) -> Provider:
+        if value == "claude-code":
+            value = cls.CLAUDE
+        try:
+            return cls(value)
+        except ValueError:
+            raise ValueError(f"unsupported provider: {value}") from None
+
+
 class DecisionKind(StrEnum):
     ALLOW = "allow"
     DENY = "deny"
     PENDING = "pending"
+    ASK = "ask"
 
 
 class Profile(StrEnum):
     LEGACY_CLAUDE_MODE_2 = "legacy_claude_mode_2"
+    LEGACY = "legacy_claude_mode_2"
     STRICT_NO_TICKET = "strict_no_ticket"
+    MODE2 = "strict_no_ticket"
     CODEX_REVIEW_READ_ONLY = "codex_review_read_only"
+    REVIEW = "codex_review_read_only"
     CODEX_REVIEW_CONSTRAINED = "codex_review_constrained"
+    CONSTRAINED_REVIEW = "codex_review_constrained"
+    MECHANICAL = "mechanical"
+    IMPLEMENT = "implement"
+
+    @classmethod
+    def parse(cls, value: str | Profile) -> Profile:
+        aliases = {
+            "claude-compatibility": cls.LEGACY,
+            "strict-mode2": cls.MODE2,
+            "review-no-command": cls.REVIEW,
+            "review-constrained-command": cls.CONSTRAINED_REVIEW,
+            "legacy_claude_mode_2": cls.LEGACY,
+            "strict_no_ticket": cls.MODE2,
+            "codex_review_read_only": cls.REVIEW,
+            "codex_review_constrained": cls.CONSTRAINED_REVIEW,
+        }
+        if isinstance(value, cls):
+            return value
+        if value in aliases:
+            return aliases[value]
+        try:
+            return cls(value)
+        except ValueError:
+            raise ValueError(f"unsupported guard profile: {value}") from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +105,14 @@ class ToolIntent:
         )
         return hashlib.sha256(payload.encode()).hexdigest()
 
+    def payload(self) -> dict[str, object]:
+        """JSON-safe normalized call for an exact, reviewable pending request."""
+        return {
+            "tool_name": self.tool_name,
+            "arguments": _thaw(self.arguments),
+            "permission_mode": self.permission_mode,
+        }
+
 
 @dataclass(frozen=True, slots=True)
 class RemoteGrant:
@@ -71,6 +123,7 @@ class RemoteGrant:
     method: str
     operation: str
     arguments_digest: str
+    approval_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,16 +136,7 @@ class PolicyContext:
     review_output_available_to_model: bool = False
 
     def __post_init__(self) -> None:
-        aliases = {
-            "claude-compatibility": Profile.LEGACY_CLAUDE_MODE_2,
-            "strict-mode2": Profile.STRICT_NO_TICKET,
-            "review-no-command": Profile.CODEX_REVIEW_READ_ONLY,
-            "review-constrained-command": Profile.CODEX_REVIEW_CONSTRAINED,
-        }
-        if isinstance(self.profile, str) and self.profile in aliases:
-            object.__setattr__(self, "profile", aliases[self.profile])
-        else:
-            object.__setattr__(self, "profile", Profile(self.profile))
+        object.__setattr__(self, "profile", Profile.parse(self.profile))
         object.__setattr__(self, "remote_grants", tuple(self.remote_grants))
 
 
@@ -153,25 +197,40 @@ def _remote_operation(method: str, arguments: Mapping[str, object]) -> str:
 
 
 def _remote_allowed(intent: ToolIntent, context: PolicyContext) -> bool:
+    return matching_remote_grant(intent, context) is not None
+
+
+def matching_remote_grant(
+    intent: ToolIntent, context: PolicyContext
+) -> RemoteGrant | None:
+    """Return the one exact grant that authorizes this normalized intent.
+
+    The broker consumes this same grant instance/key after policy evaluation;
+    it must not reconstruct operation semantics or select a weaker shadow grant.
+    """
     parsed = _linear_method(intent.tool_name)
     if parsed is None or not context.ticket_id:
-        return False
+        return None
     server, method = parsed
     operation = _remote_operation(method, intent.arguments)
     if operation not in {"read", "create_issue"}:
-        return False
-    return any(
-        grant.ticket_id == context.ticket_id
-        and grant.server == server
-        and grant.method == method
-        and grant.operation == operation
-        and grant.arguments_digest == intent.arguments_digest
-        for grant in context.remote_grants
-    )
+        return None
+    for grant in context.remote_grants:
+        if (
+            grant.ticket_id == context.ticket_id
+            and grant.server == server
+            and grant.method == method
+            and grant.operation == operation
+            and grant.arguments_digest == intent.arguments_digest
+        ):
+            return grant
+    return None
 
 
 def evaluate(intent: ToolIntent, context: PolicyContext) -> GuardDecision:
     """Evaluate a strict profile or preserve the explicit legacy Claude policy."""
+    if not ticket_guard.valid_tool_name(intent.tool_name):
+        return _deny("Malformed tool name", "M2-05")
     if context.profile == Profile.LEGACY_CLAUDE_MODE_2:
         raw = {"tool_name": intent.tool_name, "tool_input": dict(intent.arguments)}
         if intent.permission_mode:
@@ -186,7 +245,7 @@ def evaluate(intent: ToolIntent, context: PolicyContext) -> GuardDecision:
             )
         decision, reason = result
         if decision == ticket_guard.Decision.ASK:
-            return GuardDecision(DecisionKind.PENDING, reason, "M2-03")
+            return GuardDecision(DecisionKind.ASK, reason, "M2-03")
         return _deny(reason, "M2-01")
 
     profile = context.profile
@@ -207,8 +266,7 @@ def evaluate(intent: ToolIntent, context: PolicyContext) -> GuardDecision:
             return _deny("No-command reviewer does not permit shell", "ROLE-01")
         command = intent.arguments.get("command")
         if (
-            intent.arguments.get("sandbox_permissions") not in (None, "use_default")
-            or intent.arguments.get("dangerouslyDisableSandbox")
+            not ticket_guard.safe_shell_options(intent.arguments)
             or intent.permission_mode == ticket_guard.PermissionMode.BYPASS_PERMISSIONS
         ):
             return GuardDecision(
@@ -219,16 +277,11 @@ def evaluate(intent: ToolIntent, context: PolicyContext) -> GuardDecision:
         if (
             intent.tool_name == ticket_guard.ShellTool.BASH
             and isinstance(command, str)
-            and not intent.arguments.get("dangerouslyDisableSandbox")
             and ticket_guard.read_only(command)
         ):
             if profile == Profile.CODEX_REVIEW_CONSTRAINED:
                 return _allow("Recognized read-only shell command", "ROLE-02")
             return _allow("Recognized read-only shell command", "M2-02")
-        if profile == Profile.LEGACY_CLAUDE_MODE_2:
-            return _allow(
-                "Legacy Claude Mode 2 defers shell permission to Claude", "M2-03"
-            )
         return GuardDecision(
             DecisionKind.PENDING, "Command requires explicit authorization", "M2-03"
         )
