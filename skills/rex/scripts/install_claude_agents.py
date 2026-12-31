@@ -17,7 +17,7 @@ from pathlib import Path
 from install_hooks import write
 
 SOURCE = Path(__file__).resolve().parents[1] / "claude-agents"
-# A whole frontmatter line (a YAML comment) in every definition we ship.
+# An ownership declaration at the start of frontmatter, never quoted body text.
 MARKER = "# managed-by: agent-tooling rex"
 
 
@@ -34,7 +34,7 @@ def install(target: Path, dry_run: bool = False, force: bool = False) -> tuple[l
             current = path.read_text(errors="replace")
             if current == content:
                 continue
-            if not force and MARKER not in current.splitlines():
+            if not force and current.splitlines()[:2] != ["---", MARKER]:
                 print(f"Skipped {path}: not installed by Rex. Rerun install_claude_agents.py "
                       "--force to back it up and replace it.", file=sys.stderr)
                 skipped.append(str(path))

@@ -1,0 +1,84 @@
+schema_version = 1
+tiers = ["mechanical", "default", "deep"]
+
+[tier_aliases]
+normal = "default"
+hard = "deep"
+
+[role_aliases]
+mechanical = "mechanical-worker"
+normal = "worker"
+hard = "deep-worker"
+review = "reviewer"
+
+[roles.worker]
+name = "rex-worker"
+description = "Default delegate for normal implementation, routine tests, bounded fixes and most other subagent work."
+prompt = "roles/worker.md"
+default_tier = "default"
+default_profile = "implementation"
+profiles = ["implementation"]
+
+[roles.deep-worker]
+name = "rex-deep-worker"
+description = "Use for hard design or debugging, ambiguous cross-module work and risky diffs such as security or data model changes."
+prompt = "roles/deep-worker.md"
+default_tier = "deep"
+default_profile = "implementation"
+profiles = ["implementation"]
+
+[roles.mechanical-worker]
+name = "rex-mechanical-worker"
+description = "Use for renames, formatting, version bumps, small mechanical edits and exact lookups with a clear expected result."
+prompt = "roles/mechanical-worker.md"
+default_tier = "mechanical"
+default_profile = "implementation"
+profiles = ["implementation"]
+
+[roles.reviewer]
+name = "rex-reviewer"
+description = "Fresh read-only review of a diff, design or plan. Give it the files and requirements, not your conclusion."
+prompt = "roles/reviewer.md"
+default_tier = "default"
+default_profile = "no-command-review"
+profiles = ["no-command-review", "constrained-command-review"]
+
+[profiles.implementation]
+required_capabilities = ["scoped-writes", "protected-config", "ticket-guard"]
+commands = true
+writes = true
+prompt = "profiles/implementation.md"
+
+[profiles.no-command-review]
+case_id = "ROLE-01"
+required_capabilities = ["scoped-reads", "no-commands", "no-writes", "scoped-remote-effects"]
+commands = false
+writes = false
+claude_tools = ["Read", "Grep", "Glob"]
+prompt = "profiles/no-command-review.md"
+
+[profiles.constrained-command-review]
+case_id = "ROLE-02"
+required_capabilities = ["scoped-reads", "constrained-commands", "no-writes", "scoped-remote-effects"]
+commands = true
+writes = false
+claude_tools = ["Read", "Grep", "Glob", "Bash"]
+prompt = "profiles/constrained-command-review.md"
+
+# Existing public entry points retain their original requested tier.
+[legacy_claude]
+mechanical = "mechanical"
+normal = "default"
+hard = "deep"
+review = "deep"
+
+[routing]
+ordinary = "default"
+routine-review = "default"
+hard-design = "deep"
+hard-debugging = "deep"
+first-db-review = "deep"
+first-money-review = "deep"
+first-fiscal-review = "deep"
+first-concurrency-review = "deep"
+mechanical = "mechanical"
