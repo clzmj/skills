@@ -243,8 +243,9 @@ Without an `origin/main`, every protected file needs accepting. A branch behind 
   that leads out of the repository checkout or to all of it, or cannot be followed (a
   loop, `..` after a name), is refused with reason `protected_link_outside`, and no sha
   accepts it.
-- **Refused until accepted.** `.DS_Store` or `__pycache__` under a protected folder, a
-  populated submodule there, and files that git's line-ending or LFS filters change.
+- **Refused until accepted.** `__pycache__` under a protected folder, a populated
+  submodule there, and files that git's line-ending or LFS filters change. Files named
+  `.DS_Store` are ignored at any depth.
 - A directory outside git has nothing to compare with and is not checked. So a run is
   denied writes to the `.git` file of a linked worktree; a `.git` that it plants in a
   subdirectory is not detected.

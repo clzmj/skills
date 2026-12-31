@@ -526,6 +526,30 @@ class LauncherTests(Sandbox):
         self.assert_needs_acceptance(self.launch(), head, [".mcp.json"])
         self.assert_launches("--accept-protected", head)
 
+    def test_ds_store_files_are_ignored_at_any_depth(self):
+        head = self.origin_has()
+        for folder in (".claude/skills/a/b", ".idea", ".vscode"):
+            (self.worktree / folder).mkdir(parents=True)
+            (self.worktree / folder / ".DS_Store").write_bytes(b"finder")
+        self.assert_launches()
+        # Committed ones, not in origin/main, are ignored as well.
+        self.git("add", "-f", "-A")
+        self.git("commit", "-q", "--no-gpg-sign", "-m", "run")
+        self.assert_launches()
+        # A link by that name is still followed.
+        (self.worktree / ".idea/.DS_Store").unlink()
+        (self.worktree / ".idea/.DS_Store").symlink_to(self.home / "outside")
+        result = self.launch("--accept-protected", head)
+        self.assert_refused(result, 17, ".idea/.DS_Store")
+
+    def test_an_untracked_local_settings_file_is_named_with_the_way_on(self):
+        head = self.origin_has()
+        (self.worktree / ".claude/settings.local.json").write_text("{}")
+        result = self.launch()
+        self.assert_needs_acceptance(result, head, [".claude/settings.local.json"])
+        self.assertIn("move an untracked one out of the checkout", result.stderr)
+        self.assertIn(f"--accept-protected {head}", result.stderr)
+
     def test_files_left_by_a_soft_reset_are_refused(self):
         self.branch_with_origin_main()
         self.commit_protected("{}")

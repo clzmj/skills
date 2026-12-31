@@ -646,6 +646,8 @@ def _above(git: GitDirs, commit: str) -> Tree:
 
 
 ORIGIN_MAIN = "refs/remotes/origin/main"
+# Casefolded; the launch check ignores files of this name.
+FINDER_FILE = ".ds_store"
 # More in a row than this cannot be followed.
 MAX_LINKS = 40
 
@@ -705,6 +707,9 @@ def _changed(first: Tree, second: Tree) -> set[str]:
     sides: list[dict[str, list[str]]] = [{}, {}]
     for side, tree in zip(sides, (first, second), strict=True):
         for path, entry in sorted(tree.items()):
+            # Finder leaves them anywhere. A link by the name is still one.
+            if os.path.basename(path).casefold() == FINDER_FILE and not _is_link(entry):
+                continue
             names[path.casefold()] = path
             side.setdefault(path.casefold(), []).append(entry)
     return {

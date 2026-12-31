@@ -96,9 +96,10 @@ def require_accepted(directories: Sequence[Path], accepted: Sequence[str]) -> No
             reason = NeedsInputReason.PROTECTED_UNACCEPTED
             message = (
                 f"protected paths of {path} differ from origin/main, in HEAD {head} "
-                f"or on disk: {named}. Restore them in both (git reset alone leaves "
-                "the files), or have a person review them and pass "
-                "--accept-protected with the full HEAD sha"
+                f"or on disk: {named}. To proceed, restore a tracked file in both "
+                "(git reset alone leaves it on disk) and move an untracked one out of "
+                "the checkout, or have a person review them and relaunch with "
+                f"--accept-protected {head}"
             )
         raise NeedsInputError(
             Refusal.PROTECTED_UNACCEPTED,
