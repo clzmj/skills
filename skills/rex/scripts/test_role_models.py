@@ -3,6 +3,7 @@
 import shutil
 import tempfile
 import tomllib
+from dataclasses import replace
 from decimal import Decimal
 import unittest
 from pathlib import Path
@@ -194,14 +195,22 @@ class EvidenceAndRoutingTests(unittest.TestCase):
         self.assertIsNone(unknown["backend_model"])
         self.assertIsNone(unknown["backend_version"])
         self.assertIn("backend_model", unknown["unknown_reasons"])
-        known = model_evidence(
-            selection, backend_model="gpt-6.1", backend_version="2026-12-30"
-        )
-        self.assertEqual(
-            (known["backend_model"], known["backend_version"]),
-            ("gpt-6.1", "2026-12-30"),
-        )
-        self.assertNotIn("backend_model", known["unknown_reasons"])
+        observed = {
+            "backend_model": "gpt-6.1",
+            "backend_version": "2026-12-30",
+            "effective_effort": "high",
+            "client_build": "0.180.0",
+            "server_build": "0.180.0",
+            "server_connection": "serving-a",
+        }
+        known = model_evidence(selection, **observed)
+        for field, value in observed.items():
+            with self.subTest(field=field):
+                self.assertIsNone(unknown[field])
+                self.assertTrue(unknown["unknown_reasons"][field])
+                self.assertEqual(known[field], value)
+                self.assertNotIn(field, known["unknown_reasons"])
+        self.assertEqual(known["requested_effort"], "medium")
 
     def test_changed_backend_invalidates_evidence_even_when_mapping_digest_matches(
         self,
@@ -220,6 +229,46 @@ class EvidenceAndRoutingTests(unittest.TestCase):
         self.assertEqual(
             evidence_changes(model_evidence(selection), model_evidence(selection)), ()
         )
+
+    def test_changed_effort_and_client_server_observations_invalidate_evidence(self):
+        selection = Policy().resolve("worker", "default", "codex")
+        observed = {
+            "effective_effort": "medium",
+            "client_build": "0.180.0",
+            "server_build": "0.180.0",
+            "server_connection": "serving-a",
+        }
+        previous = model_evidence(selection, **observed)
+        changes = {
+            "effective_effort": "high",
+            "client_build": "0.181.0",
+            "server_build": "0.181.0",
+            "server_connection": "serving-b",
+        }
+        for field, value in changes.items():
+            with self.subTest(field=field):
+                current = model_evidence(selection, **{**observed, field: value})
+                self.assertEqual(
+                    current["requested_effort"], previous["requested_effort"]
+                )
+                self.assertEqual(current["mapping_digest"], previous["mapping_digest"])
+                self.assertEqual(current["role_digest"], previous["role_digest"])
+                self.assertEqual(evidence_changes(previous, current), (field,))
+        self.assertEqual(
+            evidence_changes(previous, model_evidence(selection, **observed)), ()
+        )
+
+    def test_changed_mapping_and_role_digests_invalidate_evidence(self):
+        selection = Policy().resolve("worker", "default", "codex")
+        previous = model_evidence(selection)
+        for field in ("mapping_digest", "role_digest"):
+            with self.subTest(field=field):
+                changed = replace(
+                    selection, **{field: getattr(selection, field) + "-changed"}
+                )
+                self.assertEqual(
+                    evidence_changes(previous, model_evidence(changed)), (field,)
+                )
 
     def test_capability_gate_requires_every_declared_control(self):
         selection = Policy().resolve("reviewer", "default", "codex")
