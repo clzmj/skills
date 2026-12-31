@@ -1687,6 +1687,74 @@ def post(body):
     return status
 
 
+def send_bound_callback(key, body):
+    """Send a callback and require an explicit durable receiver receipt.
+
+    Legacy ``post`` deliberately keeps its HTTP status contract. The bound API
+    is for the native runner, where a 2xx without durable acceptance is not an
+    acknowledgement and must leave its outbox item pending.
+    """
+    key_hex = key.removeprefix("needs_input:") if isinstance(key, str) else ""
+    if (
+        not isinstance(key, str)
+        or (key.startswith("needs_input:") and key_hex == key)
+        or len(key_hex) != 64
+        or any(char not in "0123456789abcdef" for char in key_hex)
+    ):
+        raise ValueError("Invalid callback delivery key")
+    if body.get("delivery_key") != key:
+        raise ValueError("Callback delivery key does not match body")
+    if body.get("event") not in (*WEBHOOK_EVENTS, Event.TEST):
+        return False
+    url, name, value = config()
+    outgoing = body.copy()
+    fields = (
+        DIGEST_UNTRUSTED_FIELDS
+        if body.get("schema") == DIGEST_SCHEMA
+        else (*UNTRUSTED_FIELDS, UNTICKETED_UNTRUSTED_FIELD)
+    )
+    if body.get("schema") == "rex.run.v1":
+        fields = (*fields,"request")
+    outgoing["untrusted"] = [field for field in fields if field in body]
+    encoded = json.dumps(outgoing).encode()
+    for _ in range(3):
+        connection = None
+        try:
+            connection_type = (
+                http.client.HTTPSConnection
+                if url.scheme == "https"
+                else http.client.HTTPConnection
+            )
+            connection = connection_type(url.hostname, url.port, timeout=5)
+            connection.putrequest(
+                "POST", (url.path or "/") + ("?" + url.query if url.query else "")
+            )
+            connection.putheader("Content-Type", "application/json")
+            connection.putheader("Content-Length", str(len(encoded)))
+            connection.putheader(name, value)
+            connection.putheader("Idempotency-Key", key)
+            connection.endheaders(encoded)
+            response = connection.getresponse()
+            if not 200 <= response.status < 300:
+                continue
+            try:
+                receipt_value = json.loads(response.read(4096))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if (
+                isinstance(receipt_value, dict)
+                and receipt_value.get("accepted") is True
+                and receipt_value.get("key") == key
+            ):
+                return True
+        except (OSError, ValueError, http.client.HTTPException):
+            continue
+        finally:
+            if connection:
+                connection.close()
+    return False
+
+
 def delivery_key(envelope):
     cached = (envelope.get("body") or {}).get("delivery_key")
     if (

@@ -61,6 +61,7 @@ test("release --list returns the filtered tracked inventory", () => {
     "skills/rex/scripts/README.md",
     "skills/rex/scripts/agent_types.py",
     "skills/rex/scripts/answerer_output.v1.json",
+    "skills/rex/scripts/callback_receiver.py",
     "skills/rex/scripts/claude_models.py",
     "skills/rex/scripts/claude_models.toml",
     "skills/rex/scripts/claude_questions.py",
