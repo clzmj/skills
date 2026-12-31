@@ -3,7 +3,9 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Open a Claude Code run in a Rex tab, with a verified Linear ticket.
+"""Open a Claude Code run in a Rex tab or pane, with a verified Linear ticket.
+
+--rebalance [window|group] only makes panes even again.
 
 --no-ticket --reason "..." opens a planning or diagnosis run that may not edit files.
 
@@ -12,8 +14,10 @@ Exit codes: 2 usage, otherwise ticket_guard.Refusal.
 
 import argparse
 import contextlib
+import itertools
 import json
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -26,8 +30,10 @@ from pathlib import Path
 
 import claude_models
 import guard_profiles
+import idle_shell
 import rex_autoclose
 import rex_client as rex
+import rex_layout
 import run_records
 import ticket_guard
 from ticket_guard import Refusal, TicketError
@@ -38,6 +44,14 @@ PROJECTS_KEY = "projects"
 TRUST_KEY = "hasTrustDialogAccepted"
 CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
 LOCK_WAIT_SECONDS = 3.0
+REBALANCE_FLAG = "--rebalance"
+# A markdown code fence; the brief's env block is a top-level ```env one.
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+ENV_FENCE = "```env"
+BRIEF_COMPOSE_LINE = re.compile(
+    rf"^(?:export )?{ticket_guard.COMPOSE_ENV}=([\"']?)([a-z0-9][a-z0-9_-]*)\1[ \t]*$",
+    re.MULTILINE,
+)
 
 
 def model_for(role: str, override: str | None) -> claude_models.ClaudeModel:
@@ -197,6 +211,57 @@ def _record_trust(config: Path, paths: list[Path]) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def review_number(project: str) -> int:
+    """The first number no earlier review of the project has taken."""
+    folder = rex.state_dir() / "reviews"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    for number in itertools.count(1):
+        try:
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+            os.close(os.open(folder / f"{project}-{number}", flags, 0o600))
+        except FileExistsError:
+            continue
+        break
+    return number
+
+
+def env_blocks(brief: str) -> list[str]:
+    """Each closed ```env block; one quoted inside another fence is not read."""
+    blocks: list[str] = []
+    lines: list[str] = []
+    fence, wanted = "", False
+    for line in brief.splitlines():
+        found = FENCE.fullmatch(line)
+        if not fence:
+            if found:
+                fence, wanted, lines = found[1], line.rstrip() == ENV_FENCE, []
+        elif found and found[1].startswith(fence) and not found[2].strip():
+            if wanted:
+                blocks.append("\n".join(lines))
+            fence = ""
+        else:
+            lines.append(line)
+    return blocks
+
+
+def compose_project(label: str, brief: Path, review: bool) -> str | None:
+    """The run's Compose project: the brief's env block's, else one of its own.
+
+    Worktrees of a repo otherwise share the compose file's name, and one run's
+    `down -v` wipes another's volumes. A review always gets its own, whatever the
+    brief says; no run's derived name holds a "-", so it is never a reviewed one.
+    """
+    # Compose takes lowercase letters, digits and "_", starting with no "_".
+    project = re.sub(r"[^a-z0-9_]", "", label.lower()).lstrip("_")
+    if review:
+        project = project or "run"
+        return f"{project}-review-{review_number(project)}"
+    for block in env_blocks(brief.read_text(errors="replace")):
+        if named := BRIEF_COMPOSE_LINE.search(block):
+            return named[2]
+    return project or None
+
+
 def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) -> str:
     """A None ticket is an unticketed run."""
     model = model_for(args.role, args.model)
@@ -246,6 +311,8 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
         "GROKBOT_BRIEF": str(brief),
         "GROKBOT_LAUNCHED_AT": str(int(time.time())),  # UTC epoch seconds
     }
+    if ticket and (project := compose_project(args.label, brief, args.review)):
+        environment[ticket_guard.COMPOSE_ENV] = project
     if parent := os.environ.get("GROKBOT_PARENT_SESSION"):
         environment["GROKBOT_PARENT_SESSION"] = parent
     # pre_trust writes the config found here, so the tab must read the same one.
@@ -318,25 +385,22 @@ def open_tab(args: argparse.Namespace, script_text: str) -> tuple[str, str]:
         ) as stream:
             os.fchmod(stream.fileno(), 0o700)
             stream.write(script_text)
-        session = args.session or rex.main_session()
-        created = rex.rex_json(
-            [
-                "window",
-                "new",
-                "-s",
-                session,
-                tab,
-                "-c",
-                str(Path(args.worktree).expanduser().resolve()),
-                "--focus=false",
-                "--keep-open",
-                "--json",
-                "--",
-                "/bin/sh",
-                str(script),
-            ]
-        )
-        return created["window_id"], created["block_ids"][0]
+        cwd = str(Path(args.worktree).expanduser().resolve())
+        command = ["/bin/sh", str(script)]
+        if args.group or args.beside:
+            placed = rex_layout.place(
+                rex_layout.Request(
+                    args.session,
+                    tab,
+                    cwd,
+                    command,
+                    args.group,
+                    args.beside,
+                    args.grid,
+                )
+            )
+        else:
+            placed = rex_layout.new_window(args.session, tab, cwd, command)
     except (
         OSError,
         RuntimeError,
@@ -348,6 +412,18 @@ def open_tab(args: argparse.Namespace, script_text: str) -> tuple[str, str]:
         raise TicketError(
             Refusal.REX_FAILED, f"Rex could not open the tab: {error}"
         ) from None
+    try:
+        idle_shell.close_after_run(placed.session_id, placed.block_id)
+    except idle_shell.ERRORS as error:  # The run is open; cleanup never fails it.
+        print(
+            f"rex-run: default shell not closed: {type(error).__name__}",
+            file=sys.stderr,
+        )
+    try:
+        rex_layout.rebalance()  # Panes closed by hand since the last launch.
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+        print(f"rex-run: not balanced: {type(error).__name__}", file=sys.stderr)
+    return placed.window_id, placed.block_id
 
 
 def record_run(
@@ -379,7 +455,32 @@ def record_run(
         print(f"rex-run: no run record: {type(error).__name__}", file=sys.stderr)
 
 
+def rebalance(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="rex-run --rebalance", description="Make panes even again."
+    )
+    parser.add_argument(
+        "target", nargs="?", help="a window id or group name (default: every group)"
+    )
+    target = parser.parse_args(argv).target
+    if target and not (
+        target.startswith(rex_layout.WINDOW_PREFIX)
+        or rex_layout.GROUP_NAME.fullmatch(target)
+    ):
+        parser.error("not a window id or group name")
+    try:
+        moved = rex_layout.rebalance(target)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+        print(f"rex-run refused: Rex could not rebalance: {error}", file=sys.stderr)
+        return Refusal.REX_FAILED
+    print(json.dumps({"rebalanced": moved}))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == [REBALANCE_FLAG]:  # Takes none of a launch's arguments.
+        return rebalance(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--provider",
@@ -418,6 +519,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--add-dir", action="append", default=[])
     parser.add_argument("--session", default=os.environ.get("REX_SESSION", ""))
     parser.add_argument(
+        "--group", help="share a window of panes with this group's runs"
+    )
+    parser.add_argument("--beside", metavar="BLOCK", help="split next to this block")
+    parser.add_argument(
+        "--grid",
+        metavar="CxR",
+        help="with --group or --beside: most panes per window (default: REX_GRID, "
+        "~/.config/agent-tooling/rex-layout.toml, then 6x3)",
+    )
+    parser.add_argument(
         "--review",
         action="store_true",
         help="read-only reviewer run on the same ticket",
@@ -442,6 +553,21 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--no-ticket cannot be combined with --review")
     if args.reason and not args.no_ticket:
         parser.error("--reason requires --no-ticket")
+    if args.group is not None and not rex_layout.GROUP_NAME.fullmatch(args.group):
+        parser.error("--group takes letters, digits, '.', '_' and '-', up to 64")
+    if args.beside == "":  # An unset shell variable.
+        parser.error("--beside needs a block id")
+    if args.group or args.beside:
+        try:
+            args.grid = rex_layout.resolve_grid(args.grid)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+    elif args.grid is not None:
+        parser.error("--grid requires --group or --beside")
+    if args.group and args.beside:
+        owner = rex_layout.group_of(args.beside)
+        if owner not in (None, args.group):
+            parser.error(f"--beside block is in group {owner}, not {args.group}")
     try:
         guard_profiles.require_launch(args.provider, args.guard_profile)
         ticket = None

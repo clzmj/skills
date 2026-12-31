@@ -11,7 +11,9 @@ no network and no token. It is a guardrail, not a sandbox: a process running as
 the same user can write the record.
 
 In review runs (GROKBOT_REVIEW, GROKBOT_REVIEW_OUTPUT) PreToolUse also limits the
-file tools to the review output directory. Bash and MCP tools are not covered.
+file tools to the review output directory, and refuses Bash and Monitor commands
+that name a Docker or Podman Compose project other than the run's own. MCP tools
+are not covered.
 
 Unticketed runs (GROKBOT_NO_TICKET, set by rex-run --no-ticket) need no record.
 PreToolUse denies the file tools, asks before a shell command unless read_only
@@ -31,10 +33,11 @@ import re
 import shlex
 import stat
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import IntEnum, StrEnum
+from itertools import takewhile
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -61,6 +64,62 @@ GUARD_STATE_DIRS = (
 )
 DEFAULT_MAX_AGE_HOURS = 24.0
 CLOCK_SKEW = timedelta(minutes=5)
+# A review naming another Compose project could `down -v` the reviewed run's volumes.
+# A guard against accidents, not a sandbox.
+COMPOSE_ENV = "COMPOSE_PROJECT_NAME"
+SHELL_PUNCTUATION = "();<>|&`\n"
+COMMAND_BREAKS = frozenset(";|&()`\n")  # Redirections stay inside their command.
+# Words that may stand before a command, with its assignments and flags.
+COMMAND_PREFIXES = frozenset(
+    "! { builtin command do elif else exec if nohup then time until while".split()
+)
+# Commands whose later words still count: they run another after arguments of their
+# own, or every argument names a variable (`export A B=1`).
+WRAPPERS = frozenset(
+    "env nice sudo timeout xargs declare export function local readonly typeset "
+    "unset".split()
+)
+# `export -n` stops a variable reaching child processes, like `unset`.
+UNEXPORT_FLAG = re.compile(r"-[a-zA-Z]*n[a-zA-Z]*")
+# Without a value these can shadow the variable as unset in a function (or `+x` it).
+# Commands are read one at a time, so a top-level bare `declare` is refused too.
+DECLARATIONS = frozenset(("declare", "typeset", "local", "readonly"))
+PRINT_FLAG = re.compile(r"-[a-zA-Z]*[pfF][a-zA-Z]*")
+# Quoted or escaped text (`literal`), or a redirection: its descriptor, operator and
+# `target`. `<(` and `>(` run a command, so they are left alone.
+_LITERAL = r"""'[^']*'|"(?:\\.|[^"\\])*"|\\."""
+REDIRECT = re.compile(
+    rf"(?P<literal>{_LITERAL})"
+    r"|(?:(?<![^\s;|&()<>])\d+)?(?:&>>?|<<<|<<-?|>>|>\||>&|<&|<>|>|<)(?!\()"
+    rf"""[ \t]*(?P<target>(?:{_LITERAL}|[^\s;|&()<>`'"\\])*)""",
+    re.DOTALL,
+)
+SHELL_NAMES = frozenset({"bash", "sh", "zsh"})
+SHELL_COMMAND_FLAG = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")  # -c, -lc, -ceu
+ENV_SPLIT_FLAG = re.compile(
+    r"-[a-zA-Z]*S|--split-string"
+)  # The script is the next word.
+ENV_SPLIT_VALUE = re.compile(r"-[a-zA-Z]*?S(.+)|--split-string=(.+)", re.DOTALL)
+BACKTICK_BODY = re.compile(r"`([^`]*)`")  # Runs in a shell even inside double quotes.
+ENV_CLEARS = re.compile(r"-|-[0v]*i[0v]*|--ignore-environment")
+SUDO_KEEPS_ENV = re.compile(
+    r"-[A-Za-z]*E[A-Za-z]*|--preserve-env"
+)  # -E, or all of them
+PROJECT_FLAGS = ("-p", "--project-name")
+CONTAINER_ENGINES = frozenset(("docker", "podman"))
+COMPOSE_COMMANDS = frozenset(("docker-compose", "podman-compose"))
+# An unparseable command is refused only if its text holds one; "compose" covers COMPOSE_.
+CONTAINER_TOKEN = re.compile("docker|podman|compose", re.IGNORECASE)
+# Compose options before the subcommand whose value is the next word.
+COMPOSE_VALUE_FLAGS = frozenset(
+    "-f --file --profile --env-file --project-directory --ansi --parallel --progress".split()
+)
+# `exec` and `run` options whose value is the next word; the service follows them.
+CONTAINER_VALUE_FLAGS = frozenset(
+    "-e --env -u --user -w --workdir --index --name --entrypoint -l --label -v --volume".split()
+)
+CONTAINER_COMMANDS = ("exec", "run")
+PUBLISH_FLAGS = ("-p", "--publish")  # Of `run`; to `exec`, -p is the project.
 VERIFIER = "dinesh"
 LINEAR_HOST = "linear.app"
 LINEAR_WORKSPACE = "clzmj"
@@ -378,12 +437,228 @@ def unsafe_review_output(directory: Path) -> bool:
     )
 
 
+def _without_redirects(command: str) -> str:
+    """The command text without redirections.
+
+    Done before splitting into words, which loses the quotes and spacing that tell
+    `>log` from `">"` and `2>x` from `2 >x`. A target that runs a command stays.
+    """
+
+    def strip(match: re.Match) -> str:
+        if match["literal"]:
+            return match[0]
+        target = match["target"]
+        return f" {target} " if "$(" in target or "`" in target else " "
+
+    return REDIRECT.sub(strip, command)
+
+
+def shell_commands(command: str) -> list[list[str]]:
+    """The words of each command in a line or script. Raises if quotes don't close."""
+    lexer = shlex.shlex(
+        _without_redirects(command.replace("\\\n", " ")),
+        posix=True,
+        punctuation_chars=SHELL_PUNCTUATION,
+    )
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    commands: list[list[str]] = [[]]
+    for word in lexer:
+        if set(word) <= COMMAND_BREAKS:
+            commands.append([])
+        else:
+            commands[-1].append(word)
+    return [words for words in commands if words]
+
+
+def _compose_projects(words: list[str]) -> list[str]:
+    """The projects named by the flags of a `docker compose` call's words."""
+    named = []
+    subcommand = None
+    rest = iter(words)
+    for word in rest:
+        flag, joined, value = word.partition("=")
+        if subcommand == "run" and flag in PUBLISH_FLAGS:
+            if not joined:
+                next(rest, None)
+        elif flag in PROJECT_FLAGS:
+            named.append(value if joined else next(rest, ""))
+        elif word.startswith("-p") and subcommand != "run":
+            named.append(word[2:])
+        elif word.startswith("-"):
+            takes = (
+                CONTAINER_VALUE_FLAGS
+                if subcommand in CONTAINER_COMMANDS
+                else COMPOSE_VALUE_FLAGS
+            )
+            if word in takes:
+                next(rest, None)
+        elif subcommand is None:
+            subcommand = word
+        elif subcommand in CONTAINER_COMMANDS:
+            break  # The service: what follows is the container's own command.
+    return named
+
+
+def _quoted_commands(words: list[str], names: list[str]) -> Iterator[str]:
+    """The scripts one command hands to a shell: `sh -c`, `eval`, `env -S`, "$(…)"."""
+    for index, (word, name) in enumerate(zip(words, names)):
+        rest = words[index + 1 :]
+        if name in SHELL_NAMES:
+            flags = (i for i, w in enumerate(rest) if SHELL_COMMAND_FLAG.fullmatch(w))
+            if (flag := next(flags, None)) is not None:
+                yield from [w for w in rest[flag + 1 :] if not w.startswith("-")][:1]
+        elif name == "eval":
+            yield " ".join(rest)
+        elif "env" in names[:index] and ENV_SPLIT_FLAG.fullmatch(word):
+            yield from rest[:1]
+        elif "env" in names[:index] and (split := ENV_SPLIT_VALUE.fullmatch(word)):
+            yield split[1] or split[2]
+        elif "$(" in word:
+            yield word
+        elif "`" in word:
+            yield from BACKTICK_BODY.findall(word)
+
+
+def _sudo_keeps(word: str) -> bool:
+    """Whether a sudo option keeps the caller's COMPOSE_PROJECT_NAME."""
+    if SUDO_KEEPS_ENV.fullmatch(word):
+        return True
+    name, _, names = word.partition("=")
+    return name == "--preserve-env" and COMPOSE_ENV in names.split(",")
+
+
+def _drops_environment(words: list[str], names: list[str]) -> bool:
+    """Whether `env -i`, or sudo without -E, starts its command without our variables."""
+    stop = next(
+        (
+            index
+            for index, name in enumerate(names)
+            if name in SHELL_NAMES
+            or name in CONTAINER_ENGINES
+            or name in COMPOSE_COMMANDS
+        ),
+        len(words),
+    )
+    before = names[:stop]
+    if "env" in before:
+        if any(map(ENV_CLEARS.fullmatch, words[before.index("env") + 1 : stop])):
+            return True
+    if "sudo" in before:
+        return not any(map(_sudo_keeps, words[before.index("sudo") + 1 : stop]))
+    return False
+
+
+def _segments(command: str, dropped: bool = False) -> Iterator[tuple[list[str], bool]]:
+    """Each command's words, quoted scripts included, and whether it lost the env.
+
+    Raises ValueError for a command that cannot be split into words.
+    """
+    for words in shell_commands(command):
+        names = [Path(word).name for word in words]
+        yield words, dropped
+        inner = dropped or _drops_environment(words, names)
+        for script in _quoted_commands(words, names):
+            if script != command:
+                yield from _segments(script, inner)
+
+
+def _compose_start(words: list[str]) -> int | None:
+    names = [Path(word).name for word in words]
+    for index, name in enumerate(names):
+        if name in COMPOSE_COMMANDS or (
+            name == "compose" and CONTAINER_ENGINES & set(names[:index])
+        ):
+            return index
+    return None
+
+
+def _declares(words: list[str]) -> bool:
+    """Whether a declaration builtin does more than print.
+
+    Only its own options count: in `command -p typeset`, -p belongs to `command`.
+    """
+    for index, word in enumerate(words):
+        if Path(word).name in DECLARATIONS:
+            options = takewhile(lambda w: w.startswith(("-", "+")), words[index + 1 :])
+            if not any(map(PRINT_FLAG.fullmatch, options)):
+                return True
+    return False
+
+
+def _overrides(words: list[str], allowed: set[str], composed: bool) -> bool:
+    """Whether a command sets or unsets the project variable.
+
+    In a Compose command the words count wherever they stand; otherwise only up to
+    the command itself, whose arguments are only text (`rg COMPOSE_PROJECT_NAME env`).
+    """
+    wrapped = False
+    walked = []
+    for word in words:
+        walked.append(word)
+        name, assigned, value = word.partition("=")
+        base = Path(word).name
+        if assigned and name.removesuffix("+") == COMPOSE_ENV:
+            if name != COMPOSE_ENV or value not in allowed:
+                return True
+        wrapped = wrapped or base in WRAPPERS
+        if not (composed or wrapped or assigned or word.startswith("-")):
+            if base not in COMMAND_PREFIXES:
+                break
+    names = {Path(word).name for word in walked}
+    unsets = (
+        bool(names & {"env", "unset"})
+        or ("export" in names and any(map(UNEXPORT_FLAG.fullmatch, walked)))
+        or _declares(walked)
+    )
+    return unsets and any(
+        word == COMPOSE_ENV or (word.startswith("-") and word.endswith(COMPOSE_ENV))
+        for word in walked
+    )
+
+
+def leaves_compose_project(command: str, own: str) -> bool:
+    """Whether a command names a Compose project other than the run's own.
+
+    Raises ValueError for a command that cannot be split into words.
+    """
+    allowed = {own, f"${COMPOSE_ENV}", f"${{{COMPOSE_ENV}}}"}
+    named_own = {f"{COMPOSE_ENV}={value}" for value in allowed}
+    for words, dropped in _segments(command):
+        start = _compose_start(words)
+        if _overrides(words, allowed, start is not None):
+            return True
+        if start is None:
+            continue
+        projects = _compose_projects(words[start + 1 :])
+        if any(project not in allowed for project in projects):
+            return True
+        names = [Path(word).name for word in words]
+        if (dropped or _drops_environment(words, names)) and not projects:
+            if named_own.isdisjoint(words):
+                return True  # Compose would fall back to the directory's name.
+    return False
+
+
 def review_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
     """Why a review run may not make this tool call, or None. Raises on malformed input."""
     output = environment.get(REVIEW_OUTPUT_ENV, "")
     if not output and environment.get(REVIEW_ENV) != "1":
         return None
     tool = data["tool_name"]
+    # Monitor runs the same command text as Bash, so it is parsed the same way.
+    if tool in (ShellTool.BASH, ShellTool.MONITOR):
+        command = data["tool_input"].get("command", "")
+        try:
+            leaves = leaves_compose_project(command, environment.get(COMPOSE_ENV, ""))
+        except ValueError:
+            if not CONTAINER_TOKEN.search(command.replace("\\\n", "")):
+                return None
+            return "Blocked: a review run refuses a container command it cannot parse."
+        if leaves:
+            return "Blocked: a review run keeps its own Compose project."
+        return None
     if tool not in tuple(FileTool):
         return None
     if not output:

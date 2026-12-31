@@ -18,9 +18,32 @@ Claude coordinates through native Agent/SendMessage when available. Background s
 
 Stop events with background tasks or scheduled wakeups remain waiting. Teammate hooks without an agent ID remain unattributed; the adapter never marks the root idle on their behalf. A child transcript path is recorded only when the hook supplies it. Claude parent edges inferred only from the shared session are labeled provisional, not an asserted immediate nesting relationship.
 
-## Claude roles and models
+## Provider-neutral roles and models
 
-Every Claude launch, subagent and workflow stage names its model by role. The user default in `~/.claude/settings.json` is never relied on. [claude_models.toml](claude_models.toml) is the source of truth; use direct tools for deterministic work.
+`config/roles.toml` owns role intent, defaults and explicit capability profiles;
+`config/models.toml` owns mechanical/default/deep requested models per provider.
+Shared prompts render Claude Markdown and Codex TOML through `render_roles.py`;
+CI refuses drift. The legacy Claude table below remains compatible. The neutral
+resolver never changes the human-selected root model or permissions.
+
+For new delegated work, ordinary implementation and routine re-review use
+default; hard design/debugging and first reviews of DB migrations, money/fiscal
+logic or concurrency use deep. Mechanical fixes use mechanical. Reviewer is a
+separate role at every tier: no-command ROLE-01 and constrained-command ROLE-02
+have different capability requirements and admission evidence. Never infer tool
+permissions from a model/tier/role name.
+
+Codex definitions are disabled candidates, not installed native children or
+qualified runtime modes. Resolve explicit requests through `role_models.Policy`,
+require fresh model/effort availability and independent profile qualification,
+and refuse unsupported routes without changing providers. Record requested
+alias/effort separately from observed backend/version (null with reason when
+unexposed), plus mapping/role digests and client/serving builds. Preserve the
+separate answerer budgets and activation in `question_models.toml`.
+
+## Claude compatibility roles and models
+
+Every delegated Claude launch, subagent and workflow stage names its model by role. The user default in `~/.claude/settings.json` is never relied on for these runs. [claude_models.toml](claude_models.toml) is generated from the neutral config; use direct tools for deterministic work.
 
 | Role | Model | Effort | Subagent | Work |
 | --- | --- | --- | --- | --- |

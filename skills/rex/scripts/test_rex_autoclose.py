@@ -32,11 +32,17 @@ class FakeRex:
         self.windows = {"window:home": ("home", ["block:home"])}
         self.windows["window:own"] = (TASK, [OWN])
         self.closed: list[list[str]] = []
+        self.detached: list[str] = []
         self.close_code = 0
+
+    def blocks(self):
+        return [block for _, blocks in self.windows.values() for block in blocks]
 
     def json(self, arguments):
         if arguments[0] == "ls":
             return {"sessions": [{"session_id": "session:other"}, {"session_id": "s1"}]}
+        if arguments[:2] == ["block", "ls"]:
+            return {"blocks": [{"block_id": b} for b in self.blocks() + self.detached]}
         if arguments[2] != "s1":
             return {"session_id": arguments[2], "windows": []}
         return {
@@ -56,6 +62,12 @@ class FakeRex:
 
     def run(self, command, **_):
         self.closed.append(command)
+        if command[1:3] == ["block", "close"] and not self.close_code:
+            self.windows = {
+                window: (label, kept)
+                for window, (label, blocks) in self.windows.items()
+                if (kept := [b for b in blocks if b != command[-1]])
+            }
         return subprocess.CompletedProcess(command, self.close_code, "", "")
 
     def close(self, block=OWN, blocker=lambda: None):
@@ -64,7 +76,8 @@ class FakeRex:
         )
 
 
-CLOSE_OWN = ["rex", "window", "close", "-s", "s1", "window:own"]
+CLOSE_OWN = ["rex", "block", "close", "-s", "s1", OWN]
+KILL_SESSION = ["rex", "session", "kill", "s1"]
 
 
 def row(kind, offset=60.0, **fields):
@@ -102,21 +115,30 @@ class OwnTabTests(unittest.TestCase):
     def assert_result(self, result, outcome, reason):
         self.assertEqual((result.outcome, result.reason), (outcome, reason))
 
-    def test_closes_only_the_window_of_the_given_block(self):
+    def test_closes_only_the_given_block(self):
         self.assert_result(self.rex.close(), Outcome.CLOSED, None)
         self.assertEqual(self.rex.closed, [CLOSE_OWN])
 
-    def test_window_with_two_blocks_is_kept(self):
+    def test_a_shared_window_loses_only_the_runs_own_pane(self):
         self.rex.windows["window:own"] = (TASK, [OWN, "block:split"])
-        self.assert_kept(Reason.OWN_TAB_UNVERIFIED)
+        self.assert_result(self.rex.close(), Outcome.CLOSED, None)
+        self.assertEqual(self.rex.closed, [CLOSE_OWN])
+        self.assertEqual(self.rex.blocks(), ["block:home", "block:split"])
 
     def test_home_window_is_kept(self):
         self.rex.windows["window:own"] = ("home", [OWN])
         self.assert_kept(Reason.OWN_TAB_UNVERIFIED)
 
-    def test_last_window_is_kept(self):
+    def test_the_last_run_of_a_session_takes_the_session_with_it(self):
         del self.rex.windows["window:home"]
-        self.assert_kept(Reason.OWN_TAB_UNVERIFIED)
+        self.assert_result(self.rex.close(), Outcome.CLOSED, None)
+        self.assertEqual(self.rex.closed, [CLOSE_OWN, KILL_SESSION])
+
+    def test_a_detached_block_keeps_the_session(self):
+        del self.rex.windows["window:home"]
+        self.rex.detached = ["block:background"]
+        self.assert_result(self.rex.close(), Outcome.CLOSED, None)
+        self.assertEqual(self.rex.closed, [CLOSE_OWN])
 
     def test_no_block_in_the_environment_is_kept(self):
         self.assert_kept(Reason.OWN_TAB_UNVERIFIED, block="")

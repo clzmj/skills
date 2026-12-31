@@ -1,0 +1,46 @@
+schema_version = 1
+revision = "2026-12-30.1"
+
+[providers.claude]
+status = "legacy-compatible"
+overlay = "overlays/claude.md"
+provenance = "Existing claude_models.toml requests at d1c1c0d; aliases do not pin backends."
+
+[providers.claude.tiers.mechanical]
+model = "haiku"
+is_alias = true
+effort = "low"
+
+[providers.claude.tiers.default]
+model = "sonnet"
+is_alias = true
+effort = "medium"
+
+[providers.claude.tiers.deep]
+model = "opus"
+is_alias = true
+effort = "high"
+
+[providers.codex]
+status = "candidate-disabled"
+overlay = "overlays/codex.md"
+provenance = "docs/agents/model-candidates.md; account/build/effort and usage evidence required again before activation."
+verified_on = "2026-12-30"
+client_build = "0.180.0"
+server_build = "0.180.0"
+qualification = "PER-60/PER-62/PER-63; no native children or coding modes activated by PER-61"
+
+[providers.codex.tiers.mechanical]
+model = "gpt-6-luna"
+is_alias = true
+effort = "low"
+
+[providers.codex.tiers.default]
+model = "gpt-6.1-sol"
+is_alias = true
+effort = "medium"
+
+[providers.codex.tiers.deep]
+model = "gpt-6.1-sol"
+is_alias = true
+effort = "high"

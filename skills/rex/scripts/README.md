@@ -8,13 +8,60 @@ Question escalation is operator-controlled: `--question-escalation on` enables i
 
 After installing or updating the Rex hooks, review the resulting hooks in the host's `/hooks` menu and re-trust the project if the host asks. The installer preserves host trust settings and does not grant trust or tool permissions.
 
-No hook opens a Rex tab or inspects shell commands. `rex-run` opens one tab per Claude run, and that tab closes once its task is done (`DONE.md` plus a clean Stop, see [Closing a finished run's tab](#closing-a-finished-runs-tab)); a plain Stop never closes a tab.
+No hook opens a Rex tab or inspects shell commands. `rex-run` opens one tab (or, with `--group` or `--beside`, one pane) per Claude run, and it closes once its task is done (`DONE.md` plus a clean Stop, see [Closing a finished run's tab](#closing-a-finished-runs-tab)); a plain Stop never closes a tab.
 
 The hooks record lifecycle events in a local session registry, deliver callbacks, guard tickets and handle questions. They never launch model tasks, approve tools, or invoke Computer Use. Claude uses native Agent/SendMessage.
 
 ## Claude roles and subagents
 
-`claude_models.toml` maps each role (`mechanical`, `normal`, `hard`, `review`) to a model alias and effort; `claude_models.resolve(role)` and `claude_models.effort(role)` read it and raise on an unknown role. The matching `rex-*` subagent definitions are in the skill's `claude-agents/` directory. See [COORDINATION.md](COORDINATION.md#claude-roles-and-models) for the table and usage.
+`config/roles.toml`, `config/models.toml` and shared prompts are the versioned
+source. Roles (worker, deep-worker, mechanical-worker, reviewer), tiers
+(mechanical, default, deep) and capability profiles are independent.
+`role_models.Policy.resolve(role, tier, provider)` returns the explicit requested
+slug, alias flag, effort, digests, requirements and rendering. `normal`/`hard`
+remain default/deep tier aliases. Missing or invalid mappings raise without a
+user-default or cross-provider fallback.
+
+`render_roles.py` generates `claude_models.toml`, `claude-agents/*.md` and disabled
+`codex-agents/*.toml` candidates. Run
+`uv run --script skills/rex/scripts/render_roles.py` to regenerate; CI's role
+tests use check semantics to refuse drift. The generator refuses unowned
+same-name definitions before writing anything. The Claude installer preserves
+unowned files; a caller requiring a role must use `render_roles.require_definition`
+to refuse missing/conflicting definitions. Codex candidates are packaged for
+inspection and never installed into `~/.codex/agents` by the hook installer.
+
+Legacy `claude_models.resolve/effort` and launch forms retain haiku/low,
+sonnet/medium, opus/high and review opus/high. New ordinary work and routine
+reviews use default; hard design/debugging and first DB, money, fiscal and
+concurrency reviews use deep (`Policy.tier_for`). The human-selected interactive
+root model and permissions are outside this resolver's authority.
+
+Reviewer profiles are distinct at every tier: ROLE-01 requires no commands;
+ROLE-02 requires an independently constrained command route. Claude ROLE-01
+retains exactly Read/Grep/Glob; ROLE-02 renders on request as
+`rex-reviewer-constrained`. Codex features can disable shell/apps/plugins but
+custom-agent files cannot impose sandbox, approval or MCP restrictions on the
+parent. ROLE-01 remains unsupported until alternate command routes are proven
+unreachable; ROLE-02 needs separate qualification. Neither prompts nor
+`require_capabilities` prove host enforcement.
+
+Before admission, `require_available` needs a fresh selected serving/account
+catalog and rejects missing models or efforts. Bundled catalogs do not establish
+account availability. `model_evidence` separates requests from observed effective
+effort, backend model/version and client/server build/connection. Missing
+observations stay null with reasons; requested aliases never fill backend fields.
+`evidence_changes` identifies changes requiring renewed qualification; unchanged
+unknowns do not prove stable backends. Digests do not pin aliases.
+[Candidate evidence](../../../docs/agents/model-candidates.md) records the local
+catalog/daemon and subscription economics. PER-60/62/63 own activation, binding
+and independent containment evidence.
+
+Carlos's latest PER-59 decision approved ADR-0004: subscriptions only (Claude
+Max/ChatGPT Pro 100), no API billing; existing OAuth Linear MCP; fresh automatic
+review/mechanical handoffs after verified limits, with big implementation
+handoffs requiring Dinesh/Carlos. This extraction does not implement failover
+or change `question_models.toml` budgets, limits or disabled Codex answerers.
 
 `install_hooks.py` installs them into `~/.claude/agents` whenever `--agents` includes `claude-code`, so `bun run install:rex` and the hosted installer's `--hooks` do too. To install them alone, run `uv run --script scripts/install_claude_agents.py` from this skill; `--dry-run` previews and `--target DIR` changes the destination. Only files carrying the `# managed-by: agent-tooling rex` line are replaced (after a backup); a same-named file without it is skipped and reported, and `--force` replaces it. Delete that line to keep your own edits. A project-level `.claude/agents` file with the same name still takes precedence. Rerunning with unchanged content writes nothing.
 
@@ -58,6 +105,37 @@ Optional: `--model` (must be in `claude_models.toml`), `--add-dir`, `--session`,
 `--no-pr` (the brief needs no PR). `--ticket` takes `PER-7` or `https://linear.app/clzmj/issue/PER-7/...`.
 It prints `{window_id, block_id, ticket}`.
 
+Every ticketed run gets `COMPOSE_PROJECT_NAME`: the label in lowercase without
+dashes, so `docker compose down -v` in one worktree cannot wipe another's
+volumes. To choose the name, give the brief a fenced `env` block of `KEY=VALUE`
+lines, fence and lines unindented:
+
+````markdown
+```env
+COMPOSE_PROJECT_NAME=per57
+```
+````
+
+Only that key is read, and only from such a block; anywhere else in the brief
+(prose, another fence, a bare line, an `env` block quoted inside a longer or `~~~`
+fence, or one left unclosed) it is ignored. `export ` before it and quotes
+around the value are allowed. The value takes lowercase letters, digits, `_` and
+`-`, starting with a letter or digit; any other value is ignored.
+
+A review always gets its own, `<name>-review-<n>`, where `<name>` comes from the
+label whatever the brief says. Its Bash and Monitor commands
+may run `docker compose` or `podman compose`, `exec` included, only against that
+project. Blocked: naming another with `-p`, `--project-name` or the variable;
+unsetting or unexporting it; and
+`env -i`, or `sudo` without `-E`, before a compose call that does not name the
+run's own project. This holds behind `env`, `timeout`, `nice`, `command`, `sudo`,
+`xargs`, shell keywords, and inside `sh -c`, `bash -c`, `eval` and `env -S`. A
+command the guard cannot split into words (an apostrophe in a comment or heredoc
+is enough) is refused only if its text holds `docker`, `podman` or `compose`, in
+any case, which covers `COMPOSE_` variables; otherwise the guard passes it on to
+the usual permission and sandbox rules. It is a guard against accidents, not a
+sandbox: a script file or a pipe into a shell is not read.
+
 So that no dialog stops the run, `rex-run` records trust in `~/.claude.json`
 (`$CLAUDE_CONFIG_DIR/.claude.json` if that is set) before the tab opens. Claude
 Code then applies the repository's settings, hooks included, without asking, so
@@ -89,9 +167,89 @@ say) is already trusted.
 
 The brief and `--review-output` directories are granted through `--settings`,
 which asks nothing; a `--add-dir` directory Claude Code does not know still asks.
+
 Refusal exit codes: 3 task id, 4 no record, 5 invalid record, 6 other task,
 7 closed status, 8 stale, 10 ticket mismatch, 11 bad `--ticket`, 12 model,
 13 path, 14 Rex.
+
+#### Panes: `--group` and `--beside`
+
+Without these flags each run gets its own tab. With them, related runs share a
+window that Carlos can watch at once. Dinesh passes `--group <repo>-w<wave>` for
+wave runs and `--beside <block_id>` for reviews and fixes:
+
+```sh
+rex-run --ticket PER-7 --label <task id> --role normal \
+  --worktree <dir> --brief <file> --callback dinesh --group skills-w1
+rex-run --ticket PER-7 --label <task id> --role review --review \
+  --worktree <dir> --brief <file> --callback dinesh --beside <block_id>
+```
+
+- `--group NAME` (letters, digits, `.`, `_`, `-`): the first run opens a window
+  titled `NAME`. Later runs split it: columns first, one pane each, and only
+  when the grid has all its columns are rows added under them, left to right. A
+  missing column is made by splitting a pane that is alone in its column; if
+  there is none, the last column's top pane is split right and the rest are
+  moved back under it (`rex move`). Only a full grid is followed by `NAME (2)`,
+  and so on.
+- `--grid CxR` sets the most columns and rows. Precedence: `--grid`, `REX_GRID`,
+  `grid = "CxR"` in `~/.config/agent-tooling/rex-layout.toml`, then `6x3`. Pass
+  the same grid to every run of a group.
+- Windows stay balanced: n columns are each 1/n wide, and the panes in a column
+  are equally tall.
+- `--beside BLOCK` (the `block_id` that `rex-run` printed) splits right of that
+  block, or below it when the halves would be narrower than a grid column or the
+  block sits in a column with rows. It is honored even in a full window. The run
+  joins that block's group, and naming a different `--group` is an error. A
+  window outside any group is tracked and balanced like a group's, but only while
+  a pane `rex-run` added is still in it (finished or not). After the last one
+  closes, the window is left as it is, so sizes set by hand stay.
+- A closed anchor falls back to the group's live panes, then to a new window. A
+  `--beside` block that is gone and belongs to no group gets its own tab.
+- Splits and new windows keep the focus where it is. Group records and locks are
+  in `~/.local/state/rex-visible/groups`.
+
+#### Balancing
+
+Rex's "Balance Splits" action (`pane.balance`, in the app) runs inside a connected
+app, so rex-run sets each border itself with
+`rex api call session.resize_pane`. It never moves focus, and a balanced window
+gets no call. It runs:
+
+- after every split `rex-run` makes, in the window split into;
+- after autoclose closes a pane of a group window;
+- after the reaper closes a block, in the window it was in;
+- on every launch and every reaper run (never on `--dry-run`), in every group
+  window.
+
+**A pane closed by hand leaves its window uneven until one of these, at the
+latest the next reaper run.** To do it now:
+
+```sh
+rex-run --rebalance              # every group window
+rex-run --rebalance <group>      # that group's windows
+rex-run --rebalance window:<id>  # any one window
+```
+
+A failed resize only warns. Sizes you set by hand in a group window are undone.
+
+#### No leftover default shells
+
+The run is the first pane of any window `rex-run` opens. After any launch, if the
+session holds nothing but the run and untouched default shells (the `zsh ~` that
+a new session starts with), `rex-run` closes them at once, with no idle wait.
+Untouched means: still labelled `shell`, on this host, with no child or other
+process on its terminal, in the home folder, and showing a single prompt. Nothing
+in the `home` window or the caller's window is closed. Anything unclear is kept,
+and so is every shell in a session that holds other work. A screen that was
+cleared looks untouched.
+
+Unlike the reaper, which keeps every [focused pane](#scheduled-reaper), launch
+cleanup may close a focused one, but only an untouched default zsh in the home
+folder: the orphan tab itself. A window that names no focused pane counts each of
+its panes as focused. Any other focused pane, Claude or otherwise, is kept.
+
+Shells left anywhere else are the [scheduled reaper](#scheduled-reaper)'s.
 
 `ticket_guard.py` hooks block the prompt and deny every tool when
 `GROKBOT_CALLBACK`, `GROKBOT_TASK_ID` or `REX_BLOCK` is set and the record is
@@ -365,10 +523,10 @@ delivery and for the transcript's `stop_hook_summary`, which Claude Code writes
 once every Stop hook has finished. After 2 more seconds it gives up if the session
 went on (a new prompt, tool use, input request or held Stop, or a newer
 conversation record or `hook_blocking_error`) or if a Stop hook stopped Claude
-with `continue: false`. It then closes the window holding `REX_BLOCK` only if that
-block is alone in it and the window is neither `home` nor the session's last,
-checking the session and files once more right before. A turn starts at most one
-closer.
+with `continue: false`. It then closes `REX_BLOCK` alone, never in a window named
+`home`, checking the session and files once more right before. Panes beside it
+stay. When that leaves the session with no block at all, detached ones included,
+the session is killed too. A turn starts at most one closer.
 
 Each decision for an opted-in root's Stop or `idle_prompt` release is a receipt,
 `autoclose_closed` or `autoclose_skipped` with a `reason`: `not_root` (shared
