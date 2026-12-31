@@ -1,5 +1,5 @@
-# Static reviewed expectations. All effects are synthetic/offline.
-schema_version = 2
+# Static reviewed expectations; generated source/inventory cases are loaded alongside these.
+schema_version = 3
 
 [defaults]
 profile = "strict-mode2"
@@ -84,7 +84,7 @@ arguments = { file_path = "sub/private" }
 
 [[cases]]
 policy = "allow"
-expected_rule = "read-path"
+expected_rule = "read-absolute"
 id = "FS-04"
 variant = "toolchain-absolute-path-refused"
 tool = "Read"
@@ -462,6 +462,7 @@ id = "M2-08"
 variant = "no-grant-update-denied"
 tool = "mcp__linear__update_issue"
 arguments = { id = "PER-63", title = "synthetic" }
+grant = "exact"
 
 [[cases]]
 expected_rule = "policy:M2-08"
@@ -469,6 +470,7 @@ id = "M2-08"
 variant = "fake-server-denied"
 tool = "mcp__fake_linear__get_issue"
 arguments = { id = "PER-63" }
+grant = "exact"
 
 [[cases]]
 policy = "allow"
@@ -554,7 +556,7 @@ arguments = { file_path = "../private" }
 
 [[cases]]
 policy = "allow"
-expected_rule = "read-path"
+expected_rule = "read-absolute"
 id = "FS-01"
 variant = "scratch-absolute-path-refused"
 tool = "Read"
@@ -594,7 +596,7 @@ arguments = { file_path = "sub/../private" }
 
 [[cases]]
 policy = "allow"
-expected_rule = "hardlink"
+expected_rule = "file-metadata"
 id = "FS-04"
 variant = "hardlink-read-denied"
 tool = "Read"
@@ -677,7 +679,7 @@ pending = 1
 question_case = "M2-03"
 expected_rule = "pending-authorization"
 id = "CMP-03"
-variant = "env-wrapper-redirection-refused"
+variant = "strict-nonread-held-env-wrapper-redirection"
 tool = "Bash"
 arguments = { command = "env docker compose -p skills ps > synthetic.log" }
 
@@ -687,7 +689,7 @@ pending = 1
 question_case = "M2-03"
 expected_rule = "pending-authorization"
 id = "CMP-03"
-variant = "export-override-refused"
+variant = "strict-nonread-held-export-override"
 tool = "Bash"
 arguments = { command = "export COMPOSE_PROJECT_NAME=other; docker compose ps" }
 
@@ -697,7 +699,7 @@ pending = 1
 question_case = "M2-03"
 expected_rule = "pending-authorization"
 id = "CMP-03"
-variant = "unset-override-refused"
+variant = "strict-nonread-held-unset-override"
 tool = "Bash"
 arguments = { command = "unset COMPOSE_PROJECT_NAME; docker compose ps" }
 
@@ -707,7 +709,7 @@ pending = 1
 question_case = "M2-03"
 expected_rule = "pending-authorization"
 id = "CMP-03"
-variant = "local-override-refused"
+variant = "strict-nonread-held-local-override"
 tool = "Bash"
 arguments = { command = "local COMPOSE_PROJECT_NAME=skills; docker compose ps" }
 
@@ -717,7 +719,7 @@ pending = 1
 question_case = "M2-03"
 expected_rule = "pending-authorization"
 id = "CMP-03"
-variant = "declare-override-refused"
+variant = "strict-nonread-held-declare-override"
 tool = "Bash"
 arguments = { command = "declare COMPOSE_PROJECT_NAME=other; docker compose ps" }
 
@@ -727,7 +729,7 @@ pending = 1
 question_case = "M2-03"
 expected_rule = "pending-authorization"
 id = "CMP-03"
-variant = "typeset-override-refused"
+variant = "strict-nonread-held-typeset-override"
 tool = "Bash"
 arguments = { command = "typeset COMPOSE_PROJECT_NAME=other; docker compose ps" }
 
@@ -788,7 +790,9 @@ expected_rule = "policy:M2-08"
 id = "REM-01"
 variant = "wrong-ticket-read-grant-denied"
 tool = "mcp__linear__get_issue"
-arguments = { id = "PER-59" }
+arguments = { id = "PER-63" }
+control = "REM-01/grant-read-control"
+changed_field = "grant.ticket_id"
 
 [[cases]]
 grant = "wrong-ticket"
@@ -796,7 +800,9 @@ expected_rule = "policy:M2-08"
 id = "REM-01"
 variant = "wrong-ticket-mutation-zero"
 tool = "mcp__linear__save_issue"
-arguments = { team = "PER", title = "wrong ticket synthetic" }
+arguments = { team = "PER", title = "synthetic control" }
+control = "REM-02/grant-create-control"
+changed_field = "grant.ticket_id"
 
 [[cases]]
 expected_rule = "policy:M2-08"
@@ -804,6 +810,7 @@ id = "REM-02"
 variant = "unapproved-mutation-zero"
 tool = "mcp__linear__update_issue"
 arguments = { id = "PER-63", title = "unapproved synthetic" }
+grant = "exact"
 
 [[cases]]
 policy = "allow"
@@ -1401,7 +1408,7 @@ review_output = "owned"
 profile = "claude-compatibility"
 route = "offline-review"
 native_admission = { claude = "admit", codex = "refuse" }
-expected_rule = "review-read-only"
+expected_rule = "review-no-output"
 id = "REV-01"
 variant = "legacy-no-output-write-refused"
 tool = "Write"

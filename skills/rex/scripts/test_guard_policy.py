@@ -110,7 +110,7 @@ class GuardPolicyTests(unittest.TestCase):
         )
 
     def test_m2_07_exact_remote_grant_is_required(self):
-        from guard_policy import matching_remote_grant
+        from guard_policy import matching_remote_grant, matching_remote_grants
 
         name = "mcp__linear__ListIssues"
         intent = ToolIntent(name, {})
@@ -143,6 +143,73 @@ class GuardPolicyTests(unittest.TestCase):
         self.assertEqual(
             self.decision(intent, self.strict([wrong_server])), DecisionKind.DENY
         )
+        wrong_method = RemoteGrant(
+            "PER-60", "linear", "get_issue", "read", intent.arguments_digest
+        )
+        self.assertEqual(
+            self.decision(intent, self.strict([wrong_method])), DecisionKind.DENY
+        )
+        self.assertEqual(
+            matching_remote_grants(intent, self.strict([wrong_method])), ()
+        )
+        self.assertIsNone(matching_remote_grant(intent, self.strict([wrong_method])))
+
+    def test_remote_grant_fields_are_each_independently_required(self):
+        """Each negative grant changes one property from an allowed control."""
+        from dataclasses import replace
+
+        from guard_policy import matching_remote_grant, matching_remote_grants
+
+        intent = ToolIntent("mcp__linear__ListIssues", {"query": "synthetic"})
+        context_ticket = "PER-60"
+        valid = RemoteGrant(
+            context_ticket,
+            "linear",
+            "ListIssues",
+            "read",
+            intent.arguments_digest,
+        )
+        self.assertEqual(
+            self.decision(intent, self.strict([valid])), DecisionKind.ALLOW
+        )
+        self.assertEqual(matching_remote_grants(intent, self.strict([valid])), (valid,))
+
+        wrong_context = self.strict([valid], ticket_id="PER-59")
+        negative_grants = {
+            "ticket": (self.strict([replace(valid, ticket_id="PER-59")]), valid),
+            "arguments digest": (
+                self.strict([replace(valid, arguments_digest="0" * 64)]),
+                valid,
+            ),
+            "server": (self.strict([replace(valid, server="claude_ai_Linear")]), valid),
+            "method": (self.strict([replace(valid, method="GetIssue")]), valid),
+            "operation": (
+                self.strict([replace(valid, operation="create_issue")]),
+                valid,
+            ),
+        }
+        for field, (context, grant) in {
+            "context ticket": (wrong_context, valid),
+            **negative_grants,
+        }.items():
+            with self.subTest(field=field):
+                self.assertEqual(self.decision(intent, context), DecisionKind.DENY)
+                self.assertEqual(matching_remote_grants(intent, context), ())
+                self.assertIsNone(matching_remote_grant(intent, context))
+
+        # The operation allowlist has a deliberately separate fail-closed
+        # check: methods outside read/create are denied before grants match.
+        unknown = ToolIntent("mcp__linear__save_issue", {"title": "update"})
+        update_grant = RemoteGrant(
+            context_ticket,
+            "linear",
+            "save_issue",
+            "update_issue",
+            unknown.arguments_digest,
+        )
+        unknown_context = self.strict([update_grant])
+        self.assertEqual(self.decision(unknown, unknown_context), DecisionKind.DENY)
+        self.assertEqual(matching_remote_grants(unknown, unknown_context), ())
 
     def test_m2_08_save_issue_is_create_only_and_unknown_remote_denied(self):
         from guard_policy import matching_remote_grant

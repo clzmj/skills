@@ -27,6 +27,13 @@ class SchemaTests(unittest.TestCase):
             "expected_rule",
             "config",
             "native_shape",
+            "review_output",
+            "review_guard",
+            "review_position",
+            "broker_scope",
+            "authority",
+            "read_fixture",
+            "review_fixture",
         ):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 replay.schema.parse_case(
@@ -68,7 +75,7 @@ class SchemaTests(unittest.TestCase):
     def test_document_and_default_unknown_keys_and_duplicates_are_refused(self):
         source = replay.CORPUS.read_text()
         for text in (
-            source.replace("schema_version = 2", "schema_version = 99", 1),
+            source.replace("schema_version = 3", "schema_version = 99", 1),
             source.replace("[defaults]", "[defaults]\nunknown = 'value'", 1),
             "unknown = true\n" + source,
             source
