@@ -290,13 +290,19 @@ record, and `ticket_guard.py` restricts it:
 - `Monitor` and `PowerShell` ask for permission, and so does `Bash` unless
   `ticket_guard.read_only` recognises every command in it: a shell command can
   write files, so approve only commands that change nothing. Recognised commands
-  get no decision, so your permission mode applies. **In `bypassPermissions` mode
-  no `Bash` command gets a decision, because a hook's ask would still prompt: an
-  unrecognised command can then run without a prompt and may change files.**
+  get no decision, so your permission mode applies. **In `bypassPermissions` mode,
+  `Bash` gets no decision only when its fields are recognised and
+  `dangerouslyDisableSandbox` is absent or `false`. An unrecognised command can
+  then run without a prompt and may change files. Calls with
+  `dangerouslyDisableSandbox: true` or unknown fields such as `allowed_domains`,
+  `shell`, `args` or `env` still ask, even in bypass mode.** Standard Claude Bash
+  metadata (`description`, `timeout`, `run_in_background`) does not affect
+  classification.
   Recognised commands are a fixed list of read
   utilities and of `git`, `gh` and `glab` subcommands, joined by `|`, `&&`, `||`
-  or `;`. Redirections (except `2>/dev/null`), substitutions, `$`, globs,
-  backslashes outside single quotes and newlines all ask. Two limits:
+  or `;`. Outside that bypass exception, redirections (except `2>/dev/null`),
+  substitutions, `$`, globs, backslashes outside single quotes and newlines all
+  ask. Two limits:
   - An allowed git read can run programs that the repository's config names:
     `core.fsmonitor` on `status`, `diff.external` or textconv on `diff`, `log -p`
     and `show`. `git -C` extends this to any directory.
