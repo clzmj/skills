@@ -1375,10 +1375,19 @@ class _Restore:
                 present |= set(_leaves(top, name))
         with self._noting(" and ".join(ANY_DEPTH)):
             present |= set(_instructions(top))
-        # Only that very file: a mention such as @app must not remove a directory.
+        # Only that very file, or a link in place of a directory above it, which would
+        # lead to one: a mention such as @app must not remove a directory or its files.
         for name in self.checkout.missing:
             with self._noting(name):
-                present |= {path for path in _leaves(top, name) if path == name}
+                present |= {
+                    path
+                    for path in _leaves(top, name)
+                    if path == name
+                    or (
+                        name.startswith(f"{path}/")
+                        and os.path.islink(os.path.join(self.checkout.root, path))
+                    )
+                }
         return recorded, present
 
     def _note_pending(self, top: int) -> None:

@@ -1319,6 +1319,31 @@ class ProtectedFileTests(Folder):
         self.assertEqual((self.worktree / "types").read_text(), "code")
         self.assertEqual((self.worktree / "ordinary").read_text(), "work in progress")
 
+    def test_an_import_target_created_through_a_linked_parent_is_removed(self):
+        outside = self.home / "outside"
+        for folder, link in ((self.worktree / "other", "other"), (outside, outside)):
+            with self.subTest(link=link):
+                (self.worktree / "CLAUDE.md").write_text("@docs/later.md\n")
+                self.relaunch()
+                folder.mkdir()
+                (folder / "later.md").write_text("planted")
+                (self.worktree / "docs").symlink_to(link)
+                self.assertIn("removed docs", self.restore())
+                self.assertFalse((self.worktree / "docs").is_symlink())
+                self.assertFalse((self.worktree / "docs/later.md").exists())
+                self.assertEqual(self.reverted(), ["docs"])
+                # Only the link goes: what it pointed at is not the import.
+                self.assertEqual((folder / "later.md").read_text(), "planted")
+
+    def test_an_import_target_created_in_a_new_directory_is_removed(self):
+        (self.worktree / "CLAUDE.md").write_text("@docs/later.md\n")
+        self.relaunch()
+        (self.worktree / "docs").mkdir()
+        (self.worktree / "docs/later.md").write_text("planted")
+        self.assertIn("removed docs/later.md", self.restore())
+        self.assertFalse((self.worktree / "docs/later.md").exists())
+        self.assertEqual(self.reverted(), ["docs/later.md"])
+
     def test_a_committed_import_target_is_kept_and_flagged(self):
         (self.worktree / "CLAUDE.md").write_text("@later.md\n")
         self.relaunch()
