@@ -1,0 +1,46 @@
+{
+  "app_server_schema": {
+    "captured": true,
+    "file_count": 335,
+    "output_location": "temporary directory under /private/tmp",
+    "protocol_generations": [
+      "v1",
+      "v2"
+    ],
+    "source_sha256": "60887313a21f3e3dae3f9c5b19c07edbf8ee23c92be6122c3429f5d407bcbfbe"
+  },
+  "capture_scope": "version/help/schema introspection only; no model turns",
+  "captured_at": "2026-12-31T04:55:19+00:00",
+  "format": "rex-native-runtime-evidence/v1",
+  "qualification": {
+    "requirements": {
+      "active_and_waiting_over_10m_heartbeat": "not_run",
+      "cleanup": "not_run",
+      "client_and_serving_daemon_provenance": "not_run",
+      "effective_cap01_cap02_cap03_and_multi_agent_v2": "not_run",
+      "explicit_authorized_own_ticket_host_control": "not_run",
+      "mac_split_smoke": "not_run",
+      "native_handshake_and_barriers_exec_and_daemon": "not_run",
+      "receiver_dedup_needs_input_process_alive": "not_run",
+      "scoped_linear_read_write_fake_canary_and_counters": "not_run"
+    },
+    "status": "not_run"
+  },
+  "route_authorization": "none",
+  "tools": {
+    "claude": {
+      "available": true,
+      "help_exit_code": 0,
+      "help_source_sha256": "aa0fc2f350c9afb2b6d23005dfa6ade493f329841106b2cbf6ad7d2414b10c2e",
+      "version": "2.1.358 (Claude Code)",
+      "version_source_sha256": "b030b88fc2349bfed25846a69e4cece0ee5f38cab70833b117fb50db57aff89f"
+    },
+    "codex": {
+      "available": true,
+      "help_exit_code": 0,
+      "help_source_sha256": "7776a6484a420a24978f7c185f5fc2f585f1ffda62ba83d527983595adb67006",
+      "version": "codex-cli 0.180.0",
+      "version_source_sha256": "a3e21c84260e726ce8c7f8cdade800ed91dae3c0a71377615131121cb2c392be"
+    }
+  }
+}

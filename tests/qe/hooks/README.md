@@ -27,3 +27,18 @@ counts. `test_provider_events.py` consumes every case. No credentials or externa
 provider calls are needed. Do not rename it as a Claude/Codex current-version
 recording: native serving builds, route and authenticated provenance remain
 required separately. Preserve the historical fixtures above unchanged.
+
+## PER-62 native continuation evidence
+
+`native-runtime-observations-v1.json` records installed Mac versions/help and
+schema hashes. `native-codex-readonly-v1.json` records a current serving-daemon
+version and account-limit snapshot through read-only RPC (no thread/turn), with
+identity/credits/paths omitted. `recorded-native-envelopes-v1.json` is a
+hash-checked projection from the existing historical P9/P13 recordings. It does
+not claim current-version native enforcement.
+
+LIM-02 in `runtime-limits-v1.json` now consumes the actual Codex snapshot.
+Exhaustion, missing fields and malformed/error controls remain synthetic and
+labeled. Native route/model scope and Claude quota evidence are still separate
+host gates. Regeneration, exact host setup/commands and qualification steps are
+in `docs/agents/runtime-qualification.md`; none of these receipts enables a mode.

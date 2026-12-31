@@ -1,0 +1,41 @@
+{
+  "schema": "rex.recorded-native-envelopes.v1",
+  "scope": "historical recorded hook envelope projection; no content/identity/usage reconstruction",
+  "version_evidence": "docs/qe/question-delivery-evidence.md V1 2026-11-16",
+  "current_serving_qualification": false,
+  "sources": [
+    {
+      "provider": "codex",
+      "recording_version_from_evidence_doc": "0.167.2",
+      "source": "tests/qe/hooks/codex-p9.jsonl",
+      "source_sha256": "196efe478b00504657bf8c19f19f51d44b8643649591031556f5c51b8ee8f169",
+      "events": [
+        {
+          "hook_event_name": "PreToolUse",
+          "tool_name": "request_user_input_async"
+        },
+        {
+          "hook_event_name": "PostToolUse",
+          "tool_name": "request_user_input_async"
+        }
+      ]
+    },
+    {
+      "provider": "claude",
+      "recording_version_from_evidence_doc": "2.1.325",
+      "source": "tests/qe/hooks/claude-p13.jsonl",
+      "source_sha256": "fa29c832a726db706531a19f04a78097560dcbf80101fce1e5a067477efbb8bc",
+      "events": [
+        {
+          "hook_event_name": "SubagentStart"
+        },
+        {
+          "hook_event_name": "Stop"
+        },
+        {
+          "hook_event_name": "SubagentStop"
+        }
+      ]
+    }
+  ]
+}
