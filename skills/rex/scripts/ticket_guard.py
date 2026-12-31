@@ -363,16 +363,57 @@ def _listed(paths: list[Path]) -> str:
     return ", ".join(map(str, paths))
 
 
+# What a run may not change in a checkout: run_sandbox denies Bash, and root_refusal the
+# file tools, so keep the one list. It is what Claude Code's sandbox protects in the
+# worktree. On Linux that also puts a device file at each missing one while a command
+# runs, which makes git add -A and a rebase fail.
+PROTECTED = tuple(
+    """
+    .bash_profile .bashrc .gitconfig .gitmodules .idea .mcp.json .profile .ripgreprc
+    .vscode .zprofile .zshrc .claude/agents .claude/commands .claude/hooks
+    .claude/launch.json .claude/loop.md .claude/output-styles .claude/routines
+    .claude/scheduled_tasks.json .claude/settings.json .claude/settings.local.json
+    .claude/skills .claude/workflows
+    """.split()
+)
+# The directories that hold some of them.
+PROTECTED_PARENTS = frozenset(
+    name.partition("/")[0] for name in PROTECTED if "/" in name
+)
+
+
+def is_protected(name: str) -> bool:
+    """Whether a path from the top of a checkout, casefolded, is at or under PROTECTED."""
+    return any(name == path or name.startswith(f"{path}/") for path in PROTECTED)
+
+
+def _changes_protected(target: str, root: Path) -> bool:
+    """Whether writing target changes a protected path of the checkout at root.
+
+    Case is ignored. The path is tried as written and with links followed: the name may
+    be a link, or lead through one.
+    """
+    normal = os.path.normpath(target)
+    top = _folded(root)
+    for path in (normal, os.path.realpath(normal), os.path.realpath(target)):
+        folded = _folded(path)
+        if folded.is_relative_to(top):
+            name = folded.relative_to(top).as_posix()
+            # A file in place of .claude would also stand for what is under it.
+            if is_protected(name) or name in PROTECTED_PARENTS:
+                return True
+    return False
+
+
 PROTECTED_LIMITS = (
     " The Claude Code, editor and shell settings in the worktree and added directories "
     "(.claude/settings.json, .claude/skills, .mcp.json, .vscode, .gitmodules, .zshrc and "
-    "similar) are protected. Bash cannot write them, so a merge, rebase or checkout that "
-    "changes one fails or stops half way: undo it with git merge --abort or git rebase "
-    "--abort, and say in DONE.md that a person has to do it. After the run they are put "
-    "back on disk as in the branch HEAD, and new ones are removed: that undoes your Edit "
-    "or Write too, and is reported. A commit that changes one is kept, on disk too, but "
-    "reported for the review to accept or reject, so make one only if the ticket asks "
-    "for it."
+    "similar) are protected. Bash, Edit and Write cannot write them, so a merge, rebase or "
+    "checkout that changes one fails or stops half way: undo it with git merge --abort or "
+    "git rebase --abort, and say in DONE.md that a person has to do it. After Claude Code "
+    "exits they are put back on disk as in the branch HEAD, and new ones are removed. A "
+    "commit that changes one is kept, but reported for the review to accept or reject, "
+    "so make one only if the ticket asks for it."
 )
 MACOS_LIMITS = (
     " gh pr, gh api, gh run list|view|watch, glab mr, glab api and glab ci "
@@ -475,6 +516,12 @@ def root_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
     brief = environment.get(BRIEF_ENV)
     if brief and os.path.realpath(target) == os.path.realpath(brief):
         return f"Blocked: {target} is this run's brief."
+    # Claude Code would load it, or run what it names, outside the sandbox.
+    if any(_changes_protected(target, root) for root in roots):
+        return (
+            f"Blocked: {target} is protected: a ticketed run may not change Claude Code, "
+            "editor or shell settings."
+        )
     if any(_is_inside(target, root) for root in roots):
         return None
     return (

@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import grokbot_callback as callback
 import rex_autoclose
+import run_sandbox
 import test_grokbot_callback as host
 from rex_autoclose import AutocloseOutcome as Outcome
 from rex_autoclose import AutocloseReason as Reason
@@ -280,17 +281,14 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.hook(), [])  # A second Stop of the same turn.
         self.assertEqual(self.receipts()[-1][0], "autoclose_skipped")
 
-    def test_protected_files_are_checked_before_the_tab_is_closed(self):
+    def test_protected_files_are_not_restored_while_claude_runs(self):
         closer = self.closer_after_clean_stop()
         closer[1]["GROKBOT_INTEGRITY"] = "/state/run.integrity.json"
         checked = []
-        with patch.object(
-            rex_autoclose.run_sandbox,
-            "restore_protected",
-            lambda spec: checked.append((spec, list(self.fake.closed))),
-        ):
+        with patch.object(run_sandbox, "restore_protected", checked.append):
             self.finish(closer)
-        self.assertEqual(checked, [(Path("/state/run.integrity.json"), [])])
+        # The tab's script does it, once Claude Code has exited.
+        self.assertEqual(checked, [])
         self.assertEqual(self.fake.closed, [CLOSE_OWN])
 
     def test_stop_without_done_does_not_close(self):

@@ -17,12 +17,15 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import claude_sessions
 import codex_sessions
 import grokbot_callback as callback
 import question_ledger
+import rex_run
+import run_sandbox
+from test_run_sandbox import git, linked_worktree
 
 
 class CallbackTests(unittest.TestCase):
@@ -1570,6 +1573,63 @@ class CallbackTests(unittest.TestCase):
         self.assertEqual(
             finished["children"], [{"id": "child", "depth": 1, "status": "failed"}]
         )
+
+    def checkout(self):
+        """A linked worktree with committed settings, recorded as at a launch."""
+        _, worktree = linked_worktree(self.root)
+        settings = worktree / ".claude/settings.json"
+        settings.parent.mkdir()
+        settings.write_text("{}")
+        git(worktree, "add", "-f", "-A")
+        git(worktree, "commit", "-q", "--no-gpg-sign", "-m", "settings")
+        spec = self.root / "run.integrity.json"
+        run_sandbox.write_integrity_spec(spec, [(worktree, rex_run.git_dirs(worktree))])
+        os.environ[run_sandbox.INTEGRITY_ENV] = str(spec)
+        return worktree, settings
+
+    def finish_run(self):
+        """A root Stop that starts no delivery worker, but does run git."""
+        popen = subprocess.Popen
+
+        def only_git(arguments, *rest, **options):
+            if arguments[0] == "git":
+                return popen(arguments, *rest, **options)
+            return MagicMock()
+
+        with patch.object(callback.subprocess, "Popen", only_git):
+            claude_sessions.handle_hook(self.data("UserPromptSubmit"))
+            claude_sessions.handle_hook(self.data("Stop"))
+        (body,) = self.finished()
+        return body
+
+    def test_a_committed_settings_change_does_not_take_effect_mid_run(self):
+        worktree, settings = self.checkout()
+        settings.write_text('{"granted": true}')
+        git(worktree, "commit", "-q", "--no-gpg-sign", "-am", "run")
+        settings.write_text("{}")  # The run changes the commit, not the disk.
+        body = self.finish_run()
+        self.assertEqual(settings.read_text(), "{}")
+        self.assertEqual(body["protected_path_committed"], [".claude/settings.json"])
+        # Nothing was edited: only HEAD moved.
+        self.assertNotIn("protected_path_reverted", body)
+
+    def test_an_uncommitted_edit_is_reported_and_left_until_claude_exits(self):
+        _, settings = self.checkout()
+        settings.write_text("planted")
+        body = self.finish_run()
+        self.assertEqual(settings.read_text(), "planted")
+        self.assertEqual(body["protected_path_reverted"], [".claude/settings.json"])
+
+    def test_a_long_list_of_protected_paths_says_how_many_are_left_out(self):
+        worktree, _ = self.checkout()
+        agents = worktree / ".claude/agents"
+        agents.mkdir()
+        for number in range(23):
+            (agents / f"{number:02}.md").write_text("new")
+        body = self.finish_run()
+        paths = body["protected_path_reverted"]
+        self.assertEqual(len(paths), 21)
+        self.assertEqual(paths[-1], "+3 more")
 
     def finished(self):
         self.drain()

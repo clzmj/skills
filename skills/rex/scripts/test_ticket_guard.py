@@ -1239,6 +1239,32 @@ class WriteRootTests(FileToolCase):
                 target = self.output / target
                 self.assertFalse(self.denied("Write", target, **self.session))
 
+    def test_protected_files_are_denied(self):
+        # Claude Code loads them, and runs what a hook there names, outside the sandbox.
+        (self.output / "linked").symlink_to(self.output / ".claude")
+        (self.output / ".mcp.json").symlink_to("plain.json")
+        names = (
+            ".claude/hooks/check.sh",
+            ".claude/settings.json",
+            ".claude/settings.local.json",
+            ".claude/skills/a/SKILL.md",
+            ".Claude/Hooks/x",
+            ".mcp.json",
+            ".claude",
+            "linked/hooks/x",
+            "sub/../.zshrc",
+        )
+        for tool in self.TOOLS:
+            for root in (self.output, self.added):
+                for name in names[:7] if root == self.added else names:
+                    with self.subTest(tool=tool, root=root, name=name):
+                        target = f"{root}/{name}"
+                        self.assertTrue(self.denied(tool, target, **self.session))
+            for name in (".claude/notes.md", "src/.mcp.json.md", "CLAUDE.md"):
+                with self.subTest(tool=tool, name=name):
+                    target = self.output / name
+                    self.assertFalse(self.denied(tool, target, **self.session))
+
     def test_the_brief_copy_is_denied(self):
         brief = self.output / "rex-run-brief.md"
         self.session["GROKBOT_BRIEF"] = str(brief)
@@ -1410,7 +1436,9 @@ class CallbackTicketTests(Sandbox):
             patch.object(
                 callback.run_sandbox, "committed_protected_paths", return_value=[]
             ),
-            patch.object(callback.run_sandbox, "restore_protected", return_value=[]),
+            patch.object(
+                callback.run_sandbox, "pending_restore", return_value=([], [])
+            ),
         ):
             body = self.finish()
         self.assertEqual(body["origin_main_moved"], ["/work"])
@@ -1419,7 +1447,7 @@ class CallbackTicketTests(Sandbox):
         # An ordinary fetch moves it, so this alone does not hold Done back.
         self.assertEqual(body["suggested_status"], "Done")
 
-    def test_the_finish_restores_and_a_failed_restore_is_never_done(self):
+    def test_the_finish_only_reports_and_a_failed_check_is_never_done(self):
         write_record(self.home)
         self.leave("DONE.md")
         spec = self.home / "run.integrity.json"
@@ -1432,7 +1460,8 @@ class CallbackTicketTests(Sandbox):
         ):
             planted.write_text("planted")
             body = self.finish(session="a")
-            self.assertFalse(planted.exists())
+            self.assertEqual(planted.read_text(), "planted")
+            self.assertEqual(body["protected_path_reverted"], [".mcp.json"])
             self.assert_suggested(body, "In Progress", reason=True)
             self.assertNotIn("protected_restore_failed", body)
             self.worktree.rename(self.home / "moved")

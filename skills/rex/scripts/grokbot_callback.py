@@ -380,6 +380,17 @@ PROTECTED_FIELDS = (
 )
 
 
+MAX_LISTED_PATHS = 20
+
+
+def listed_paths(paths: list[str]) -> list[str]:
+    """A run's paths for the payload, saying how many were left out."""
+    listed = [redact(path[:200]).text for path in paths[:MAX_LISTED_PATHS]]
+    if (more := len(paths) - MAX_LISTED_PATHS) > 0:
+        listed.append(f"+{more} more")
+    return listed
+
+
 def private_fd(path: Path, flags: int) -> int:
     """Create privately regardless of umask; also tighten existing runtime files."""
     descriptor = os.open(path, flags | os.O_NOFOLLOW, 0o600)
@@ -1417,23 +1428,16 @@ def _notify(agent, data, members):
         spec = os.environ.get(run_sandbox.INTEGRITY_ENV)
         if spec and event == Event.RUN_FINISHED and not item["parent"]:
             if changed := run_sandbox.committed_protected_paths(Path(spec)):
-                envelope["protected_path_committed"] = [
-                    redact(path[:200]).text for path in changed[:20]
-                ]
-            # Also done when Claude Code exits, but that is too late to report here.
-            if failed := run_sandbox.restore_protected(Path(spec)):
-                envelope["protected_restore_failed"] = [
-                    redact(path[:200]).text for path in failed[:20]
-                ]
-            # After the restore, which adds to it.
-            if reverted := run_sandbox.reverted_protected_paths(Path(spec)):
-                envelope["protected_path_reverted"] = [
-                    redact(path[:200]).text for path in reverted[:20]
-                ]
+                envelope["protected_path_committed"] = listed_paths(changed)
+            # Claude Code is still running, so only report: the tab's script restores.
+            pending, failed = run_sandbox.pending_restore(Path(spec))
+            if failed:
+                envelope["protected_restore_failed"] = listed_paths(failed)
+            earlier = run_sandbox.reverted_protected_paths(Path(spec))
+            if reverted := sorted({*earlier, *pending}):
+                envelope["protected_path_reverted"] = listed_paths(reverted)
             if moved := run_sandbox.moved_origin_main(Path(spec)):
-                envelope["origin_main_moved"] = [
-                    redact(path[:200]).text for path in moved[:20]
-                ]
+                envelope["origin_main_moved"] = listed_paths(moved)
         # Inside the transaction: a failed spool write must roll back finished_turn so a later Stop can retry.
         # Cost: BEGIN IMMEDIATE holds the write lock across the fsync and Popen for every webhook event,
         # and concurrent hooks wait on it up to the 5 s sqlite timeout.

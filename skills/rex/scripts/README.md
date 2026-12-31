@@ -139,8 +139,9 @@ Two layers enforce the limits:
 - **File tools.** `ticket_guard.py` denies `Write`, `Edit`, `MultiEdit` and
   `NotebookEdit` outside the roots (symlinks and `..` resolved), and says which
   roots are allowed. It also denies `.git` inside the roots, where a planted hook
-  would run at the next `git push`. It reads the roots from `GROKBOT_WRITE_ROOTS`, a
-  JSON list.
+  would run at the next `git push`, and the [protected paths](#protected-files) at the
+  top of every root, scratch and run directory included. It reads the roots from
+  `GROKBOT_WRITE_ROOTS`, a JSON list.
 - **Bash and Monitor.** `run_sandbox.py` turns on Claude Code's sandbox through
   `--settings`. Besides the roots, commands may write only to a linked worktree's own
   git directory, the main repository's `objects`, `refs` and `logs`, and
@@ -159,8 +160,12 @@ each run downloads its own packages. Tools do not install or update themselves
 (`RUSTUP_AUTO_INSTALL=0`, `UV_PYTHON_DOWNLOADS=manual`, `GOTOOLCHAIN=local`,
 `HOMEBREW_NO_AUTO_UPDATE=1`); a global install fails.
 
-In the worktree and each `--add-dir`, Bash cannot write `.mcp.json`, `.vscode`,
-`.gitmodules`, shell files and most of `.claude` (`PROTECTED` in `run_sandbox.py`). On
+#### Protected files
+
+In the worktree and each `--add-dir`, neither Bash nor the file tools can write
+`.mcp.json`, `.vscode`, `.gitmodules`, shell files or most of `.claude` (one list,
+`PROTECTED` in `ticket_guard.py`). The file tools are refused by the path as written and
+with links followed, ignoring case. `CLAUDE.md` is not on the list. On
 Linux only files that exist at launch can be denied in an `--add-dir`; new ones are
 removed after the run. In the worktree the missing ones even appear as device files
 there while a command runs, so `rex-run` sets an excludes file (with
@@ -171,15 +176,20 @@ half way.
 **Only a commit changes a protected file for later sessions.** For the worktree and each
 `--add-dir`, `rex-run` records at launch the base commit (`git merge-base HEAD
 origin/main`, or the launch `HEAD` without an `origin/main`), the protected files of
-`HEAD`, any that are on disk but not tracked, and the commit of `origin/main`. After the
-run, outside the sandbox, it makes the tracked files match the branch's `HEAD`, puts the
-untracked ones back and removes any other protected file. A committed change is never
+`HEAD`, any that are on disk but not tracked, and the commit of `origin/main`. After
+Claude Code has exited, outside the sandbox, it makes the tracked files match the
+branch's `HEAD`, puts the untracked ones back and removes any other protected file.
+Nothing writes them while it runs, as it would load them, hooks included. A committed change is never
 reverted: a run's own commit of one stays on disk, and the next launch is
 [refused](#committed-protected-changes-stop-the-next-launch) until someone deals with
 it. If `HEAD` cannot be read or holds an unsafe path, the launch state is
-put back instead. This happens when the finish is reported, when Claude Code exits or
-the tab hangs up, and before the tab closes itself. A tab that is killed (`SIGKILL`, a
-reboot) before its finish is reported skips it.
+put back instead. Only the tab's script does this, when Claude Code exits, also on an
+interrupt or hangup. If the script is killed too (`SIGKILL`, a reboot), nothing is put
+back, and the next launch compares the disk as usual.
+
+When the finish is reported, Claude Code is still running, so the callback only reads:
+`run_finished` lists what will be undone and what could not be checked. Each list holds
+20 paths, then `+N more`.
 
 Uncommitted edits are undone in an `--add-dir` too, including ones you made before the
 launch. That is intended: a ticketed run never gets to change another repository's
@@ -191,8 +201,9 @@ The restore follows no link: one in place of `.claude` or of a protected path is
 removed, and the recorded files are put there. It gives back permissions that the run
 took away. If a path still cannot be restored, the others are, and:
 
-- `run_finished` lists it in `protected_restore_failed`, adds that to `status_reason`
-  and does not suggest `Done`. A failure that only happens later, at exit, is in the log.
+- `run_finished` lists a path it could not check in `protected_restore_failed`, adds
+  that to `status_reason` and does not suggest `Done`. A failure of the restore itself,
+  at exit, is in the log.
 - The directory is quarantined: `rex-run` refuses it, and any directory in or around
   it, in every mode with exit 16. Check it, then delete the
   `rex-run-quarantine-*.json` file that the refusal names. Nothing else lifts it.

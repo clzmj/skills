@@ -29,12 +29,15 @@ from typing import NotRequired, TypedDict
 import rex_client as rex
 from ticket_guard import (
     NO_TICKET_ENV,
+    PROTECTED,
+    PROTECTED_PARENTS,
     REVIEW_ENV,
     REVIEW_OUTPUT_ENV,
     RUN_DIR_ENV,
     WRITE_ROOTS_ENV,
     Refusal,
     TicketError,
+    is_protected,
     overlaps,
 )
 
@@ -43,21 +46,6 @@ MACOS = "darwin"
 TEMP = Path("/tmp")
 # With a longer one, Claude Code 2.1.358 gives commands the shared claude-<uid> instead.
 MAX_TEMP_LENGTH = 32
-# What Claude Code's sandbox protects in the worktree. On Linux it also puts a device file
-# at each missing one while a command runs, which makes git add -A and a rebase fail.
-PROTECTED = tuple(
-    """
-    .bash_profile .bashrc .gitconfig .gitmodules .idea .mcp.json .profile .ripgreprc
-    .vscode .zprofile .zshrc .claude/agents .claude/commands .claude/hooks
-    .claude/launch.json .claude/loop.md .claude/output-styles .claude/routines
-    .claude/scheduled_tasks.json .claude/settings.json .claude/settings.local.json
-    .claude/skills .claude/workflows
-    """.split()
-)
-# The directories that hold some of them.
-PROTECTED_PARENTS = frozenset(
-    name.partition("/")[0] for name in PROTECTED if "/" in name
-)
 # To open a directory, but not through a link.
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 QUARANTINE = "rex-run-quarantine-"
@@ -603,10 +591,6 @@ def _read_git(git: GitDirs, *arguments: str) -> bytes:
     ).stdout
 
 
-def _is_protected(name: str) -> bool:
-    return any(name == path or name.startswith(f"{path}/") for path in PROTECTED)
-
-
 def _tree(git: GitDirs, commit: str) -> Tree:
     """What a commit has at protected paths, or in place of a directory of them.
 
@@ -617,7 +601,7 @@ def _tree(git: GitDirs, commit: str) -> Tree:
         top, name = path[: len(git.prefix)], path[len(git.prefix) :]
         folded = name.casefold()
         if top.casefold() == git.prefix.casefold() and (
-            _is_protected(folded) or folded in PROTECTED_PARENTS
+            is_protected(folded) or folded in PROTECTED_PARENTS
         ):
             found[name] = entry
     return found
@@ -854,7 +838,7 @@ def _is_materialized(name: str, entry: str) -> bool:
     # git checkout refuses these names, but a run can commit them.
     if {"", ".", "..", ".git"} & set(name.casefold().split("/")):
         raise OSError(f"unsafe path in a commit: {name}")
-    return entry.split()[0] != GitMode.SUBMODULE and _is_protected(name)
+    return entry.split()[0] != GitMode.SUBMODULE and is_protected(name)
 
 
 def _mode(parent: int | None, name: str) -> int | None:
@@ -1001,7 +985,8 @@ class _Restore:
             return checkout.files
         return committed | own
 
-    def run(self) -> None:
+    def run(self, *, apply: bool = True) -> None:
+        """Restores, or with apply=False only notes in reverted what a restore would."""
         try:
             top = _open_directory(None, self.checkout.root)
         except FILE_ERRORS as error:
@@ -1009,11 +994,12 @@ class _Restore:
             self.failed.append(self.checkout.root)
             return
         try:
-            self._put_all(top)
+            (self._put_all if apply else self._note_pending)(top)
         finally:
             os.close(top)
 
-    def _put_all(self, top: int) -> None:
+    def _compared(self, top: int) -> tuple[dict[str, Entry], set[str]]:
+        """What is wanted at protected paths, and the paths that are on disk."""
         recorded = {
             name: Entry(GitMode(file.mode), b64decode(file.content))
             for name, file in self._wanted().items()
@@ -1022,6 +1008,24 @@ class _Restore:
         for name in PROTECTED:
             with self._noting(name):
                 present |= set(_leaves(top, name))
+        return recorded, present
+
+    def _note_pending(self, top: int) -> None:
+        recorded, present = self._compared(top)
+        for name in sorted(present | recorded.keys()):
+            with self._noting(name):
+                found = _on_disk(top, name) if name in present else None
+                wanted = recorded.get(name)
+                file = self.checkout.files.get(name)
+                launched = file and Entry(GitMode(file.mode), b64decode(file.content))
+                # As at launch: not an edit, only HEAD moved.
+                if found in (wanted, launched):
+                    continue
+                if not self._left_alone(top, name, present, wanted):
+                    self.reverted.append(self.shown + name)
+
+    def _put_all(self, top: int) -> None:
+        recorded, present = self._compared(top)
         # First, so that a link or file is gone where a directory has to be.
         for name in sorted(present - recorded.keys()):
             with self._noting(name):
@@ -1243,8 +1247,34 @@ def quarantined(state: Path, directories: Sequence[Path]) -> Path | None:
     return None
 
 
+def _restores(path: Path, saved: Path) -> list[_Restore]:
+    return [
+        _Restore(checkout, saved / str(index), main=index == 0)
+        for index, checkout in enumerate(_load_spec(path))
+    ]
+
+
+def pending_restore(path: Path) -> tuple[list[str], list[str]]:
+    """For the callback, while Claude Code is alive: writes nothing.
+
+    Returns what restore_protected will undo, and what could not be checked.
+    """
+    try:
+        restores = _restores(path, path.with_suffix(".saved"))
+        for restore in restores:
+            restore.run(apply=False)
+    except SPEC_ERRORS:
+        return [], [CHECK_FAILED]
+    return (
+        [name for r in restores for name in r.reverted],
+        [name for r in restores for name in r.failed],
+    )
+
+
 def restore_protected(path: Path) -> list[str]:
-    """After a run, outside the sandbox: PROTECTED files are made to match HEAD.
+    """PROTECTED files are made to match HEAD, outside the sandbox.
+
+    Only once Claude Code has exited: it would load what this writes, hooks included.
 
     A committed change stays; what was not committed is saved and undone, and kept for
     reverted_protected_paths. Returns the paths that could not be restored; their
@@ -1257,13 +1287,10 @@ def restore_protected(path: Path) -> list[str]:
     ]
     failed: list[str] = []
     try:
-        # The callback, the closer and the tab may all do this for the same checkout.
+        # Tabs that share a checkout may exit together.
         with path.with_name("rex-run-restore.lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            restores = [
-                _Restore(checkout, saved / str(index), main=index == 0)
-                for index, checkout in enumerate(_load_spec(path))
-            ]
+            restores = _restores(path, saved)
             for restore in restores:
                 restore.run()
                 lines += restore.lines
