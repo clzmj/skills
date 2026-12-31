@@ -1,6 +1,7 @@
 """Process-alive native-shaped stubs through real Unix/HTTP transports."""
 
 import json
+from contextlib import closing
 import os
 from pathlib import Path
 import stat
@@ -391,6 +392,74 @@ class NativeRuntimeTests(unittest.TestCase):
         self.assertIsNone(failures[0]["usage_limit"])
         self.assertIsNotNone(adapter.process.process.poll())
 
+    def test_one_second_sqlite_lock_does_not_drop_native_failure_callback(self):
+        run = spec(
+            "busy-failure",
+            "codex",
+            worktree=str(self.worktree),
+            artifact_roots=(str(self.root / "busy-failure"),),
+        )
+        plan = LaunchPlan(
+            run, "codex-app-server-stdio", None, None, "connection-busy", "offline"
+        )
+        adapter = CodexAppServerAdapter(
+            executable=str(self.stub),
+            env={**os.environ, "FIXTURE_MODE": "codex"},
+            prompt="brief",
+        )
+        runtime = NativeRuntime(
+            plan,
+            adapter,
+            self.client,
+            ticket_check=lambda _: True,
+            config_check=lambda _: True,
+            send=lambda *_: False,
+        )
+        polling = threading.Event()
+        fail_transport = threading.Event()
+
+        def failed_poll(_timeout):
+            polling.set()
+            self.assertTrue(fail_transport.wait(5))
+            raise RuntimeError("fixture transport EOF")
+
+        result = []
+
+        def execute():
+            try:
+                runtime.run(timeout=5)
+            except Exception as error:
+                result.append(error)
+
+        with patch.object(adapter, "poll", side_effect=failed_poll):
+            thread = threading.Thread(target=execute)
+            thread.start()
+            try:
+                self.assertTrue(polling.wait(5))
+                with closing(self.store._connect()) as blocker:
+                    blocker.execute("BEGIN IMMEDIATE")
+                    fail_transport.set()
+                    time.sleep(1.1)
+                    blocker.execute("COMMIT")
+            finally:
+                fail_transport.set()
+                thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(result), 1)
+        self.assertIsInstance(result[0], RuntimeError)
+        failures = [
+            json.loads(body)
+            for _, kind, body in self.store.pending_outbox()
+            if kind == "run_rejected" and json.loads(body).get("run_id") == run.run_id
+        ]
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0]["status"], "failed")
+        with closing(self.store._connect()) as db:
+            state = db.execute(
+                "SELECT state FROM runs WHERE run_id=?", (run.run_id,)
+            ).fetchone()[0]
+        self.assertEqual(state, "suspended")
+
     def test_slow_receiver_cannot_kill_or_block_native_output(self):
         run = spec(
             "one",
@@ -479,6 +548,7 @@ class NativeRuntimeTests(unittest.TestCase):
             )
             self.store.attach(plan)
             path = self.root / name / "request.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
             if not missing:
                 write_request(path, plan, "codex_review_read_only")
             args = [
@@ -525,6 +595,7 @@ class NativeRuntimeTests(unittest.TestCase):
                     worktree=str(self.worktree),
                     artifact_roots=(str(self.root / scenario),),
                 )
+
                 plan = LaunchPlan(
                     run,
                     "codex-app-server-stdio",
@@ -608,6 +679,173 @@ class NativeRuntimeTests(unittest.TestCase):
                 ]
                 self.assertEqual(len(terminal), 1)
                 self.assertEqual(terminal[0]["status"], status)
+
+    def test_duplicate_runner_cannot_reject_the_launch_owner(self):
+        from dataclasses import replace
+
+        run = spec(
+            "duplicate",
+            "codex",
+            mode="review",
+            worktree=str(self.worktree),
+            artifact_roots=(str(self.root / "duplicate"),),
+        )
+        run = replace(run, brief_ref=str(self.root / "brief.md"))
+        plan = LaunchPlan(
+            run, "codex-app-server-stdio", None, None, "connection-duplicate", "offline"
+        )
+        self.store.attach(plan)
+        request = self.root / "duplicate/request.json"
+        write_request(request, plan, "codex_review_read_only")
+        Path(run.brief_ref).write_text("offline brief")
+        Path(run.brief_ref).chmod(0o600)
+        self.store.claim_bootstrap(plan)
+        bound_identity = identity(run)
+        self.store.bind(run.run_id, bound_identity)
+        self.store.admit_turn(
+            bound_identity,
+            "startup-turn",
+            validate_ticket=lambda _: True,
+            validate_config=lambda _: True,
+        )
+        args = [
+            "--request",
+            str(request),
+            "--provider",
+            "codex",
+            "--guard-profile",
+            "codex_review_read_only",
+        ]
+        owner_entered = threading.Event()
+        release_owner = threading.Event()
+        owner_result = []
+        runtime_calls = [0]
+
+        def owner_run(runtime):
+            runtime_calls[0] += 1
+            if runtime_calls[0] > 1:
+                raise RuntimeError("duplicate startup failed")
+            owner_entered.set()
+            self.assertTrue(release_owner.wait(5))
+            runtime.store.mark_release_started(run, "startup-turn")
+            return "released"
+
+        with (
+            patch("native_runner.ResolverConfig.load", return_value=self.config),
+            patch("native_runner.guard_profiles.require_launch"),
+            patch("native_runner.validate_ticket", return_value=True),
+            patch("native_runner.validate_config", return_value=True),
+            patch("native_runner.NativeRuntime.run", owner_run),
+            patch("native_providers.CodexAppServerAdapter", return_value=Mock()),
+        ):
+            owner = threading.Thread(target=lambda: owner_result.append(main(args)))
+            owner.start()
+            try:
+                self.assertTrue(owner_entered.wait(5))
+                # The first runner owns the admitted startup while release is pending.
+                self.assertEqual(main(args), 1)
+                # Cleanup with the wrong immutable profile must not reject it either.
+                self.assertEqual(main([*args[:-1], "mechanical", "--cleanup"]), 1)
+                with closing(self.store._connect()) as db:
+                    state = db.execute(
+                        "SELECT state FROM runs WHERE run_id=?", (run.run_id,)
+                    ).fetchone()[0]
+                self.assertEqual(state, "admitted")
+            finally:
+                release_owner.set()
+                owner.join(5)
+        self.assertFalse(owner.is_alive())
+        self.assertEqual(owner_result, [0])
+        with closing(self.store._connect()) as db:
+            released = db.execute(
+                "SELECT release_started FROM runtime_bootstraps WHERE run_id=?",
+                (run.run_id,),
+            ).fetchone()[0]
+        self.assertEqual(released, 1)
+
+    def test_runner_waits_for_launcher_registration_before_taking_ownership(self):
+        from dataclasses import replace
+
+        run = replace(
+            spec("late-attach", "codex", mode="review"),
+            worktree=str(self.worktree),
+            brief_ref=str(self.root / "late-brief.md"),
+            artifact_roots=(str(self.root / "late-attach"),),
+        )
+        Path(run.artifact_roots[0]).mkdir(mode=0o700)
+        Path(run.brief_ref).write_text("offline brief")
+        Path(run.brief_ref).chmod(0o600)
+        plan = LaunchPlan(
+            run, "codex-app-server-stdio", None, None, "late-connection", "offline"
+        )
+        request = Path(run.artifact_roots[0]) / "request.json"
+
+        def publish_after_pane_start(*_args):
+            self.store.attach(plan)
+            write_request(request, plan, "codex_review_read_only")
+
+        with (
+            patch("native_runner.ResolverConfig.load", return_value=self.config),
+            patch(
+                "native_runner.guard_profiles.require_launch",
+                side_effect=publish_after_pane_start,
+            ),
+            patch("native_runner.validate_ticket", return_value=True),
+            patch("native_runner.validate_config", return_value=True),
+            patch("native_runner.NativeRuntime") as runtime,
+            patch("native_providers.CodexAppServerAdapter", return_value=Mock()),
+        ):
+            self.assertEqual(
+                main(
+                    [
+                        "--request",
+                        str(request),
+                        "--provider",
+                        "codex",
+                        "--guard-profile",
+                        "codex_review_read_only",
+                    ]
+                ),
+                0,
+            )
+        runtime.assert_called_once()
+        runtime.return_value.run.assert_called_once()
+
+    def test_cleanup_through_main_bypasses_refused_launch_gate_and_closes_owned_pane(
+        self,
+    ):
+        run = spec(
+            "gate-cleanup",
+            "codex",
+            mode="review",
+            worktree=str(self.worktree),
+            artifact_roots=(str(self.root / "gate-cleanup"),),
+        )
+        Path(run.artifact_roots[0]).mkdir(parents=True)
+        plan = LaunchPlan(
+            run, "codex-app-server-stdio", None, None, "connection-cleanup", "offline"
+        )
+        self.store.attach(plan)
+        args = [
+            "--request",
+            str(self.root / "gate-cleanup/request.json"),
+            "--provider",
+            "codex",
+            "--guard-profile",
+            "codex_review_read_only",
+        ]
+        with (
+            patch("native_runner.ResolverConfig.load", return_value=self.config),
+            patch("native_runner.read_request", side_effect=AssertionError("read")),
+        ):
+            self.assertEqual(main(args), 15)
+        with (
+            patch("native_runner.ResolverConfig.load", return_value=self.config),
+            patch("native_runner.discard_owned_record"),
+            patch("native_runner.close_owned_rex", return_value=True) as close,
+        ):
+            self.assertEqual(main([*args, "--cleanup"]), 0)
+            self.assertEqual(close.call_args.args[0].rex_block, run.rex_block)
 
     def test_wait_over_24_hours_keeps_lease_marks_bot_and_queues_answer_until_reverified(
         self,
@@ -723,6 +961,7 @@ class NativeRuntimeTests(unittest.TestCase):
             worktree=str(self.worktree),
             artifact_roots=(str(self.root / "gate-closed"),),
         )
+        Path(run.artifact_roots[0]).mkdir(parents=True)
         self.store.attach(
             LaunchPlan(
                 run, "codex-app-server-stdio", None, None, "connection-gate", "offline"

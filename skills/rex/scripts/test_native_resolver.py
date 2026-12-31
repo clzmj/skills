@@ -98,11 +98,9 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(call_once.call_count, 1)
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(
-            dir=str(Path("/tmp").resolve()), prefix="r"
-        )
+        self.temp = tempfile.TemporaryDirectory(prefix="r")
         self.addCleanup(self.temp.cleanup)
-        root = Path(self.temp.name)
+        root = Path(self.temp.name).resolve()
         self.store = ControllerStore(root / "state/bindings.sqlite")
         self.control, self.requester = "c" * 64, "r" * 64
         self.config = ResolverConfig(

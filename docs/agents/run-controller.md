@@ -28,6 +28,12 @@ binds it, commits the serialized turn, mounts the resolver channel, and only
 then releases native input. Failed pre-turn publication/initialization has a
 durable rejection outbox and separate owned bootstrap cleanup. If output/state
 cannot be persisted or protection is unknown, retain the pane for diagnosis.
+Each launch invocation holds an exclusive lock on its launch directory before
+preflight and through runner shutdown. A duplicate cannot reject the owner's
+bootstrap. `--cleanup` checks the immutable request and exact stored ownership
+without passing the native launch gate or acquiring model authority.
+If Rex starts the pane before registry attachment, an admitted route waits for
+that bounded launcher handoff and takes the lock before opening a provider.
 
 The resolver endpoint comes from the owner-only fixed installation reference
 `~/.config/agent-tooling/rex/resolver.json`. Controller and requester capabilities
@@ -99,16 +105,24 @@ renewal checks identity and closed status without expiring a waiting run merely
 because verified_at is over 24 hours old. A stale record is reported to the bot
 once for reverification. Native input waits unclaimed until the record is fresh.
 Missing/closed/invalid tickets and a dead lease end the run; a definite config
-violation still fences it. Reviews keep the pinned HEAD check; implement and
+violation still fences it. A waiting lease that lapses while the host sleeps is
+not dead: on wake the same live controller renews first, provided its exact
+binding has not been fenced or replaced. A missing controller cannot renew;
+another owner or expired active work cannot be revived. Reviews keep the pinned
+HEAD check; implement and
 mechanical runs may make their own commits. Fake-clock tests advance 720 seconds
 for both providers; the real periodic thread and concurrent halt are also tested.
 These tests do not claim ten-minute native host observations.
 
-SQLite contention has bounded backoff and a short busy timeout. Expensive ticket,
+SQLite contention has bounded backoff and a one-second busy timeout. DB-only
+failure and callback writes retry the entire rolled-back transaction, with at
+most three attempts and exponential backoff. Native effects, Rex close calls
+and network delivery are outside these retry boundaries. Expensive ticket,
 Git and config validation happens outside write transactions; identity/state are
 rechecked inside. Transient renewal contention retries while the committed lease
 is live and never revives a dead lease. Tests cover a >25-hour waiting run through
-the production native-answer queue, bot reverification, answer delivery and finish.
+the production native-answer queue, bot reverification, answer delivery and finish,
+plus a one-hour sleep gap followed by renewal and a native answer.
 
 ## Output, callback and cleanup
 

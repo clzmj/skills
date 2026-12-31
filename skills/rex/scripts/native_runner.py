@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 from dataclasses import asdict, replace
 import json
@@ -116,9 +117,44 @@ def reject_early_launch(args, reason: str) -> None:
         return  # No registered authority: no guessed recipient or block.
     store = ControllerStore(config.registry)
     try:
-        retry_busy(lambda: store.abort_bootstrap(plan.spec, reason))
+        store.abort_bootstrap(plan.spec, reason)
     except BindingError:
         pass  # Released/finished/already rejected state cannot be overwritten.
+
+
+def claim_launch(request: Path) -> int | None:
+    """Exclusively own this launch directory until the runner exits.
+
+    A duplicate process must not turn a transient local failure into a rejection
+    of the process that already owns startup. The controller-created directory
+    and request filename are also checked before placing the lock there.
+    """
+    if request.name != "request.json":
+        return None
+    try:
+        plan = registered_request(request, ResolverConfig.load())
+    except (OSError, ValueError, sqlite3.Error):
+        return None
+    if plan is None:
+        return None
+    parent = request.parent.absolute()
+    if parent.is_symlink() or parent.resolve() != parent:
+        raise PermissionError("launch request parent cannot be a symlink")
+    lock_path = parent / ".native-runner.lock"
+    descriptor = os.open(
+        lock_path,
+        os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
+        0o600,
+    )
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(descriptor)
+        return -1
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
 
 
 def ticket_observation(spec: RunSpec, *, fresh: bool = True):
@@ -650,8 +686,32 @@ def main(argv: list[str] | None = None) -> int:
         ],
     )
     args = parser.parse_args(argv)
+    launch_lock = None
+    if not args.cleanup:
+        try:
+            launch_lock = claim_launch(args.request)
+        except OSError:
+            print("native-runner stopped: launch ownership unavailable")
+            return 1
+        if launch_lock == -1:
+            print("native-runner stopped: launch is already owned")
+            return 1
     try:
-        guard_profiles.require_launch(args.provider, args.guard_profile)
+        if not args.cleanup:
+            guard_profiles.require_launch(args.provider, args.guard_profile)
+            # Rex can start this pane before the launcher has attached the
+            # allocated block to the registry. Wait for that handoff, then take
+            # exclusive ownership before reading the plan or opening a provider.
+            if launch_lock is None:
+                ownership_deadline = time.monotonic() + 10
+                while launch_lock is None and time.monotonic() < ownership_deadline:
+                    time.sleep(0.05)
+                    launch_lock = claim_launch(args.request)
+                    if launch_lock == -1:
+                        launch_lock = None
+                        raise BindingError("native launch is already owned")
+            if launch_lock is None:
+                raise BindingError("native launch lacks registered Rex ownership")
         # Rex allocates the pane before the immutable plan can name it. The
         # process holds here; no native process or model starts during bootstrap.
         deadline = time.monotonic() + 10
@@ -710,21 +770,26 @@ def main(argv: list[str] | None = None) -> int:
         runtime.run()
         return 0
     except guard_profiles.AdmissionRefused as error:
-        try:
-            reject_early_launch(args, "native route refused before release")
-        except (OSError, ValueError, RuntimeError, sqlite3.Error):
-            pass
+        if launch_lock is not None:
+            try:
+                reject_early_launch(args, "native route refused before release")
+            except (OSError, ValueError, RuntimeError, sqlite3.Error):
+                pass
         print(f"native-runner refused: {error}")
         return ticket_guard.Refusal.UNSUPPORTED_PROFILE
     except (OSError, ValueError, RuntimeError, TimeoutError, sqlite3.Error):
-        try:
-            reject_early_launch(args, "runner preflight/bootstrap failed")
-        except (OSError, ValueError, RuntimeError, sqlite3.Error):
-            pass
+        if launch_lock is not None:
+            try:
+                reject_early_launch(args, "runner preflight/bootstrap failed")
+            except (OSError, ValueError, RuntimeError, sqlite3.Error):
+                pass
         print(
             "native-runner stopped: native binding, transport or configuration failure"
         )
         return 1
+    finally:
+        if launch_lock is not None:
+            os.close(launch_lock)
 
 
 if __name__ == "__main__":
