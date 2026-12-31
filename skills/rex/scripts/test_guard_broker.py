@@ -306,6 +306,143 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(self.registry.pending_questions(run.run_id), ())
         self.assertEqual(self.registry.pending_outbox(), ())
 
+    def test_remote_reads_repeat_without_consuming_approval(self):
+        for provider in ("claude", "codex"):
+            with self.subTest(provider=provider):
+                intent = ToolIntent("mcp__linear__get_issue", {"id": "PER-60"})
+                read = RemoteGrant(
+                    "PER-60",
+                    "linear",
+                    "get_issue",
+                    "read",
+                    intent.arguments_digest,
+                    approval_id="read-capability",
+                )
+                _, native, broker = self.ready(provider, grants=(read,))
+                before = len(self.remote_calls)
+                for request_id in ("read", "read", "read-again"):
+                    self.assertEqual(
+                        broker.call(
+                            native,
+                            "turn",
+                            request_id,
+                            event(intent.tool_name, dict(intent.arguments)),
+                        ),
+                        {"ok": True},
+                    )
+                reopened = GuardBroker(
+                    BindingRegistry(self.registry.path),
+                    broker.scope,
+                    ticket_check=broker.ticket_check,
+                    config_check=broker.config_check,
+                    remote_gateway=broker.remote_gateway,
+                )
+                reopened.call(
+                    native,
+                    "turn",
+                    "read-after-restart",
+                    event(intent.tool_name, dict(intent.arguments)),
+                )
+                self.assertEqual(len(self.remote_calls) - before, 4)
+
+    def test_create_selects_fresh_grant_after_consumed_match(self):
+        for provider in ("claude", "codex"):
+            with self.subTest(provider=provider):
+                intent = ToolIntent(
+                    "mcp__linear__save_issue",
+                    {"team": "PER", "title": "ordered approvals"},
+                )
+                old = RemoteGrant(
+                    "PER-60",
+                    "linear",
+                    "save_issue",
+                    "create_issue",
+                    intent.arguments_digest,
+                    approval_id="used",
+                )
+                fresh = replace(old, approval_id="fresh")
+                _, native, broker = self.ready(provider, grants=(old, fresh))
+                before = len(self.remote_calls)
+                call = event(intent.tool_name, dict(intent.arguments))
+                broker.call(native, "turn", "first", call)
+                broker.call(native, "turn", "second", call)
+                self.denied(broker, native, call, "all-consumed")
+                self.assertEqual(len(self.remote_calls) - before, 2)
+
+    def test_concurrent_selection_skips_used_grant_without_reusing_fresh_one(self):
+        intent = ToolIntent(
+            "mcp__linear__save_issue",
+            {"team": "PER", "title": "racing ordered approvals"},
+        )
+        old = RemoteGrant(
+            "PER-60",
+            "linear",
+            "save_issue",
+            "create_issue",
+            intent.arguments_digest,
+            approval_id="used",
+        )
+        fresh = replace(old, approval_id="fresh")
+        _, native, broker = self.ready(grants=(old, fresh))
+        call = event(intent.tool_name, dict(intent.arguments))
+        broker.call(native, "turn", "consume-old", call)
+
+        def attempt(request_id):
+            try:
+                broker.call(native, "turn", request_id, call)
+                return "effect"
+            except BrokerDenied:
+                return "denied"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(attempt, ("left", "right")))
+        self.assertCountEqual(outcomes, ["effect", "denied"])
+        self.assertEqual(len(self.remote_calls), 2)
+
+    def test_payload_binding_failure_does_not_fall_through_to_a_fresh_grant(self):
+        old_intent = ToolIntent(
+            "mcp__linear__save_issue", {"team": "PER", "title": "original"}
+        )
+        old = RemoteGrant(
+            "PER-60",
+            "linear",
+            "save_issue",
+            "create_issue",
+            old_intent.arguments_digest,
+            approval_id="bound-id",
+        )
+        _, native, broker = self.ready(grants=(old,))
+        broker.call(
+            native,
+            "turn",
+            "original",
+            event(old_intent.tool_name, dict(old_intent.arguments)),
+        )
+        changed = ToolIntent(
+            old_intent.tool_name, {"team": "PER", "title": "different"}
+        )
+        invalid = replace(old, arguments_digest=changed.arguments_digest)
+        fresh = replace(invalid, approval_id="fresh-id")
+        retry = GuardBroker(
+            self.registry,
+            replace(broker.scope, remote_grants=(invalid, fresh)),
+            ticket_check=broker.ticket_check,
+            config_check=broker.config_check,
+            remote_gateway=broker.remote_gateway,
+        )
+        self.denied(
+            retry, native, event(changed.tool_name, dict(changed.arguments)), "bad-id"
+        )
+        self.assertEqual(len(self.remote_calls), 1)
+        retry.scope = replace(retry.scope, remote_grants=(fresh,))
+        retry.call(
+            native,
+            "turn",
+            "fresh-only",
+            event(changed.tool_name, dict(changed.arguments)),
+        )
+        self.assertEqual(len(self.remote_calls), 2)
+
     def test_single_use_remote_approval_rejects_replay_and_changed_payload(self):
         for provider in ("claude", "codex"):
             with self.subTest(provider=provider):

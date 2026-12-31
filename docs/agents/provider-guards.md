@@ -31,8 +31,9 @@ PER-62 must demonstrate native connection provenance and pre-turn admission
 separately for direct exec and daemon-backed routes. PER-56's approved write
 roots, scratch/cache, integrity reporting and quarantine are absent from this
 main base. Those protections are not replaced by a prefix filter or restoration.
-PER-57's later Compose profile must distinguish own-project operations from
-other-project operations. The initial profile refuses both Docker and Podman;
+PER-57's legacy Compose guard and layout, and PER-61's role/model policy, are now
+merged from main. A strict container profile still needs independently qualified
+own-project confinement. The initial strict profile refuses Docker and Podman;
 no container socket, push credentials or legacy unsandboxed exemptions are copied.
 
 ## Components and trust boundary
@@ -93,13 +94,13 @@ passes on the corrected controller/policy/broker implementation.
 | --- | --- | --- |
 | Lease renewal | A 300-second lease could strand an admitted turn or pending question. | Controller-only renew revalidates ticket/config and updates both lease records atomically. Broker calls renew active/waiting authority. Expired waiting can recover for a late answer; expired active work cannot revive. Native idle periods still need the PER-62 controller heartbeat. |
 | Legacy path | Malformed names became an allowed unknown tool; ASK encoded as deny. | Live guard and adapters share a tool-name validator; malformed intent denies before profile dispatch. Normalize/evaluate/encode tests compare legacy decisions with the live guard, including ASK and exact MCP semantics. |
-| Shell options | A recognized command could allow a custom shell, PATH/env override or future option. | Shared closed option validation disqualifies these calls. Only command plus an explicitly false sandbox-disable flag can qualify as read-only. Legacy bypass mode must ask for unmodeled options. |
+| Shell options | A recognized command could allow a custom shell, PATH/env override or future option. | Shared closed option validation disqualifies these calls. Standard Claude description/timeout/run_in_background metadata is ignored for classification; command and sandbox-disable controls still govern the decision. Legacy bypass mode must ask for unmodeled execution options. |
 | Pending intent | All shell questions with a case ID had the same payload. | Private state retains exact normalized tool/arguments/permission mode, digest and case ID. Reusing a request ID with different content rejects. Secret-shaped native content uses the native/manual route without persistence; protocol digests are not entropy-scanned. |
 | Missing tests | Config changes and conflicting environment were not exercised at these boundaries. | Both providers test changed/default-unqualified broker config, changes between preflight and effect, and actual conflicting task/ticket/requester/Rex variables. Authorized controls execute; wrong effects remain zero. |
-| Single-use approval | A create grant executed repeatedly, including retries. | Consumption commits separately before the gateway. Replay, different request IDs, races, restart and uncertain outcomes cannot repeat the attempt. Exact grant selection is shared with policy. |
+| Single-use approval | A create grant executed repeatedly, including retries. | Create consumption commits separately before the gateway. Reads reuse their scope without consumption. Creates select the first unconsumed exact match; replay, races, restart and uncertain outcomes cannot reuse a consumed approval. |
 | Provider/dead branch | Modules disagreed on provider/profile names; a legacy branch was unreachable. | Shared enums, canonical claude, input compatibility aliases, and no dead legacy branch. |
 
-A remote grant may carry an explicit controller-issued `approval_id`. Persist
+A create grant may carry an explicit controller-issued `approval_id`. Persist
 and reuse that ID across retries/restarts. A fresh, explicitly authorized ID
 permits one new attempt at the same payload; a consumed ID with changed payload
 still refuses. Grants without an ID conservatively use a payload-derived key
@@ -108,12 +109,31 @@ exactly-once remote success: cancellation/config drift/failure after consumption
 may require a new explicit approval, and a lost response never authorizes blind
 retry. The model cannot mint approval IDs through tool arguments.
 
-Waiting resolution is observation only. It cannot execute an effect, consume an
-approval, or answer an expired question without renewal. Renewal requires exact
-native authority and fresh ticket/config validation; retired/suspended/unknown
-authority remains fenced. The controller must renew before consuming a late
-human answer. Answers remain distinct from delivery acknowledgements and never
-execute an approved action automatically.
+Waiting resolution is observation only. It cannot execute an effect or consume
+an approval. Successful answers, turn completion, question registration and
+validated admission refresh both run and binding leases atomically. An exact
+late pending answer can be recorded without a prior heartbeat; it does not
+authorize work. The next turn still revalidates ticket/config before effects.
+Retired/suspended/unknown authority and expired active work remain fenced.
+Answers remain distinct from acknowledgements and never execute an action
+automatically. PER-62 still owns the idle controller heartbeat.
+
+## Confirm fix wave (ruling 956c0649)
+
+Merge commit `0c71c24` incorporates fetched main `b621ae4` without rewriting the
+branch. Conflict resolution retains both type-check inventories, launcher
+admission and main's layout/Compose behavior, and the full release allowlist.
+
+Real Claude-shaped hook subprocess tests cover standard Bash metadata in default
+and bypass modes. Ordinary reads pass again; `touch x` still asks in default
+mode and retains the PER-54 bypass exception. Unknown shell/argv/env/PATH/future
+fields remain disqualifying, including when mixed with standard metadata.
+
+Read grants do not consume the approval ledger. For creates, semantic matches
+retain controller order and each claim is atomic. Only typed `ApprovalConsumed`
+is skipped to try the next exact grant; payload, lease and authority errors
+abort rather than falling through to another grant. Concurrency still permits
+only as many attempts as there are explicit unconsumed create approvals.
 
 ## Acceptance dispositions
 

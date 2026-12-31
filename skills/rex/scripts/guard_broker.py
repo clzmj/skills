@@ -23,7 +23,13 @@ from pathlib import PurePosixPath
 import stat
 
 from guard_adapters import normalize_claude, normalize_codex
-from guard_binding import BindingRegistry, BoundRun, NativeIdentity, RunSpec
+from guard_binding import (
+    ApprovalConsumed,
+    BindingRegistry,
+    BoundRun,
+    NativeIdentity,
+    RunSpec,
+)
 from guard_policy import (
     DecisionKind,
     GuardDecision,
@@ -32,7 +38,7 @@ from guard_policy import (
     RemoteGrant,
     ToolIntent,
     evaluate,
-    matching_remote_grant,
+    matching_remote_grants,
 )
 import ticket_guard
 from question_redact import redact
@@ -255,35 +261,43 @@ class GuardBroker:
                 raise BrokerDenied("operation has no qualified broker handler")
 
             if intent.tool_name.startswith("mcp__") and self.remote_gateway:
-                # Persist consumption BEFORE entering the external effect. A
-                # handler timeout cannot roll back an approval and authorize a
-                # duplicate create. Request IDs are deliberately not grant IDs.
-                grant = matching_remote_grant(intent, context)
-                if grant is None:
+                # Read scopes are reusable. Creates persist consumption BEFORE
+                # the gateway; a timeout cannot authorize a duplicate create.
+                # Request IDs are deliberately not grant IDs.
+                grants = matching_remote_grants(intent, context)
+                if not grants:
                     raise BrokerDenied("no exact payload-bound approval")
-                key = json.dumps(
-                    [
-                        grant.ticket_id,
-                        grant.server,
-                        grant.method,
-                        grant.operation,
-                        grant.arguments_digest,
-                    ],
-                    separators=(",", ":"),
-                )
-                payload_digest = hashlib.sha256(key.encode()).hexdigest()
-                approval_id = (
-                    ("controller:" + grant.approval_id)
-                    if grant.approval_id
-                    else ("payload:" + payload_digest)
-                )
-                self.registry.consume_approval(
-                    identity,
-                    turn_id,
-                    approval_id,
-                    payload_digest,
-                    payload_digest,
-                )
+                if grants[0].operation == "create_issue":
+                    for grant in grants:
+                        key = json.dumps(
+                            [
+                                grant.ticket_id,
+                                grant.server,
+                                grant.method,
+                                grant.operation,
+                                grant.arguments_digest,
+                            ],
+                            separators=(",", ":"),
+                        )
+                        payload_digest = hashlib.sha256(key.encode()).hexdigest()
+                        approval_id = (
+                            ("controller:" + grant.approval_id)
+                            if grant.approval_id
+                            else ("payload:" + payload_digest)
+                        )
+                        try:
+                            self.registry.consume_approval(
+                                identity,
+                                turn_id,
+                                approval_id,
+                                payload_digest,
+                                payload_digest,
+                            )
+                        except ApprovalConsumed:
+                            continue
+                        break
+                    else:
+                        raise BrokerDenied("no unconsumed approval for this create")
             return self.registry.guarded_effect(identity, turn_id, perform)
         except BrokerDenied:
             raise

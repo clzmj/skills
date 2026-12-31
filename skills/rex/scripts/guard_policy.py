@@ -203,28 +203,37 @@ def _remote_allowed(intent: ToolIntent, context: PolicyContext) -> bool:
 def matching_remote_grant(
     intent: ToolIntent, context: PolicyContext
 ) -> RemoteGrant | None:
-    """Return the one exact grant that authorizes this normalized intent.
+    """Return the first semantic match; consumption is an execution concern."""
+    return next(iter(matching_remote_grants(intent, context)), None)
 
-    The broker consumes this same grant instance/key after policy evaluation;
-    it must not reconstruct operation semantics or select a weaker shadow grant.
+
+def matching_remote_grants(
+    intent: ToolIntent, context: PolicyContext
+) -> tuple[RemoteGrant, ...]:
+    """Exact semantic matches in controller order, without ledger side effects.
+
+    Reads use the scope directly. Creates atomically claim the first unused
+    match in the broker, skipping only typed consumed-approval failures.
     """
     parsed = _linear_method(intent.tool_name)
     if parsed is None or not context.ticket_id:
-        return None
+        return ()
     server, method = parsed
     operation = _remote_operation(method, intent.arguments)
     if operation not in {"read", "create_issue"}:
-        return None
-    for grant in context.remote_grants:
+        return ()
+    digest = intent.arguments_digest
+    return tuple(
+        grant
+        for grant in context.remote_grants
         if (
             grant.ticket_id == context.ticket_id
             and grant.server == server
             and grant.method == method
             and grant.operation == operation
-            and grant.arguments_digest == intent.arguments_digest
-        ):
-            return grant
-    return None
+            and grant.arguments_digest == digest
+        )
+    )
 
 
 def evaluate(intent: ToolIntent, context: PolicyContext) -> GuardDecision:
