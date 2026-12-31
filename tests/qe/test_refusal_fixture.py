@@ -11,6 +11,33 @@ from . import record_guard_refusals as recorder
 
 
 class RefusalFixtures(unittest.TestCase):
+    def test_active_manifest_pointer_and_hash_scope_are_reviewed(self):
+        self.assertRegex(
+            recorder.DEFAULT_OUT.relative_to(recorder.ROOT).as_posix(),
+            r"^tests/qe/hooks/guard-refusals/v[1-9][0-9]*/manifest\.json$",
+        )
+        self.assertEqual(
+            set(recorder.SOURCE_ARTIFACTS),
+            {
+                "skills/rex/scripts/rex_run.py",
+                "skills/rex/scripts/guard_profiles.py",
+                "skills/rex/scripts/ticket_guard.py",
+                "skills/rex/scripts/guard_policy.py",
+                "skills/rex/scripts/guard_adapters.py",
+                "skills/rex/scripts/guard_binding.py",
+                "skills/rex/scripts/guard_broker.py",
+                "skills/rex/scripts/agent_types.py",
+                "skills/rex/scripts/question_redact.py",
+                "skills/rex/scripts/question_model.py",
+                "skills/python-tooling/scripts/python_tooling.py",
+                "tests/qe/operation_corpus.toml",
+                "tests/qe/operation_schema.py",
+                "tests/qe/operation_replay.py",
+                "tests/qe/record_guard_refusals.py",
+                "tests/qe/test_operation_corpus.py",
+            },
+        )
+
     def test_versioned_manifest_has_exact_refusals_and_current_source_digests(self):
         data = json.loads(recorder.DEFAULT_OUT.read_text())
         self.assertEqual(data["schema_version"], 1)
