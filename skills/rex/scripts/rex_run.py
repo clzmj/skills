@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import TypedDict
 
 import claude_models
+import guard_profiles
 import idle_shell
 import rex_autoclose
 import rex_client as rex
@@ -713,6 +714,20 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == [REBALANCE_FLAG]:  # Takes none of a launch's arguments.
         return rebalance(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--provider",
+        type=guard_profiles.Provider.parse,
+        choices=list(guard_profiles.Provider),
+        default=guard_profiles.Provider.CLAUDE,
+        help="Codex routes refuse until their native guard transport is qualified",
+    )
+    parser.add_argument(
+        "--guard-profile",
+        type=guard_profiles.Profile.parse,
+        choices=list(guard_profiles.Profile),
+        default=guard_profiles.Profile.LEGACY,
+        help="strict profiles require qualified binding and independent containment",
+    )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--ticket", help="Linear identifier or issue URL")
     mode.add_argument(
@@ -802,6 +817,7 @@ def main(argv: list[str] | None = None) -> int:
         if owner not in (None, args.group):
             parser.error(f"--beside block is in group {owner}, not {args.group}")
     try:
+        guard_profiles.require_launch(args.provider, args.guard_profile)
         ticket = None
         if args.no_ticket:
             if not ticket_guard.TASK_ID.fullmatch(args.label):
@@ -823,6 +839,9 @@ def main(argv: list[str] | None = None) -> int:
         pre_trust(Path(args.worktree).expanduser())
         window, block = open_tab(args, script)
         record_run(args, ticket, block)
+    except guard_profiles.AdmissionRefused as error:
+        print(f"rex-run refused: {error}", file=sys.stderr)
+        return Refusal.UNSUPPORTED_PROFILE
     except TicketError as error:
         print(f"rex-run refused: {error}", file=sys.stderr)
         if isinstance(error, NeedsInputError):

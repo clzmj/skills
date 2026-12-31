@@ -647,6 +647,7 @@ def install(
         "GROKBOT_QE": question_escalation.environment_value,
         "downgrades_question_escalation": downgrades_question_escalation,
         "hook_review": "Review new or changed hooks in the host's /hooks menu. This installer never changes hook trust or tool permissions.",
+        "guard_admission": "Claude compatibility retained; all Codex and new strict native profiles refuse launch until their transport and containment are qualified. Installing policy modules does not qualify a route.",
     }
 
 

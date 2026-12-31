@@ -63,10 +63,13 @@ GUARDED_ENV = "GROKBOT_GUARDED_PATHS"
 # Under $HOME: hooks, settings, the installed runtime and launcher, and ticket records.
 GUARD_STATE_DIRS = (
     ".claude",
+    ".claude.json",
+    ".codex",
     ".agents",
     ".local/bin",
     ".local/share/agent-tooling",
     ".local/state/agent-tickets",
+    ".local/state/agent-runtime",
 )
 DEFAULT_MAX_AGE_HOURS = 24.0
 CLOCK_SKEW = timedelta(minutes=5)
@@ -235,9 +238,10 @@ class Refusal(IntEnum):
     BAD_MODEL = 12
     BAD_PATH = 13
     REX_FAILED = 14
-    NO_SANDBOX = 15
+    UNSUPPORTED_PROFILE = 15
     QUARANTINED = 16
     PROTECTED_UNACCEPTED = 17
+    NO_SANDBOX = 18
 
 
 class TicketError(Exception):
@@ -865,6 +869,24 @@ def creates_issue(tool_input: object) -> bool:
     )
 
 
+def valid_tool_name(value: object) -> bool:
+    """Shared native/live guard validator for tool-name shape.
+
+    Non-MCP names are left to the host permission layer unless their syntax is
+    malformed. MCP names must have generic server/method syntax here; each
+    policy separately applies its exact server and method allowlist.
+    """
+    if (
+        not isinstance(value, str)
+        or not value
+        or any(char.isspace() or ord(char) < 32 for char in value)
+    ):
+        return False
+    if value.startswith("mcp__"):
+        return re.fullmatch(r"mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+", value) is not None
+    return re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]*", value) is not None
+
+
 class Utility(StrEnum):
     """Commands that only read, given the flag limits in _utility_reads.
 
@@ -1158,7 +1180,7 @@ def read_only(command: str) -> bool:
 
 
 def _read_only_call(tool: str, tool_input: object) -> bool:
-    if tool != ShellTool.BASH or not isinstance(tool_input, dict):
+    if tool != ShellTool.BASH or not safe_shell_options(tool_input):
         return False
     command = tool_input.get("command")
     return (
@@ -1168,12 +1190,42 @@ def _read_only_call(tool: str, tool_input: object) -> bool:
     )
 
 
+def safe_shell_options(tool_input: object) -> bool:
+    """Only accept the exact option set whose read-only behavior we inspect.
+
+    Shell choice, cwd, environment/PATH, argv and future options can alter the
+    executable or its behavior. Claude Bash also supplies description, timeout
+    and run_in_background metadata. These fields do not change which command
+    the guard classifies, so they are ignored by both this live guard and the
+    provider adapter. All other fields fail closed.
+    """
+    if not isinstance(tool_input, Mapping):
+        return False
+    allowed = {
+        "command",
+        "dangerouslyDisableSandbox",
+        "description",
+        "timeout",
+        "run_in_background",
+    }
+    if set(tool_input) - allowed:
+        return False
+    return tool_input.get("dangerouslyDisableSandbox", False) is False
+
+
 def unticketed_decision(data: Mapping) -> tuple[Decision, str] | None:
     """PreToolUse (decision, reason) for an unticketed run, or None to stay out."""
     tool = data["tool_name"]
+    if not valid_tool_name(tool):
+        return Decision.DENY, "Blocked: malformed tool name."
     if tool in tuple(FileTool):
         return Decision.DENY, "Blocked: an unticketed run may not edit files."
     if tool in tuple(ShellTool):
+        if not safe_shell_options(data.get("tool_input")):
+            return (
+                Decision.ASK,
+                "Unticketed run: unknown shell options require approval.",
+            )
         if _read_only_call(tool, data.get("tool_input")):
             return None
         # A hook's "ask" prompts even in bypass mode. PER-54 lifts it for Bash only.

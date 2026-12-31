@@ -803,9 +803,9 @@ class LauncherTests(Sandbox):
         for tool in ("claude", "git", "rex"):
             (bare / tool).symlink_to(self.bin / tool)
         self.environment["PATH"] = str(bare)
-        self.assert_refused(self.launch(), 15, "bwrap")
+        self.assert_refused(self.launch(), 18, "bwrap")
         # Reviews and unticketed runs are not sandboxed, so they still start.
-        self.assertNotEqual(self.launch("--review").returncode, 15)
+        self.assertNotEqual(self.launch("--review").returncode, 18)
 
     def test_review_runs_are_not_sandboxed(self):
         write_record(self.home)
@@ -865,7 +865,7 @@ class LauncherTests(Sandbox):
         for tool in ("claude", "git", "rex"):
             (bare / tool).symlink_to(self.bin / tool)
         self.environment["PATH"] = str(bare)
-        self.assert_refused(self.launch("--review", "--sandbox"), 15, "bwrap")
+        self.assert_refused(self.launch("--review", "--sandbox"), 18, "bwrap")
 
     def test_each_ticketed_run_gets_its_own_compose_project(self):
         write_record(self.home)
@@ -2760,6 +2760,48 @@ class UnticketedTests(Sandbox):
                 self.assertEqual(
                     self.decision("Bash", tool_input, **self.MARKER), "ask"
                 )
+
+    def test_real_claude_bash_hook_ignores_standard_metadata_only_for_classification(
+        self,
+    ):
+        metadata_shapes = (
+            {"description": "Check the worktree status"},
+            {"timeout": 120000},
+            {"run_in_background": False},
+            {"run_in_background": True},
+            {
+                "description": "Check the worktree status",
+                "timeout": 120000,
+                "run_in_background": False,
+            },
+        )
+        for command, expected_default, expected_bypass in (
+            ("git status", None, None),
+            ("touch x", "ask", None),
+        ):
+            for metadata in metadata_shapes:
+                with self.subTest(command=command, metadata=metadata):
+                    payload = {"command": command, **metadata}
+                    self.assertEqual(
+                        self.decision("Bash", payload, **self.MARKER), expected_default
+                    )
+                    bypass = {"permission_mode": "bypassPermissions", **self.MARKER}
+                    self.assertEqual(
+                        self.decision("Bash", payload, **bypass), expected_bypass
+                    )
+
+        # Recognized metadata does not make arbitrary execution read-only.
+        for extra in (
+            {"shell": "/bin/sh"},
+            {"args": ["-c", "git status"]},
+            {"env": {"PATH": "/tmp/bin"}},
+            {"future_option": True},
+        ):
+            payload = {"command": "git status", **metadata, **extra}
+            with self.subTest(extra=extra):
+                self.assertEqual(self.decision("Bash", payload, **self.MARKER), "ask")
+                bypass = {"permission_mode": "bypassPermissions", **self.MARKER}
+                self.assertEqual(self.decision("Bash", payload, **bypass), "ask")
 
     def test_bypass_mode_stops_asking_about_bash_only(self):
         command = {"command": "rm x"}
