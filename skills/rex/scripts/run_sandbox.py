@@ -980,9 +980,9 @@ def _leaves(parent: int, name: str, at: str = "") -> Generator[str]:
 def _instructions(parent: int, at: str = "") -> Generator[str]:
     """What is on disk at or under any path named like an instruction file.
 
-    Goes through no link, into no UNSEARCHED_DIRS and into no other checkout, which may
-    be another session's. Raises as _leaves does, but passes over a directory that is
-    gone, or is another user's and closed to us: no run can write in one.
+    Goes through no link and into no UNSEARCHED_DIRS. A nested checkout is searched: a
+    run can plant a .git to hide one. Raises as _leaves does, but passes over a directory
+    that is gone, or is another user's and closed to us: no run can write in one.
     """
     for name in os.listdir(parent):
         mode = _mode(parent, name)
@@ -1001,8 +1001,7 @@ def _instructions(parent: int, at: str = "") -> Generator[str]:
                     raise
                 continue
             try:
-                if _mode(inner, ".git") is None:
-                    yield from _instructions(inner, f"{at}{name}/")
+                yield from _instructions(inner, f"{at}{name}/")
             finally:
                 os.close(inner)
 

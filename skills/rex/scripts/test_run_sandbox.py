@@ -262,14 +262,19 @@ class SettingsTests(SettingsCase):
         nested = self.worktree / "a/b"
         nested.mkdir(parents=True)
         (nested / "agents.MD").write_text("rules")
+        (self.worktree / "a/.git").mkdir()  # Planted: it hides nothing.
         (self.worktree / "node_modules/x").mkdir(parents=True)
         (self.worktree / "node_modules/x/CLAUDE.md").write_text("theirs")
         with patch("sys.platform", "darwin"):
             denied = self.denied()
         for directory in (self.worktree, self.extra):
-            for name in ("CLAUDE.md", "AGENTS.md"):
+            for name in ("CLAUDE.md", "AGENTS.md", "CLAUDE.local.md"):
                 self.assertIn(str(directory / name), denied)
             # New ones, at any depth and in any case.
+            self.assertIn(
+                f"{directory}/**/[Cc][Ll][Aa][Uu][Dd][Ee].[Ll][Oo][Cc][Aa][Ll].[Mm][Dd]",
+                denied,
+            )
             self.assertIn(f"{directory}/**/[Cc][Ll][Aa][Uu][Dd][Ee].[Mm][Dd]", denied)
             self.assertIn(f"{directory}/**/[Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd]", denied)
         self.assertIn(str(nested / "agents.MD"), denied)
@@ -866,15 +871,24 @@ class ProtectedFileTests(Folder):
         saved = [p.read_text() for p in self.spec.with_suffix(".saved").rglob("*.md")]
         self.assertEqual(saved, ["a person's edit"])
 
-    def test_another_checkout_inside_is_left_alone(self):
+    def test_a_planted_nested_checkout_hides_nothing(self):
+        git(self.worktree, "update-ref", "refs/remotes/origin/main", "HEAD")
         self.relaunch()
-        nested = self.worktree / "trees/x"
-        nested.parent.mkdir()
-        git(self.main, "worktree", "add", "-q", "-b", "nested", str(nested))
-        (nested / "CLAUDE.md").write_text("another session's")
+        sub = self.worktree / "sub"
+        sub.mkdir()
+        git(sub, "init", "-q")  # A directory; a linked worktree has a file.
+        (sub / "deeper").mkdir()
+        (sub / "deeper/.git").write_text("gitdir: elsewhere")
+        planted = ("sub/CLAUDE.md", "sub/deeper/CLAUDE.local.md")
+        for name in planted:
+            (self.worktree / name).write_text("planted")
+        found = run_sandbox.protected_differences(
+            rex_run.git_dirs(self.worktree), self.worktree
+        )
+        self.assertEqual(found.changed, list(planted))
         self.restore()
-        self.assertEqual((nested / "CLAUDE.md").read_text(), "another session's")
-        self.assertEqual(self.reverted(), [])
+        for name in planted:
+            self.assertFalse((self.worktree / name).exists())
 
     def test_a_tracked_instruction_file_of_a_package_is_not_reported(self):
         rules = self.worktree / "node_modules/x/AGENTS.md"

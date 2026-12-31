@@ -19,6 +19,7 @@ STATE = Path(
         "REX_VISIBLE_STATE_DIR", str(Path.home() / ".local/state/rex-visible")
     )
 ).expanduser()
+BLOCK_PREFIX = "block:"
 
 
 def state_dir() -> Path:

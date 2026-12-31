@@ -806,6 +806,28 @@ class LauncherTests(Sandbox):
         self.environment["PATH"] = str(bare)
         self.assert_refused(self.launch("--review", "--sandbox"), 15, "bwrap")
 
+    def test_each_ticketed_run_gets_its_own_compose_project(self):
+        write_record(self.home)
+        script = self.home / "state" / f"rex-run-{TASK}.sh"
+        for brief, project in (
+            ("do it", "demotask"),
+            ("Never run `COMPOSE_PROJECT_NAME=prose docker compose down`.", "demotask"),
+            ("export COMPOSE_PROJECT_NAME=prose\n", "demotask"),
+            ("```sh\nCOMPOSE_PROJECT_NAME=example\n```\n", "demotask"),
+            ("```env\nCOMPOSE_PROJECT_NAME=$OTHER\n```\n", "demotask"),
+            ("```env\nA=1\nexport COMPOSE_PROJECT_NAME=shared\n```\n", "shared"),
+            ('```env\nCOMPOSE_PROJECT_NAME="my_db-2"\n```\n', "my_db-2"),
+            ("````md\n```env\nCOMPOSE_PROJECT_NAME=quoted\n```\n````\n", "demotask"),
+            ("~~~\n```env\nCOMPOSE_PROJECT_NAME=quoted\n```\n~~~\n", "demotask"),
+            ("```env\nCOMPOSE_PROJECT_NAME=unclosed\n", "demotask"),
+            ("```sh\nls\n```\n```env\nCOMPOSE_PROJECT_NAME=later\n```\n", "later"),
+        ):
+            with self.subTest(brief=brief):
+                self.brief.write_text(brief)
+                self.assertEqual(self.launch().returncode, 0)
+                line = f"export COMPOSE_PROJECT_NAME={project}\n"
+                self.assertIn(line, script.read_text())
+
     def test_review_and_no_pr_and_model_override(self):
         write_record(self.home)
         result = self.launch("--review", "--no-pr", model="opus")
@@ -1114,6 +1136,180 @@ class ReviewWriteTests(FileToolCase):
             "GROKBOT_REVIEW_OUTPUT": str(self.output),
         }
 
+    def test_a_review_may_not_name_another_compose_project(self):
+        for command, blocked in (
+            ("docker compose -p per57 down -v", True),
+            ("docker compose --project-name=per57 down -v", True),
+            ("COMPOSE_PROJECT_NAME=per57 docker compose down -v", True),
+            ("unset COMPOSE_PROJECT_NAME && docker compose down -v", True),
+            ("env -u COMPOSE_PROJECT_NAME docker compose down -v", True),
+            ("docker compose -pper57 down -v", True),
+            ("docker compose -p per57 exec db psql", True),
+            ("docker compose exec -p per57 db psql", True),
+            ("docker-compose -f a.yml -p per57 exec db ls", True),
+            ("cd x\ndocker --context c compose -p per57 down", True),
+            ("true && (docker compose -p per57 down)", True),
+            ("bash -lc 'docker compose -p per57 down -v'", True),
+            ('echo "$(docker compose -p per57 down -v)"', True),
+            ("export COMPOSE_PROJECT_NAME=per57; docker compose down -v", True),
+            ("env -i PATH=$PATH docker compose down -v", True),
+            ("env --unset=COMPOSE_PROJECT_NAME docker compose down -v", True),
+            ("docker compose -p per57 down # it's unparseable", True),
+            ("docker compose down -v", False),
+            ("docker compose -p per57_review_1 exec db ls", False),
+            ('docker compose -p "$COMPOSE_PROJECT_NAME" exec db ls', False),
+            ("COMPOSE_PROJECT_NAME=per57_review_1 docker compose exec db ls", False),
+            ("docker compose exec db psql -p 5432", False),
+            ("docker compose exec -u root db psql -p 5432", False),
+            ('docker compose run -p "8080:80" web', False),
+            ("docker compose run -p 8080:80 web", False),
+            ("grep -n 'COMPOSE_PROJECT_NAME=' rex_run.py", False),
+            ("git log --grep compose -p", False),
+            ("rg -n COMPOSE_PROJECT_NAME env", False),
+            ("grep -rn COMPOSE_PROJECT_NAME env .", False),
+            ("docker compose ps && grep -n COMPOSE_PROJECT_NAME= README.md", False),
+            ("sudo --preserve-env=COMPOSE_PROJECT_NAME docker compose down", False),
+            ("podman compose down -v", False),
+            ("podman compose -p per57_review_1 down", False),
+            ('rg -n "docker\'s `compose`" README.md', False),
+            ('echo "`docker compose -p per57 down`"', True),
+            ("echo $COMPOSE_PROJECT_NAME", False),
+            # Behind wrappers and shell keywords.
+            ("timeout 60 env COMPOSE_PROJECT_NAME=x docker compose down -v", True),
+            ("timeout 60 env -i docker compose down -v", True),
+            ("nice env -u COMPOSE_PROJECT_NAME docker compose down -v", True),
+            ("nice -n 5 env COMPOSE_PROJECT_NAME=x make down", True),
+            ("command env -uCOMPOSE_PROJECT_NAME docker compose down", True),
+            ("sudo -u root COMPOSE_PROJECT_NAME=x docker compose down", True),
+            ("sudo docker compose down -v", True),
+            ("xargs env COMPOSE_PROJECT_NAME=x docker compose down", True),
+            ("xargs docker compose --project-name", True),
+            ("timeout 60 docker compose --project-name per57 down", True),
+            ("sh -c 'COMPOSE_PROJECT_NAME=x docker compose down'", True),
+            ("sh -e -c 'docker compose -p x down'", True),
+            ("bash -ceu 'docker compose -p per57 down -v'", True),
+            ("sh -xec 'docker compose -p per57 down'", True),
+            ("env -S'docker compose -p per57 down'", True),
+            ("env --split-string='docker compose -p per57 down'", True),
+            ("env -iS 'docker compose -p per57 down'", True),
+            ("podman compose -p per57 down -v", True),
+            ("podman compose --project-name per57 down", True),
+            ("podman-compose -p per57 down", True),
+            ("timeout 60 podman compose -p per57 down", True),
+            ("env -i podman compose down -v", True),
+            ("sudo --preserve-env=PATH docker compose down", True),
+            ("bash -o pipefail -c 'docker compose -p x down'", True),
+            ("COMPOSE_PROJECT_NAME=x sh -c 'docker compose down'", True),
+            ("env -i bash -c 'docker compose down'", True),
+            ('eval "docker compose -p per57 down -v"', True),
+            ("env -S 'docker compose -p per57 down'", True),
+            ("if true; then COMPOSE_PROJECT_NAME=x docker compose down; fi", True),
+            ("for a in 1; do COMPOSE_PROJECT_NAME=x docker compose down; done", True),
+            ("{ COMPOSE_PROJECT_NAME=x docker compose down; }", True),
+            ("! COMPOSE_PROJECT_NAME=x docker compose down", True),
+            ("export COMPOSE_PROJECT_NAME+=x; docker compose down", True),
+            # Unparseable is refused only when it names a container tool.
+            ("echo 'open", False),
+            ('bash -c "echo \'open"', False),
+            ("ls # it's a comment", False),
+            ("cat <<'EOF' > notes.md\nit's fine\nEOF", False),
+            ("docker compose down -v # it's gone", True),
+            ("Docker-Compose down 'open", True),
+            ("podman rm x # it's gone", True),
+            ("export COMPOSE_PROJECT_NAME=x # it's set", True),
+            ("dock\\\ner ps # it's split", True),
+            ('bash -c "docker compose down \'open"', True),
+            # Every name of a declaration command counts, wherever it stands.
+            (
+                "export DOCKER_BUILDKIT COMPOSE_PROJECT_NAME=per57; docker compose down -v",
+                True,
+            ),
+            (
+                "declare -x FOO COMPOSE_PROJECT_NAME=per57; docker compose down -v",
+                True,
+            ),
+            ("unset DOCKER_HOST COMPOSE_PROJECT_NAME && docker compose down -v", True),
+            ("builtin export COMPOSE_PROJECT_NAME=per57; docker compose down -v", True),
+            ("builtin unset COMPOSE_PROJECT_NAME; docker compose down -v", True),
+            (
+                "function f { export COMPOSE_PROJECT_NAME=x; }; f; docker compose down",
+                True,
+            ),
+            ("2>/dev/null unset COMPOSE_PROJECT_NAME; docker compose down -v", True),
+            (">log 2>&1 export A COMPOSE_PROJECT_NAME=x; docker compose down", True),
+            ("export -n COMPOSE_PROJECT_NAME; docker compose down -v", True),
+            ("declare +x COMPOSE_PROJECT_NAME; docker compose down -v", True),
+            ("typeset +x A COMPOSE_PROJECT_NAME; docker compose down -v", True),
+            (
+                "f() { local +x COMPOSE_PROJECT_NAME; docker compose down -v; }; f",
+                True,
+            ),
+            ("typeset +x COMPOSE_PROJECT_NAME; docker compose down -v", True),
+            ("docker compose 2>/dev/null exec db psql -p 5432", False),
+            ("docker compose >log 2>&1 exec db psql -p 5432", False),
+            ("docker compose 2>/dev/null -p per57 down", True),
+            ("docker compose -p 2>/dev/null per57 down", True),
+            ("docker compose --parallel 1 >log -p per57 down -v", True),
+            ("docker compose --parallel 1 -p >log per57 down -v", True),
+            ('docker compose -f ">" -p per57 down -v', True),
+            ("f() { typeset COMPOSE_PROJECT_NAME; docker compose down -v; }; f", True),
+            ("f() { local COMPOSE_PROJECT_NAME; docker compose down -v; }; f", True),
+            ("f() { declare -x COMPOSE_PROJECT_NAME; docker compose down; }; f", True),
+            ("f() { local A COMPOSE_PROJECT_NAME; docker compose down -v; }; f", True),
+            ("typeset -p COMPOSE_PROJECT_NAME; docker compose down", False),
+            ("command -p typeset +x COMPOSE_PROJECT_NAME; docker compose down", True),
+            ("command -p declare +x COMPOSE_PROJECT_NAME; docker compose down", True),
+            ("command -p typeset -p COMPOSE_PROJECT_NAME; docker compose down", False),
+            ("docker compose --parallel >log 1 exec db psql -p 5432", False),
+            ("docker compose --parallel 2>&1 1 exec db psql -p 5432", False),
+            ('docker compose >"$(docker compose -p per57 down)" ps', True),
+            ("readonly COMPOSE_PROJECT_NAME; docker compose down", True),
+            ("f() { readonly -x COMPOSE_PROJECT_NAME; docker compose down; }; f", True),
+            ("command -p export -n COMPOSE_PROJECT_NAME; docker compose down", True),
+            ("readonly -p COMPOSE_PROJECT_NAME; docker compose down", False),
+            ("export COMPOSE_PROJECT_NAME; docker compose down", False),
+            ("declare -p COMPOSE_PROJECT_NAME", False),
+            ("export A B=1; docker compose down", False),
+            ("2>/dev/null rg -n COMPOSE_PROJECT_NAME env", False),
+            ("timeout 60 docker compose down -v", False),
+            ("sudo -E docker compose down", False),
+            ("sudo docker compose -p per57_review_1 down", False),
+            ("timeout 60 env A=1 docker compose exec -i db ls", False),
+            ("bash -c 'docker compose ps'", False),
+        ):
+            data = {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": command},
+            }
+            with self.subTest(command=command):
+                own = {"COMPOSE_PROJECT_NAME": "per57_review_1"}
+                result = self.call(
+                    "Bash", "", raw=json.dumps(data), **self.session, **own
+                )
+                self.assertEqual("deny" in result.stdout, blocked, result.stderr)
+
+    def test_a_review_monitor_may_not_name_another_compose_project(self):
+        for command, blocked in (
+            ("docker compose -p per57 down -v", True),
+            ("bash -ceu 'docker compose -p per57 down -v'", True),
+            ("podman compose -p per57 down", True),
+            ("rg -n COMPOSE_PROJECT_NAME env", False),
+            ("docker compose -p per57_review_1 exec db ls", False),
+        ):
+            for tool in ("Bash", "Monitor"):
+                data = {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": tool,
+                    "tool_input": {"command": command},
+                }
+                with self.subTest(tool=tool, command=command):
+                    own = {"COMPOSE_PROJECT_NAME": "per57_review_1"}
+                    result = self.call(
+                        tool, "", raw=json.dumps(data), **self.session, **own
+                    )
+                    self.assertEqual("deny" in result.stdout, blocked, result.stderr)
+
     def test_writes_inside_the_directory_are_allowed(self):
         for tool in self.TOOLS:
             for target in (
@@ -1298,6 +1494,8 @@ class WriteRootTests(FileToolCase):
                 "claude.MD",
                 "a/b/AGENTS.md",
                 "a/Claude.md",
+                "CLAUDE.local.md",
+                "a/b/claude.LOCAL.md",
                 ".claude/CLAUDE.md",
             ):
                 for root in (self.output, self.added):

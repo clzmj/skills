@@ -41,6 +41,11 @@ only a person decides to pass `--accept-protected <sha>`. `git push`,
 outside the sandbox. See [scripts/README.md](scripts/README.md#write-limits-of-a-ticketed-run)
 for the allowed paths, the reasons and the gaps.
 
+Related runs share a window of panes: `--group <repo>-w<wave>` for wave runs, and
+`--beside <block_id>` to put a review or fix next to its implementing run.
+Panes are kept even; after closing one by hand, run `rex-run --rebalance`. See
+[scripts/README.md](scripts/README.md#panes---group-and---beside).
+
 The installed hooks block other ticketless bot and Rex sessions. See
 [scripts/README.md](scripts/README.md#ticket-guardrail).
 

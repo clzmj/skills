@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Close a run's own Rex tab once the task is done.
+"""Close a run's own Rex block once the task is done.
 
 `decide` runs in the Stop hook and only reads. `main` is the detached closer that
 grokbot_callback starts: it waits for the run_finished delivery and for every Stop
@@ -27,9 +27,10 @@ from typing import Any
 import rex_client as rex
 import run_sandbox
 from ticket_guard import RUN_DIR_ENV
+import rex_layout
+from idle_shell import HOME_WINDOW, session_emptied
 
 OPT_IN_ENV = "GROKBOT_AUTOCLOSE"
-HOME_WINDOW = "home"
 DONE_FILE = "DONE.md"
 QUESTION_FILE = "QUESTION.md"
 # The Stop details travel here, not in argv: argv keeps the five fields that an
@@ -64,6 +65,7 @@ class AutocloseReason(StrEnum):
     REX_UNAVAILABLE = "rex_unavailable"
     CLOSE_FAILED = "close_failed"
     ALREADY_GONE = "already_gone"
+    NOT_REBALANCED = "not_rebalanced"  # Closed; the lock or a resize failed.
 
 
 class RowType(StrEnum):
@@ -179,8 +181,8 @@ def decide(stop: StopFacts, environ: Mapping[str, str], home: Path) -> Decision:
 
 def find_window(
     block: str, rex_json: Callable[[list[str]], Any]
-) -> tuple[str, list[dict[str, Any]], dict[str, Any]] | None:
-    """The block's session id, that session's windows and its window; None when gone.
+) -> tuple[str, dict[str, Any]] | None:
+    """The block's session id and its window; None when gone.
 
     Searches every session: rex-run tabs have REX_BLOCK but no REX_SESSION. "Gone"
     needs every session inspected, so a failed inspect raises unless the block turns up.
@@ -194,10 +196,25 @@ def find_window(
             continue
         for window in layout.get("windows", []):
             if any(b["block_id"] == block for b in rex.blocks({"windows": [window]})):
-                return entry["session_id"], layout["windows"], window
+                return entry["session_id"], window
     if failure:
         raise failure
     return None
+
+
+def remove_if_empty(
+    session: str,
+    closed_in: str,
+    cli: list[str],
+    rex_json: Callable[[list[str]], Any],
+    run: Callable[..., "subprocess.CompletedProcess[str]"],
+) -> None:
+    """Best effort, after the run's block closed: kill a session left with nothing."""
+    try:
+        if session_emptied(session, closed_in, rex_json):
+            run([*cli, "session", "kill", session], capture_output=True, check=False)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        return  # An empty session is left behind; the block is closed.
 
 
 def close_own_tab(
@@ -207,7 +224,7 @@ def close_own_tab(
     run: Callable[..., "subprocess.CompletedProcess[str]"],
     blocker: Callable[[], AutocloseReason | None],
 ) -> Result:
-    """Close the window holding `block`, only when that window is nothing but it.
+    """Close `block` alone: panes beside it stay, and an emptied session goes too.
 
     `blocker` is asked last, right before the close, to keep that gap small.
     """
@@ -223,19 +240,30 @@ def close_own_tab(
         found = find_window(block, rex_json)
         if found is None:
             return gone
-        session_id, windows, window = found
-        if (
-            len(rex.blocks({"windows": [window]})) != 1
-            or len(windows) < 2
-            or window.get("label") == HOME_WINDOW
-        ):
+        session_id, window = found
+        if window.get("label") == HOME_WINDOW:
             return unverified
-        command = [*cli, "window", "close", "-s", session_id, window["window_id"]]
+        command = [*cli, "block", "close", "-s", session_id, block]
         if reason := blocker():
             return skipped(reason)
         closed = run(command, capture_output=True, text=True, check=False)
         if not closed.returncode:
-            return Result(AutocloseOutcome.CLOSED)
+            reason = None
+            try:
+                rex_layout.balance_group_window(
+                    session_id, window["window_id"], rex_json
+                )
+            except (
+                OSError,
+                RuntimeError,
+                ValueError,
+                KeyError,
+                TypeError,
+                AttributeError,
+            ):
+                reason = AutocloseReason.NOT_REBALANCED
+            remove_if_empty(session_id, window["window_id"], cli, rex_json, run)
+            return Result(AutocloseOutcome.CLOSED, reason)
         if find_window(block, rex_json) is None:
             return gone
         return skipped(AutocloseReason.CLOSE_FAILED)
