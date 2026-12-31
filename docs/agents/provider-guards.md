@@ -22,6 +22,11 @@ Only Claude compatibility currently launches. There is no environment override,
 force flag, self-reported evidence file or unsandboxed retry that activates a
 strict mode. A new implemented and reviewed transport is required.
 
+The canonical provider names are `claude` and `codex`. `claude-code` is accepted
+only at input boundaries for existing launchers. Policy, admission and binding
+share the same closed Provider/Profile types. Previously emitted profile CLI
+spellings remain accepted input aliases; there is no second profile enum.
+
 PER-62 must demonstrate native connection provenance and pre-turn admission
 separately for direct exec and daemon-backed routes. PER-56's approved write
 roots, scratch/cache, integrity reporting and quarantine are absent from this
@@ -77,6 +82,38 @@ The full native question delivery, completion reducer, receiver deduplication an
 owned-block cleanup belong to PER-62; this library sends no callbacks and closes
 no panes. Native question detectors and ADR-0002/0003 authority stay in their
 existing modules. No coding-provider support enables Codex question answerers.
+
+## Goldfish fix wave (ruling 24b62811)
+
+These changes address the review of `5b402d6`; none qualify a new native route.
+The final regression suite reproduces failures on that reviewed source and
+passes on the corrected controller/policy/broker implementation.
+
+| Finding | Before | After / regression evidence |
+| --- | --- | --- |
+| Lease renewal | A 300-second lease could strand an admitted turn or pending question. | Controller-only renew revalidates ticket/config and updates both lease records atomically. Broker calls renew active/waiting authority. Expired waiting can recover for a late answer; expired active work cannot revive. Native idle periods still need the PER-62 controller heartbeat. |
+| Legacy path | Malformed names became an allowed unknown tool; ASK encoded as deny. | Live guard and adapters share a tool-name validator; malformed intent denies before profile dispatch. Normalize/evaluate/encode tests compare legacy decisions with the live guard, including ASK and exact MCP semantics. |
+| Shell options | A recognized command could allow a custom shell, PATH/env override or future option. | Shared closed option validation disqualifies these calls. Only command plus an explicitly false sandbox-disable flag can qualify as read-only. Legacy bypass mode must ask for unmodeled options. |
+| Pending intent | All shell questions with a case ID had the same payload. | Private state retains exact normalized tool/arguments/permission mode, digest and case ID. Reusing a request ID with different content rejects. Secret-shaped native content uses the native/manual route without persistence; protocol digests are not entropy-scanned. |
+| Missing tests | Config changes and conflicting environment were not exercised at these boundaries. | Both providers test changed/default-unqualified broker config, changes between preflight and effect, and actual conflicting task/ticket/requester/Rex variables. Authorized controls execute; wrong effects remain zero. |
+| Single-use approval | A create grant executed repeatedly, including retries. | Consumption commits separately before the gateway. Replay, different request IDs, races, restart and uncertain outcomes cannot repeat the attempt. Exact grant selection is shared with policy. |
+| Provider/dead branch | Modules disagreed on provider/profile names; a legacy branch was unreachable. | Shared enums, canonical claude, input compatibility aliases, and no dead legacy branch. |
+
+A remote grant may carry an explicit controller-issued `approval_id`. Persist
+and reuse that ID across retries/restarts. A fresh, explicitly authorized ID
+permits one new attempt at the same payload; a consumed ID with changed payload
+still refuses. Grants without an ID conservatively use a payload-derived key
+within the run/generation. Consumption is at-most-one **attempt**, not
+exactly-once remote success: cancellation/config drift/failure after consumption
+may require a new explicit approval, and a lost response never authorizes blind
+retry. The model cannot mint approval IDs through tool arguments.
+
+Waiting resolution is observation only. It cannot execute an effect, consume an
+approval, or answer an expired question without renewal. Renewal requires exact
+native authority and fresh ticket/config validation; retired/suspended/unknown
+authority remains fenced. The controller must renew before consuming a late
+human answer. Answers remain distinct from delivery acknowledgements and never
+execute an approved action automatically.
 
 ## Acceptance dispositions
 

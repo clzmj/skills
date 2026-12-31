@@ -16,6 +16,8 @@ never the native event. No command, stdin, patch, child or container is executed
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+import hashlib
+import json
 import os
 from pathlib import PurePosixPath
 import stat
@@ -30,8 +32,10 @@ from guard_policy import (
     RemoteGrant,
     ToolIntent,
     evaluate,
+    matching_remote_grant,
 )
 import ticket_guard
+from question_redact import redact
 
 
 class BrokerDenied(RuntimeError):
@@ -49,7 +53,7 @@ class Scope:
     remote_grants: tuple[RemoteGrant, ...] = ()
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "profile", Profile(self.profile))
+        object.__setattr__(self, "profile", Profile.parse(self.profile))
         object.__setattr__(self, "read_files", tuple(self.read_files))
         object.__setattr__(self, "remote_grants", tuple(self.remote_grants))
 
@@ -160,19 +164,35 @@ class GuardBroker:
         self, identity: NativeIdentity, turn_id: str, request_id: str, event: object
     ) -> object:
         try:
-            bound = self.registry.resolve(identity, turn_id)
+            # Waiting observations may reconcile pending IDs, but neither this
+            # lookup nor a pending question can authorize an effect.
+            bound = self.registry.resolve(identity, turn_id, allow_waiting=True)
             spec = bound.spec
             if (spec.run_id, spec.generation) != (
                 self.scope.run_id,
                 self.scope.generation,
             ):
                 raise BrokerDenied("resolved authority does not own this broker")
-            self.ticket_check(spec)
-            self.config_check(spec)
             if PolicyContext(spec.mode).profile != self.scope.profile:
                 raise BrokerDenied(
                     "profile conflicts with the immutable run specification"
                 )
+
+            def ticket_current(current: RunSpec) -> bool:
+                if current != spec:
+                    raise BrokerDenied("authority changed during renewal")
+                self.ticket_check(current)
+                return True
+
+            def config_current(current: RunSpec) -> bool:
+                self.config_check(current)
+                return True
+
+            # Calls renew authority, including an expired pending observation.
+            # Expired active work remains refused; only waiting can recover.
+            self.registry.renew(
+                identity, validate_ticket=ticket_current, validate_config=config_current
+            )
             normalizer = (
                 normalize_codex if identity.provider == "codex" else normalize_claude
             )
@@ -184,11 +204,25 @@ class GuardBroker:
             if not isinstance(decision, GuardDecision):
                 raise BrokerDenied("malformed policy response")
             if decision.kind is DecisionKind.PENDING:
+                normalized = intent.payload()
+                payload = {
+                    "kind": "authorization",
+                    "case_id": decision.case_id,
+                    "intent": normalized,
+                    "arguments_digest": intent.arguments_digest,
+                }
+                # Scan native content, never protocol digests/identifiers.
+                if redact(
+                    json.dumps(normalized["arguments"], sort_keys=True)
+                ).secret_present:
+                    raise BrokerDenied(
+                        "private authorization requires a native/manual route"
+                    )
                 self.registry.enqueue_question(
                     identity,
                     turn_id,
                     request_id,
-                    {"kind": "authorization", "case_id": decision.case_id},
+                    payload,
                 )
                 raise BrokerDenied("authorization pending; dependent work denied")
             if decision.kind is not DecisionKind.ALLOW:
@@ -220,6 +254,36 @@ class GuardBroker:
                     return self.remote_gateway(intent.tool_name, intent.arguments)
                 raise BrokerDenied("operation has no qualified broker handler")
 
+            if intent.tool_name.startswith("mcp__") and self.remote_gateway:
+                # Persist consumption BEFORE entering the external effect. A
+                # handler timeout cannot roll back an approval and authorize a
+                # duplicate create. Request IDs are deliberately not grant IDs.
+                grant = matching_remote_grant(intent, context)
+                if grant is None:
+                    raise BrokerDenied("no exact payload-bound approval")
+                key = json.dumps(
+                    [
+                        grant.ticket_id,
+                        grant.server,
+                        grant.method,
+                        grant.operation,
+                        grant.arguments_digest,
+                    ],
+                    separators=(",", ":"),
+                )
+                payload_digest = hashlib.sha256(key.encode()).hexdigest()
+                approval_id = (
+                    ("controller:" + grant.approval_id)
+                    if grant.approval_id
+                    else ("payload:" + payload_digest)
+                )
+                self.registry.consume_approval(
+                    identity,
+                    turn_id,
+                    approval_id,
+                    payload_digest,
+                    payload_digest,
+                )
             return self.registry.guarded_effect(identity, turn_id, perform)
         except BrokerDenied:
             raise

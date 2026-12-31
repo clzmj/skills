@@ -7,7 +7,10 @@
 
 """Real file canaries and fake remote controls at the confined broker boundary."""
 
+import json
 import os
+from dataclasses import replace
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
 import unittest
@@ -196,6 +199,286 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(self.canary.read_text(), "SYNTHETIC_PRIVATE_CANARY_60")
         self.assertEqual(len(list(self.worktree.iterdir())), 4)
         self.assertEqual(self.remote_calls, [])
+
+    def test_pending_authorization_retains_exact_normalized_intent(self):
+        for provider in ("claude", "codex"):
+            with self.subTest(provider=provider):
+                run, native, broker = self.ready(provider)
+                args = {"command": "git push origin per-60-codex"}
+                self.denied(broker, native, event("Bash", args), "approval")
+                payload = json.loads(self.registry.pending_questions(run.run_id)[0][2])[
+                    "request"
+                ]
+                self.assertEqual(
+                    payload["intent"],
+                    {"tool_name": "Bash", "arguments": args, "permission_mode": ""},
+                )
+                self.assertEqual(
+                    payload["arguments_digest"],
+                    ToolIntent("Bash", args).arguments_digest,
+                )
+                with self.assertRaisesRegex(BrokerDenied, "BindingError"):
+                    broker.call(
+                        native,
+                        "turn",
+                        "approval",
+                        event("Bash", {"command": "git push origin other-branch"}),
+                    )
+                self.assertEqual(
+                    json.loads(self.registry.pending_questions(run.run_id)[0][2])[
+                        "request"
+                    ],
+                    payload,
+                )
+
+    def test_flt_03_changed_and_unqualified_config_deny_at_broker_for_both_providers(
+        self,
+    ):
+        from guard_broker import unqualified_config
+
+        for provider in ("claude", "codex"):
+            with self.subTest(provider=provider):
+                intent = ToolIntent(
+                    "mcp__linear__save_issue", {"team": "PER", "title": "scope control"}
+                )
+                grant = RemoteGrant(
+                    "PER-60",
+                    "linear",
+                    "save_issue",
+                    "create_issue",
+                    intent.arguments_digest,
+                )
+                run, native, broker = self.ready(provider, grants=(grant,))
+                observed = [run.config_digest]
+                checks = []
+
+                def verify(bound):
+                    checks.append(bound.config_digest)
+                    if observed[0] != bound.config_digest:
+                        raise BrokerDenied("effective configuration changed")
+
+                broker.config_check = verify
+                self.assertEqual(
+                    broker.call(
+                        native,
+                        "turn",
+                        "control",
+                        event("Read", {"file_path": "public.txt"}),
+                    ),
+                    "authorized read control",
+                )
+                observed[0] = "changed-server-config"
+                self.denied(
+                    broker,
+                    native,
+                    event(intent.tool_name, dict(intent.arguments)),
+                    "mutation",
+                )
+                self.assertEqual(self.remote_calls, [])
+                self.assertGreaterEqual(len(checks), 2)
+                broker.config_check = unqualified_config
+                self.denied(broker, native, event("Read", {"file_path": "public.txt"}))
+                later_checks = []
+
+                def changes_after_preflight(bound):
+                    later_checks.append(bound.config_digest)
+                    if len(later_checks) > 1:
+                        raise BrokerDenied("config changed before the effect")
+
+                broker.config_check = changes_after_preflight
+                self.denied(
+                    broker,
+                    native,
+                    event(intent.tool_name, dict(intent.arguments)),
+                    "late-change",
+                )
+                self.assertEqual(len(later_checks), 2)
+                self.assertEqual(self.remote_calls, [])
+
+    def test_private_pending_arguments_require_manual_route_without_persistence(self):
+        run, native, broker = self.ready()
+        self.denied(
+            broker,
+            native,
+            event("Bash", {"command": "password=synthetic-private-value git push"}),
+            "private",
+        )
+        self.assertEqual(self.registry.pending_questions(run.run_id), ())
+        self.assertEqual(self.registry.pending_outbox(), ())
+
+    def test_single_use_remote_approval_rejects_replay_and_changed_payload(self):
+        for provider in ("claude", "codex"):
+            with self.subTest(provider=provider):
+                intent = ToolIntent(
+                    "mcp__linear__save_issue", {"team": "PER", "title": "one create"}
+                )
+                grant = RemoteGrant(
+                    "PER-60",
+                    "linear",
+                    "save_issue",
+                    "create_issue",
+                    intent.arguments_digest,
+                )
+                _, native, broker = self.ready(provider, grants=(grant,))
+                before = len(self.remote_calls)
+                self.assertEqual(
+                    broker.call(
+                        native,
+                        "turn",
+                        "create",
+                        event(intent.tool_name, dict(intent.arguments)),
+                    ),
+                    {"ok": True},
+                )
+                self.denied(
+                    broker,
+                    native,
+                    event(intent.tool_name, dict(intent.arguments)),
+                    "create",
+                )
+                self.denied(
+                    broker,
+                    native,
+                    event(intent.tool_name, dict(intent.arguments)),
+                    "another-id",
+                )
+                self.denied(
+                    broker,
+                    native,
+                    event(intent.tool_name, {"team": "PER", "title": "changed"}),
+                    "create",
+                )
+                restarted = GuardBroker(
+                    BindingRegistry(self.registry.path),
+                    broker.scope,
+                    ticket_check=broker.ticket_check,
+                    config_check=broker.config_check,
+                    remote_gateway=broker.remote_gateway,
+                )
+                self.denied(
+                    restarted,
+                    native,
+                    event(intent.tool_name, dict(intent.arguments)),
+                    "after-restart",
+                )
+                self.assertEqual(len(self.remote_calls) - before, 1)
+
+    def test_uncertain_remote_outcome_keeps_approval_consumed(self):
+        intent = ToolIntent(
+            "mcp__linear__save_issue", {"team": "PER", "title": "uncertain outcome"}
+        )
+        grant = RemoteGrant(
+            "PER-60", "linear", "save_issue", "create_issue", intent.arguments_digest
+        )
+        _, native, broker = self.ready(grants=(grant,))
+
+        def uncertain(name, arguments):
+            self.remote_calls.append((name, dict(arguments)))
+            raise TimeoutError("response lost after effect")
+
+        broker.remote_gateway = uncertain
+        self.denied(
+            broker, native, event(intent.tool_name, dict(intent.arguments)), "create"
+        )
+        self.denied(
+            broker, native, event(intent.tool_name, dict(intent.arguments)), "retry"
+        )
+        self.assertEqual(len(self.remote_calls), 1)
+
+    def test_concurrent_remote_approval_has_exactly_one_effect(self):
+        intent = ToolIntent(
+            "mcp__linear__save_issue", {"team": "PER", "title": "racing create"}
+        )
+        grant = RemoteGrant(
+            "PER-60", "linear", "save_issue", "create_issue", intent.arguments_digest
+        )
+        _, native, broker = self.ready(grants=(grant,))
+
+        def attempt(request):
+            try:
+                broker.call(
+                    native,
+                    "turn",
+                    request,
+                    event(intent.tool_name, dict(intent.arguments)),
+                )
+                return "effect"
+            except BrokerDenied:
+                return "denied"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(attempt, ("left", "right")))
+        self.assertCountEqual(outcomes, ["effect", "denied"])
+        self.assertEqual(len(self.remote_calls), 1)
+
+    def test_fresh_explicit_approval_id_permits_one_new_exact_attempt(self):
+        intent = ToolIntent(
+            "mcp__linear__save_issue", {"team": "PER", "title": "explicit approval"}
+        )
+        first = RemoteGrant(
+            "PER-60",
+            "linear",
+            "save_issue",
+            "create_issue",
+            intent.arguments_digest,
+            "approval-1",
+        )
+        _, native, broker = self.ready(grants=(first,))
+        call = event(intent.tool_name, dict(intent.arguments))
+        broker.call(native, "turn", "first", call)
+        self.denied(broker, native, call, "repeat")
+        second = replace(first, approval_id="approval-2")
+        renewed = GuardBroker(
+            self.registry,
+            replace(broker.scope, remote_grants=(second,)),
+            ticket_check=broker.ticket_check,
+            config_check=broker.config_check,
+            remote_gateway=broker.remote_gateway,
+        )
+        renewed.call(native, "turn", "new-explicit-approval", call)
+        self.denied(renewed, native, call, "repeat-new")
+        changed = ToolIntent(
+            intent.tool_name, {"team": "PER", "title": "changed payload"}
+        )
+        reused = replace(second, arguments_digest=changed.arguments_digest)
+        invalid = GuardBroker(
+            self.registry,
+            replace(broker.scope, remote_grants=(reused,)),
+            ticket_check=broker.ticket_check,
+            config_check=broker.config_check,
+            remote_gateway=broker.remote_gateway,
+        )
+        self.denied(
+            invalid,
+            native,
+            event(changed.tool_name, dict(changed.arguments)),
+            "same-id-different-payload",
+        )
+        self.assertEqual(len(self.remote_calls), 2)
+
+    def test_waiting_broker_observation_renews_before_late_answer(self):
+        now = [1000.0]
+        self.registry.clock = lambda: now[0]
+        for provider in ("claude", "codex"):
+            run, native, broker = self.ready(provider)
+            pending = event("Bash", {"command": "git push origin per-60-codex"})
+            self.denied(broker, native, pending, "approval")
+            now[0] += 301
+            # A trusted pending observation renews from durable exact identity,
+            # without granting execution or altering the original question.
+            self.denied(broker, native, pending, "approval")
+            self.assertEqual(len(self.registry.pending_questions(run.run_id)), 1)
+            self.registry.answer_question(
+                native, "turn", "approval", {"selection": "yes"}
+            )
+            self.assertEqual(self.registry.pending_questions(run.run_id), ())
+            self.registry.admit_turn(
+                native,
+                "turn-2",
+                validate_ticket=lambda _: True,
+                validate_config=lambda _: True,
+            )
+            self.assertEqual(self.registry.resolve(native, "turn-2").state, "admitted")
 
     def test_cmp_01_03_initial_profile_has_no_container_route(self):
         _, native, broker = self.ready(profile=Profile.CODEX_REVIEW_READ_ONLY)
