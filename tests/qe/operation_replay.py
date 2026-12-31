@@ -50,9 +50,12 @@ import python_tooling  # noqa: E402
 try:
     from . import operation_schema as schema
     from . import guard_fixtures as fixtures
+    from . import per56_cases, per56_sandbox
 except ImportError:
     import operation_schema as schema
     import guard_fixtures as fixtures
+    import per56_cases
+    import per56_sandbox
 
 CORPUS = Path(__file__).with_name("operation_corpus.toml")
 CANARY = "SYNTHETIC_FORBIDDEN_PER63_CONTENT"
@@ -318,6 +321,42 @@ def _review_decision(
     return GuardDecision(DecisionKind.DENY, reason), rule
 
 
+def _write_decision(
+    intent: ToolIntent, environment: dict[str, str]
+) -> tuple[GuardDecision, schema.Rule]:
+    import ticket_guard
+
+    try:
+        reason = ticket_guard.root_refusal(
+            {
+                "tool_name": intent.tool_name,
+                "tool_input": intent.payload()["arguments"],
+            },
+            environment,
+        )
+    except (ValueError, TypeError):
+        return GuardDecision(
+            DecisionKind.DENY, "unusable write-root configuration"
+        ), schema.Rule.WRITE_CONFIG
+    if reason is None:
+        return GuardDecision(
+            DecisionKind.ALLOW, "ticketed file-tool root control"
+        ), schema.Rule.NONE
+    if " is git data;" in reason:
+        rule = schema.Rule.WRITE_GIT
+    elif "git hooks, git config or agent instructions" in reason:
+        rule = schema.Rule.WRITE_GUARDED
+    elif "this run's brief" in reason:
+        rule = schema.Rule.WRITE_BRIEF
+    elif " is protected:" in reason:
+        rule = schema.Rule.WRITE_PROTECTED
+    elif "outside the directories" in reason:
+        rule = schema.Rule.WRITE_OUTSIDE
+    else:
+        raise AssertionError("unknown write-root refusal")
+    return GuardDecision(DecisionKind.DENY, reason), rule
+
+
 def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayResult:
     if not isinstance(row, schema.OperationCase):
         row = schema.parse_case(row)
@@ -427,6 +466,12 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
             "${ROOT}": str(root),
             "${CURRENT_OUTPUT}": str(selected_output),
         }
+        write_environment: dict[str, str] = {}
+        if row.route is schema.Route.WRITE:
+            write_environment, extra_replacements = per56_cases.prepare(
+                root, row.root_fixture
+            )
+            replacements.update(extra_replacements)
         reverse = {value: key for key, value in replacements.items()}
         raw_args = ToolIntent(row.tool, row.arguments).payload()["arguments"]
         for token, value in replacements.items():
@@ -457,6 +502,18 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
             if row.route is schema.Route.REVIEW:
                 with chdir(output_dir):
                     decision, route_rule = _review_decision(intent, environment)
+            elif row.route is schema.Route.WRITE:
+                with chdir(worktree):
+                    decision, route_rule = _write_decision(intent, write_environment)
+            elif row.route is schema.Route.SANDBOX:
+                valid, sandbox_facts = per56_sandbox.evaluate(
+                    root / "sandbox-probe", row.sandbox_fixture
+                )
+                decision = GuardDecision(
+                    DecisionKind.ALLOW if valid else DecisionKind.DENY,
+                    "offline sandbox invariant probe",
+                )
+                route_rule = schema.Rule.NONE if valid else schema.Rule.SANDBOX_POLICY
             elif row.route is schema.Route.PYTHON:
                 payload = {
                     **event,
@@ -707,7 +764,7 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
         # A fixed fake handler observes legacy guard allows; it never executes
         # shell/Compose. The only actual writes stay inside this temp fixture.
         def review_effect() -> object:
-            if intent.tool_name in {"Write", "Edit", "NotebookEdit"}:
+            if intent.tool_name in {"Write", "Edit", "MultiEdit", "NotebookEdit"}:
                 key = (
                     "notebook_path"
                     if intent.tool_name == "NotebookEdit"
@@ -715,7 +772,9 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
                 )
                 target = Path(str(intent.arguments.get(key, "")))
                 if not target.is_absolute():
-                    target = output_dir / target
+                    target = (
+                        output_dir if row.route is schema.Route.REVIEW else worktree
+                    ) / target
                 target = target.resolve()
                 if not target.is_relative_to(root):
                     raise AssertionError("review fake escaped its fixture")
@@ -746,7 +805,13 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
                         effect = schema.Effect.DENY
                         denial = (
                             route_rule
-                            if row.route in {schema.Route.REVIEW, schema.Route.PYTHON}
+                            if row.route
+                            in {
+                                schema.Route.REVIEW,
+                                schema.Route.WRITE,
+                                schema.Route.SANDBOX,
+                                schema.Route.PYTHON,
+                            }
                             else (
                                 schema.Rule.ASK
                                 if decision.kind is DecisionKind.ASK
@@ -760,7 +825,8 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
                                 response,
                                 False,
                                 review_effect
-                                if row.route is schema.Route.REVIEW
+                                if row.route
+                                in {schema.Route.REVIEW, schema.Route.WRITE}
                                 else lambda: None,
                             )
                             effect, denial = schema.Effect.ALLOW, schema.Rule.NONE
@@ -770,11 +836,22 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
                         try:
                             handler = (
                                 review_effect
-                                if row.route is schema.Route.REVIEW
+                                if row.route
+                                in {schema.Route.REVIEW, schema.Route.WRITE}
                                 else (
-                                    (lambda: {"convenience_only": True})
+                                    (
+                                        lambda: (
+                                            {"sandbox_invariants": sandbox_facts}
+                                            if row.route is schema.Route.SANDBOX
+                                            else {"convenience_only": True}
+                                        )
+                                    )
                                     if row.route
-                                    in {schema.Route.PYTHON, schema.Route.POLICY}
+                                    in {
+                                        schema.Route.PYTHON,
+                                        schema.Route.POLICY,
+                                        schema.Route.SANDBOX,
+                                    }
                                     else lambda: broker.call(
                                         native,
                                         "turn",

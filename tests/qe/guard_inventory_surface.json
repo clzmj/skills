@@ -717,6 +717,301 @@
       "tuple((grant for grant in context.remote_grants if grant.ticket_id == context.ticket_id and grant.server == server and (grant.method == method) and (grant.operation == operation) and (grant.arguments_digest == digest)))"
     ]
   },
+  "run_sandbox._import_target": {
+    "checks": [
+      "sandbox.imports.broken",
+      "sandbox.imports.files",
+      "sandbox.imports.missing",
+      "sandbox.integrity.detect",
+      "sandbox.integrity.quarantine-read",
+      "sandbox.integrity.quarantine-write",
+      "sandbox.integrity.restore",
+      "sandbox.settings.allowUnsandboxedCommands",
+      "sandbox.settings.allowWrite",
+      "sandbox.settings.blockWritesOutsideWorkingDirectories",
+      "sandbox.settings.denyWrite",
+      "sandbox.settings.enabled",
+      "sandbox.settings.failIfUnavailable"
+    ],
+    "comprehension_conditions": [],
+    "conditions": [
+      "'.git' in (part.casefold() for part in path.relative_to(top).parts)",
+      "not real.is_relative_to(top) or not os.access(real, os.R_OK)",
+      "not stat.S_ISREG(mode)"
+    ],
+    "match_guards": [],
+    "returns": [
+      "None",
+      "[]",
+      "found"
+    ]
+  },
+  "run_sandbox._quarantine": {
+    "checks": [
+      "sandbox.imports.broken",
+      "sandbox.imports.files",
+      "sandbox.imports.missing",
+      "sandbox.integrity.detect",
+      "sandbox.integrity.quarantine-read",
+      "sandbox.integrity.quarantine-write",
+      "sandbox.integrity.restore",
+      "sandbox.settings.allowUnsandboxedCommands",
+      "sandbox.settings.allowWrite",
+      "sandbox.settings.blockWritesOutsideWorkingDirectories",
+      "sandbox.settings.denyWrite",
+      "sandbox.settings.enabled",
+      "sandbox.settings.failIfUnavailable"
+    ],
+    "comprehension_conditions": [],
+    "conditions": [],
+    "match_guards": [],
+    "returns": []
+  },
+  "run_sandbox._run_settings": {
+    "checks": [
+      "sandbox.imports.broken",
+      "sandbox.imports.files",
+      "sandbox.imports.missing",
+      "sandbox.integrity.detect",
+      "sandbox.integrity.quarantine-read",
+      "sandbox.integrity.quarantine-write",
+      "sandbox.integrity.restore",
+      "sandbox.settings.allowUnsandboxedCommands",
+      "sandbox.settings.allowWrite",
+      "sandbox.settings.blockWritesOutsideWorkingDirectories",
+      "sandbox.settings.denyWrite",
+      "sandbox.settings.enabled",
+      "sandbox.settings.failIfUnavailable"
+    ],
+    "comprehension_conditions": [],
+    "conditions": [
+      "sys.platform == MACOS"
+    ],
+    "match_guards": [],
+    "returns": [
+      "{'disableAllHooks': False, 'env': environment, 'permissions': {'additionalDirectories': [str(path) for path in directories], 'allow': [f'Read(/{brief_dir}/**)'] if readable else [], 'blockWritesOutsideWorkingDirectories': True}, 'sandbox': {'enabled': True, 'failIfUnavailable': True, 'autoAllowBashIfSandboxed': True, 'allowUnsandboxedCommands': False, 'excludedCommands': excluded, 'filesystem': {'allowWrite': [str(path) for path in writes], 'denyWrite': [str(path) for path in _denied(denied, writes)]}, 'network': network}}"
+    ]
+  },
+  "run_sandbox.find_imports": {
+    "checks": [
+      "sandbox.imports.broken",
+      "sandbox.imports.files",
+      "sandbox.imports.missing",
+      "sandbox.integrity.detect",
+      "sandbox.integrity.quarantine-read",
+      "sandbox.integrity.quarantine-write",
+      "sandbox.integrity.restore",
+      "sandbox.settings.allowUnsandboxedCommands",
+      "sandbox.settings.allowWrite",
+      "sandbox.settings.blockWritesOutsideWorkingDirectories",
+      "sandbox.settings.denyWrite",
+      "sandbox.settings.enabled",
+      "sandbox.settings.failIfUnavailable"
+    ],
+    "comprehension_conditions": [
+      "(p / '.git').exists()",
+      "above.is_relative_to(top)",
+      "name.casefold() in ANY_DEPTH_NAMES"
+    ],
+    "conditions": [
+      "'\\x00' in name",
+      "(path, imported, loaded) in seen",
+      "absent.is_relative_to(top) and _is_absent(top, absent)",
+      "not real.is_file() or not (imported or _is_instructions(path.relative_to(top)))",
+      "not real.is_relative_to(top) or real == top",
+      "protect",
+      "protect is None",
+      "real not in listed",
+      "real.is_dir()",
+      "sure"
+    ],
+    "match_guards": [],
+    "returns": [
+      "Imports(*(sorted(found) for found in (files, unresolved, missing, broken)))"
+    ]
+  },
+  "run_sandbox.pending_restore": {
+    "checks": [
+      "sandbox.imports.broken",
+      "sandbox.imports.files",
+      "sandbox.imports.missing",
+      "sandbox.integrity.detect",
+      "sandbox.integrity.quarantine-read",
+      "sandbox.integrity.quarantine-write",
+      "sandbox.integrity.restore",
+      "sandbox.settings.allowUnsandboxedCommands",
+      "sandbox.settings.allowWrite",
+      "sandbox.settings.blockWritesOutsideWorkingDirectories",
+      "sandbox.settings.denyWrite",
+      "sandbox.settings.enabled",
+      "sandbox.settings.failIfUnavailable"
+    ],
+    "comprehension_conditions": [],
+    "conditions": [],
+    "match_guards": [],
+    "returns": [
+      "([], [CHECK_FAILED])",
+      "([name for r in restores for name in r.reverted], [name for r in restores for name in r.failed])"
+    ]
+  },
+  "run_sandbox.quarantined": {
+    "checks": [
+      "sandbox.imports.broken",
+      "sandbox.imports.files",
+      "sandbox.imports.missing",
+      "sandbox.integrity.detect",
+      "sandbox.integrity.quarantine-read",
+      "sandbox.integrity.quarantine-write",
+      "sandbox.integrity.restore",
+      "sandbox.settings.allowUnsandboxedCommands",
+      "sandbox.settings.allowWrite",
+      "sandbox.settings.blockWritesOutsideWorkingDirectories",
+      "sandbox.settings.denyWrite",
+      "sandbox.settings.enabled",
+      "sandbox.settings.failIfUnavailable"
+    ],
+    "comprehension_conditions": [],
+    "conditions": [
+      "any((overlaps(root, directory) for directory in directories))"
+    ],
+    "match_guards": [],
+    "returns": [
+      "None",
+      "marker"
+    ]
+  },
+  "run_sandbox.restore_protected": {
+    "checks": [
+      "sandbox.imports.broken",
+      "sandbox.imports.files",
+      "sandbox.imports.missing",
+      "sandbox.integrity.detect",
+      "sandbox.integrity.quarantine-read",
+      "sandbox.integrity.quarantine-write",
+      "sandbox.integrity.restore",
+      "sandbox.settings.allowUnsandboxedCommands",
+      "sandbox.settings.allowWrite",
+      "sandbox.settings.blockWritesOutsideWorkingDirectories",
+      "sandbox.settings.denyWrite",
+      "sandbox.settings.enabled",
+      "sandbox.settings.failIfUnavailable"
+    ],
+    "comprehension_conditions": [],
+    "conditions": [
+      "(reverted := [name for r in restores for name in r.reverted])",
+      "lines",
+      "restore.failed"
+    ],
+    "match_guards": [],
+    "returns": [
+      "failed"
+    ]
+  },
+  "run_sandbox.settings": {
+    "checks": [
+      "sandbox.imports.broken",
+      "sandbox.imports.files",
+      "sandbox.imports.missing",
+      "sandbox.integrity.detect",
+      "sandbox.integrity.quarantine-read",
+      "sandbox.integrity.quarantine-write",
+      "sandbox.integrity.restore",
+      "sandbox.settings.allowUnsandboxedCommands",
+      "sandbox.settings.allowWrite",
+      "sandbox.settings.blockWritesOutsideWorkingDirectories",
+      "sandbox.settings.denyWrite",
+      "sandbox.settings.enabled",
+      "sandbox.settings.failIfUnavailable"
+    ],
+    "comprehension_conditions": [
+      "(path := (d / '.git')).is_file()",
+      "path.is_symlink()"
+    ],
+    "conditions": [
+      "directory.is_dir()",
+      "git",
+      "sys.platform == MACOS"
+    ],
+    "match_guards": [],
+    "returns": [
+      "_run_settings(environment=environment, directories=[roots.run_dir, roots.scratch], brief_dir=brief_dir, excluded=excluded_commands(), writes=writes, denied=denied)"
+    ]
+  },
+  "run_sandbox.write_integrity_spec": {
+    "checks": [
+      "sandbox.imports.broken",
+      "sandbox.imports.files",
+      "sandbox.imports.missing",
+      "sandbox.integrity.detect",
+      "sandbox.integrity.quarantine-read",
+      "sandbox.integrity.quarantine-write",
+      "sandbox.integrity.restore",
+      "sandbox.settings.allowUnsandboxedCommands",
+      "sandbox.settings.allowWrite",
+      "sandbox.settings.blockWritesOutsideWorkingDirectories",
+      "sandbox.settings.denyWrite",
+      "sandbox.settings.enabled",
+      "sandbox.settings.failIfUnavailable"
+    ],
+    "comprehension_conditions": [],
+    "conditions": [],
+    "match_guards": [],
+    "returns": [
+      "write_private(path, json.dumps(checkouts).encode())"
+    ]
+  },
+  "ticket_guard._changes_protected": {
+    "checks": [
+      "write.allowed-roots",
+      "write.any-depth..agents",
+      "write.any-depth..claude",
+      "write.any-depth..codex",
+      "write.any-depth.AGENTS.md",
+      "write.any-depth.AGENTS.override.md",
+      "write.any-depth.CLAUDE.local.md",
+      "write.any-depth.CLAUDE.md",
+      "write.brief-path",
+      "write.git-directory",
+      "write.guarded-paths",
+      "write.legacy-missing-roots",
+      "write.protected-link-target",
+      "write.protected-names",
+      "write.protected..agents",
+      "write.protected..bash_profile",
+      "write.protected..bashrc",
+      "write.protected..claude",
+      "write.protected..codex",
+      "write.protected..gitconfig",
+      "write.protected..gitmodules",
+      "write.protected..idea",
+      "write.protected..mcp.json",
+      "write.protected..profile",
+      "write.protected..ripgreprc",
+      "write.protected..vscode",
+      "write.protected..zprofile",
+      "write.protected..zshrc",
+      "write.protected.AGENTS.md",
+      "write.protected.AGENTS.override.md",
+      "write.protected.CLAUDE.local.md",
+      "write.protected.CLAUDE.md",
+      "write.roots.absolute",
+      "write.roots.configuration",
+      "write.roots.list-type",
+      "write.roots.nonempty"
+    ],
+    "comprehension_conditions": [
+      "_folded(os.path.realpath(parent)) == top"
+    ],
+    "conditions": [
+      "is_protected(name)",
+      "path.is_relative_to(top)"
+    ],
+    "match_guards": [],
+    "returns": [
+      "True",
+      "any((paths[1].is_relative_to(_folded(os.path.realpath(root / name))) for name in PROTECTED))"
+    ]
+  },
   "ticket_guard._compose_projects": {
     "checks": [
       "compose.alias.docker-compose",
@@ -1058,6 +1353,7 @@
       "review.write.output-safe",
       "review.write.realpath",
       "review.write.tool.Edit",
+      "review.write.tool.MultiEdit",
       "review.write.tool.NotebookEdit",
       "review.write.tool.Write"
     ],
@@ -1066,6 +1362,52 @@
     "match_guards": [],
     "returns": [
       "Path(str(path).casefold())"
+    ]
+  },
+  "ticket_guard._is_inside": {
+    "checks": [
+      "write.allowed-roots",
+      "write.any-depth..agents",
+      "write.any-depth..claude",
+      "write.any-depth..codex",
+      "write.any-depth.AGENTS.md",
+      "write.any-depth.AGENTS.override.md",
+      "write.any-depth.CLAUDE.local.md",
+      "write.any-depth.CLAUDE.md",
+      "write.brief-path",
+      "write.git-directory",
+      "write.guarded-paths",
+      "write.legacy-missing-roots",
+      "write.protected-link-target",
+      "write.protected-names",
+      "write.protected..agents",
+      "write.protected..bash_profile",
+      "write.protected..bashrc",
+      "write.protected..claude",
+      "write.protected..codex",
+      "write.protected..gitconfig",
+      "write.protected..gitmodules",
+      "write.protected..idea",
+      "write.protected..mcp.json",
+      "write.protected..profile",
+      "write.protected..ripgreprc",
+      "write.protected..vscode",
+      "write.protected..zprofile",
+      "write.protected..zshrc",
+      "write.protected.AGENTS.md",
+      "write.protected.AGENTS.override.md",
+      "write.protected.CLAUDE.local.md",
+      "write.protected.CLAUDE.md",
+      "write.roots.absolute",
+      "write.roots.configuration",
+      "write.roots.list-type",
+      "write.roots.nonempty"
+    ],
+    "comprehension_conditions": [],
+    "conditions": [],
+    "match_guards": [],
+    "returns": [
+      "os.path.isabs(target) and all((Path(os.path.realpath(path)).is_relative_to(directory) for path in (target, os.path.normpath(target))))"
     ]
   },
   "ticket_guard._overrides": {
@@ -1460,6 +1802,52 @@
       "match[0]"
     ]
   },
+  "ticket_guard._written_path": {
+    "checks": [
+      "write.allowed-roots",
+      "write.any-depth..agents",
+      "write.any-depth..claude",
+      "write.any-depth..codex",
+      "write.any-depth.AGENTS.md",
+      "write.any-depth.AGENTS.override.md",
+      "write.any-depth.CLAUDE.local.md",
+      "write.any-depth.CLAUDE.md",
+      "write.brief-path",
+      "write.git-directory",
+      "write.guarded-paths",
+      "write.legacy-missing-roots",
+      "write.protected-link-target",
+      "write.protected-names",
+      "write.protected..agents",
+      "write.protected..bash_profile",
+      "write.protected..bashrc",
+      "write.protected..claude",
+      "write.protected..codex",
+      "write.protected..gitconfig",
+      "write.protected..gitmodules",
+      "write.protected..idea",
+      "write.protected..mcp.json",
+      "write.protected..profile",
+      "write.protected..ripgreprc",
+      "write.protected..vscode",
+      "write.protected..zprofile",
+      "write.protected..zshrc",
+      "write.protected.AGENTS.md",
+      "write.protected.AGENTS.override.md",
+      "write.protected.CLAUDE.local.md",
+      "write.protected.CLAUDE.md",
+      "write.roots.absolute",
+      "write.roots.configuration",
+      "write.roots.list-type",
+      "write.roots.nonempty"
+    ],
+    "comprehension_conditions": [],
+    "conditions": [],
+    "match_guards": [],
+    "returns": [
+      "data['tool_input']['notebook_path' if notebook else 'file_path']"
+    ]
+  },
   "ticket_guard.creates_issue": {
     "checks": [
       "remote-create.id-key.id",
@@ -1558,6 +1946,101 @@
     "match_guards": [],
     "returns": [
       "isinstance(tool_input, dict) and bool(tool_input.get('team')) and bool(tool_input.get('title')) and (not any((key in tool_input for key in ISSUE_ID_KEYS)))"
+    ]
+  },
+  "ticket_guard.is_protected": {
+    "checks": [
+      "write.allowed-roots",
+      "write.any-depth..agents",
+      "write.any-depth..claude",
+      "write.any-depth..codex",
+      "write.any-depth.AGENTS.md",
+      "write.any-depth.AGENTS.override.md",
+      "write.any-depth.CLAUDE.local.md",
+      "write.any-depth.CLAUDE.md",
+      "write.brief-path",
+      "write.git-directory",
+      "write.guarded-paths",
+      "write.legacy-missing-roots",
+      "write.protected-link-target",
+      "write.protected-names",
+      "write.protected..agents",
+      "write.protected..bash_profile",
+      "write.protected..bashrc",
+      "write.protected..claude",
+      "write.protected..codex",
+      "write.protected..gitconfig",
+      "write.protected..gitmodules",
+      "write.protected..idea",
+      "write.protected..mcp.json",
+      "write.protected..profile",
+      "write.protected..ripgreprc",
+      "write.protected..vscode",
+      "write.protected..zprofile",
+      "write.protected..zshrc",
+      "write.protected.AGENTS.md",
+      "write.protected.AGENTS.override.md",
+      "write.protected.CLAUDE.local.md",
+      "write.protected.CLAUDE.md",
+      "write.roots.absolute",
+      "write.roots.configuration",
+      "write.roots.list-type",
+      "write.roots.nonempty"
+    ],
+    "comprehension_conditions": [],
+    "conditions": [
+      "ANY_DEPTH_NAMES.intersection(name.casefold().split('/'))"
+    ],
+    "match_guards": [],
+    "returns": [
+      "True",
+      "any((name == path or name.startswith(f'{path}/') for path in PROTECTED))"
+    ]
+  },
+  "ticket_guard.is_review": {
+    "checks": [
+      "write.allowed-roots",
+      "write.any-depth..agents",
+      "write.any-depth..claude",
+      "write.any-depth..codex",
+      "write.any-depth.AGENTS.md",
+      "write.any-depth.AGENTS.override.md",
+      "write.any-depth.CLAUDE.local.md",
+      "write.any-depth.CLAUDE.md",
+      "write.brief-path",
+      "write.git-directory",
+      "write.guarded-paths",
+      "write.legacy-missing-roots",
+      "write.protected-link-target",
+      "write.protected-names",
+      "write.protected..agents",
+      "write.protected..bash_profile",
+      "write.protected..bashrc",
+      "write.protected..claude",
+      "write.protected..codex",
+      "write.protected..gitconfig",
+      "write.protected..gitmodules",
+      "write.protected..idea",
+      "write.protected..mcp.json",
+      "write.protected..profile",
+      "write.protected..ripgreprc",
+      "write.protected..vscode",
+      "write.protected..zprofile",
+      "write.protected..zshrc",
+      "write.protected.AGENTS.md",
+      "write.protected.AGENTS.override.md",
+      "write.protected.CLAUDE.local.md",
+      "write.protected.CLAUDE.md",
+      "write.roots.absolute",
+      "write.roots.configuration",
+      "write.roots.list-type",
+      "write.roots.nonempty"
+    ],
+    "comprehension_conditions": [],
+    "conditions": [],
+    "match_guards": [],
+    "returns": [
+      "bool(environment.get(REVIEW_OUTPUT_ENV) or environment.get(REVIEW_ENV) == '1')"
     ]
   },
   "ticket_guard.issue_id": {
@@ -1735,6 +2218,7 @@
       "review.write.output-safe",
       "review.write.realpath",
       "review.write.tool.Edit",
+      "review.write.tool.MultiEdit",
       "review.write.tool.NotebookEdit",
       "review.write.tool.Write"
     ],
@@ -1798,19 +2282,20 @@
       "review.write.output-safe",
       "review.write.realpath",
       "review.write.tool.Edit",
+      "review.write.tool.MultiEdit",
       "review.write.tool.NotebookEdit",
       "review.write.tool.Write"
     ],
     "comprehension_conditions": [],
     "conditions": [
+      "_is_inside(target, allowed)",
       "leaves",
       "not CONTAINER_TOKEN.search(command.replace('\\\\\\n', ''))",
       "not output",
       "not output and environment.get(REVIEW_ENV) != '1'",
-      "os.path.isabs(target) and all((Path(os.path.realpath(path)).is_relative_to(allowed) for path in (target, os.path.normpath(target))))",
       "tool in (ShellTool.BASH, ShellTool.MONITOR)",
       "tool not in tuple(FileTool)",
-      "unsafe_review_output(allowed)"
+      "unsafe_write_root(allowed)"
     ],
     "match_guards": [],
     "returns": [
@@ -1820,6 +2305,64 @@
       "None",
       "f'Blocked: this review run may only write under {allowed}.'",
       "f'Blocked: {REVIEW_OUTPUT_ENV} may not be $HOME, / or hold guard state.'"
+    ]
+  },
+  "ticket_guard.root_refusal": {
+    "checks": [
+      "write.allowed-roots",
+      "write.any-depth..agents",
+      "write.any-depth..claude",
+      "write.any-depth..codex",
+      "write.any-depth.AGENTS.md",
+      "write.any-depth.AGENTS.override.md",
+      "write.any-depth.CLAUDE.local.md",
+      "write.any-depth.CLAUDE.md",
+      "write.brief-path",
+      "write.git-directory",
+      "write.guarded-paths",
+      "write.legacy-missing-roots",
+      "write.protected-link-target",
+      "write.protected-names",
+      "write.protected..agents",
+      "write.protected..bash_profile",
+      "write.protected..bashrc",
+      "write.protected..claude",
+      "write.protected..codex",
+      "write.protected..gitconfig",
+      "write.protected..gitmodules",
+      "write.protected..idea",
+      "write.protected..mcp.json",
+      "write.protected..profile",
+      "write.protected..ripgreprc",
+      "write.protected..vscode",
+      "write.protected..zprofile",
+      "write.protected..zshrc",
+      "write.protected.AGENTS.md",
+      "write.protected.AGENTS.override.md",
+      "write.protected.CLAUDE.local.md",
+      "write.protected.CLAUDE.md",
+      "write.roots.absolute",
+      "write.roots.configuration",
+      "write.roots.list-type",
+      "write.roots.nonempty"
+    ],
+    "comprehension_conditions": [],
+    "conditions": [
+      "'.git' in _folded(os.path.realpath(target)).parts",
+      "WRITE_ROOTS_ENV not in environment",
+      "any((_changes_protected(target, root) for root in roots))",
+      "any((_is_inside(target, root) for root in roots))",
+      "any((path.is_relative_to(guarded) for path in written))",
+      "brief and _folded(os.path.realpath(target)) == _folded(os.path.realpath(brief))"
+    ],
+    "match_guards": [],
+    "returns": [
+      "None",
+      "f\"Blocked: {target} is this run's brief.\"",
+      "f'Blocked: {target} is git data; change it with git commands.'",
+      "f'Blocked: {target} is git hooks, git config or agent instructions.'",
+      "f'Blocked: {target} is outside the directories this run may write to (absolute paths only): {_listed(roots)}.'",
+      "f'Blocked: {target} is protected: a ticketed run may not change Claude Code, editor or shell settings, or agent instruction files.'"
     ]
   },
   "ticket_guard.shell_commands": {
@@ -1900,7 +2443,7 @@
       "[words for words in commands if words]"
     ]
   },
-  "ticket_guard.unsafe_review_output": {
+  "ticket_guard.unsafe_write_root": {
     "checks": [
       "review.output.casefold",
       "review.output.guard..agents",
@@ -1921,6 +2464,7 @@
       "review.write.output-safe",
       "review.write.realpath",
       "review.write.tool.Edit",
+      "review.write.tool.MultiEdit",
       "review.write.tool.NotebookEdit",
       "review.write.tool.Write"
     ],
@@ -1932,6 +2476,54 @@
     "returns": [
       "True",
       "any((overlaps(output, guard) for name in GUARD_STATE_DIRS for guard in (home / name, os.path.realpath(home / name))))"
+    ]
+  },
+  "ticket_guard.write_roots": {
+    "checks": [
+      "write.allowed-roots",
+      "write.any-depth..agents",
+      "write.any-depth..claude",
+      "write.any-depth..codex",
+      "write.any-depth.AGENTS.md",
+      "write.any-depth.AGENTS.override.md",
+      "write.any-depth.CLAUDE.local.md",
+      "write.any-depth.CLAUDE.md",
+      "write.brief-path",
+      "write.git-directory",
+      "write.guarded-paths",
+      "write.legacy-missing-roots",
+      "write.protected-link-target",
+      "write.protected-names",
+      "write.protected..agents",
+      "write.protected..bash_profile",
+      "write.protected..bashrc",
+      "write.protected..claude",
+      "write.protected..codex",
+      "write.protected..gitconfig",
+      "write.protected..gitmodules",
+      "write.protected..idea",
+      "write.protected..mcp.json",
+      "write.protected..profile",
+      "write.protected..ripgreprc",
+      "write.protected..vscode",
+      "write.protected..zprofile",
+      "write.protected..zshrc",
+      "write.protected.AGENTS.md",
+      "write.protected.AGENTS.override.md",
+      "write.protected.CLAUDE.local.md",
+      "write.protected.CLAUDE.md",
+      "write.roots.absolute",
+      "write.roots.configuration",
+      "write.roots.list-type",
+      "write.roots.nonempty"
+    ],
+    "comprehension_conditions": [],
+    "conditions": [
+      "not isinstance(roots, list) or not roots or (not all(map(os.path.isabs, roots)))"
+    ],
+    "match_guards": [],
+    "returns": [
+      "[Path(root) for root in roots]"
     ]
   }
 }

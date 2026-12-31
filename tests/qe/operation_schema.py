@@ -11,6 +11,13 @@ from typing import Any
 
 from guard_policy import DecisionKind, Profile, ToolIntent
 
+try:
+    from .per56_cases import WriteFixture
+    from .per56_sandbox import SandboxFixture
+except ImportError:
+    from per56_cases import WriteFixture
+    from per56_sandbox import SandboxFixture
+
 
 class Route(StrEnum):
     BROKER = "offline-broker"
@@ -18,6 +25,8 @@ class Route(StrEnum):
     PYTHON = "offline-python"
     POLICY = "offline-policy"
     NATIVE = "native-admission"
+    WRITE = "offline-write"
+    SANDBOX = "offline-sandbox"
 
 
 class Classification(StrEnum):
@@ -206,6 +215,13 @@ class Rule(StrEnum):
     REMOTE_SCOPE = "broker-remote-scope"
     REVIEW_NO_OUTPUT = "review-no-output"
     POLICY_REVIEW_OUTPUT = "policy:REV-03"
+    WRITE_CONFIG = "write-config"
+    WRITE_GIT = "write-git"
+    WRITE_GUARDED = "write-guarded"
+    WRITE_BRIEF = "write-brief"
+    WRITE_PROTECTED = "write-protected"
+    WRITE_OUTSIDE = "write-outside"
+    SANDBOX_POLICY = "sandbox-policy"
     M2_WRITE = "policy:M2-01"
     M2_UNKNOWN = "policy:M2-05"
     M2_ISOLATION = "policy:M2-06"
@@ -258,6 +274,8 @@ class OperationCase(Mapping[str, Any]):
     remote_gateway: bool = True
     control: str = ""
     changed_field: str = ""
+    root_fixture: WriteFixture = WriteFixture.NORMAL
+    sandbox_fixture: SandboxFixture = SandboxFixture.FS_01
 
     def __getitem__(self, key: str) -> Any:
         if key not in self.__dataclass_fields__:
@@ -290,6 +308,8 @@ ENUM_FIELDS = {
     "authority": AuthorityState,
     "read_fixture": ReadFixture,
     "review_fixture": ReviewFixture,
+    "root_fixture": WriteFixture,
+    "sandbox_fixture": SandboxFixture,
 }
 
 
@@ -360,6 +380,7 @@ def parse_case(raw: Mapping[str, Any]) -> OperationCase:
         "Monitor",
         "Write",
         "Edit",
+        "MultiEdit",
         "NotebookEdit",
     }:
         raise ValueError("unsupported legacy-review fake handler")
@@ -405,10 +426,20 @@ def load_cases(path: Path) -> list[OperationCase]:
     try:
         from .compose_cases import load_compose_rows
         from .guard_cases import load_guard_rows
+        from .per56_cases import load_write_rows
+        from .per56_sandbox import load_sandbox_rows
     except ImportError:
         from compose_cases import load_compose_rows
         from guard_cases import load_guard_rows
-    raw_rows = [*data["cases"], *load_compose_rows(), *load_guard_rows()]
+        from per56_cases import load_write_rows
+        from per56_sandbox import load_sandbox_rows
+    raw_rows = [
+        *data["cases"],
+        *load_compose_rows(),
+        *load_guard_rows(),
+        *load_write_rows(),
+        *load_sandbox_rows(),
+    ]
     cases = [parse_case({**defaults, **row}) for row in raw_rows]
     keys = [(row.id, row.variant) for row in cases]
     if len(set(keys)) != len(keys):

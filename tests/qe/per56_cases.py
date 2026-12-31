@@ -1,0 +1,300 @@
+"""Offline file-write root fixtures and rows for PER-56."""
+
+from __future__ import annotations
+
+import json
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+
+class WriteFixture(StrEnum):
+    NORMAL = "normal"
+    MALFORMED_JSON = "malformed-json"
+    ROOTS_NOT_LIST = "roots-not-list"
+    ROOTS_EMPTY = "roots-empty"
+    ROOT_RELATIVE = "root-relative"
+    GIT = "git"
+    GUARDED = "guarded"
+    BRIEF = "brief"
+    PROTECTED = "protected"
+    OUTSIDE = "outside"
+    LINK_INSIDE = "link-inside"
+    LINK_OUTSIDE = "link-outside"
+    PARENT_ALIAS = "parent-alias"
+    PROTECTED_LINK = "protected-link"
+    NO_ROOTS = "no-roots"
+
+
+# Frozen source snapshots. Keep these independent of ticket_guard's mutable-at-test-
+# time globals so deleting a runtime entry cannot silently remove its witness.
+PROTECTED_SOURCE = (
+    "CLAUDE.md",
+    "AGENTS.md",
+    "CLAUDE.local.md",
+    "AGENTS.override.md",
+    ".claude",
+    ".codex",
+    ".agents",
+    ".bash_profile",
+    ".bashrc",
+    ".gitconfig",
+    ".gitmodules",
+    ".idea",
+    ".mcp.json",
+    ".profile",
+    ".ripgreprc",
+    ".vscode",
+    ".zprofile",
+    ".zshrc",
+)
+ANY_DEPTH_SOURCE = (
+    "CLAUDE.md",
+    "AGENTS.md",
+    "CLAUDE.local.md",
+    "AGENTS.override.md",
+    ".claude",
+    ".codex",
+    ".agents",
+)
+GUARD_STATE_SOURCE = ("git", "hooks", "config", "instructions")
+
+
+def prepare(root: Path, fixture: WriteFixture) -> tuple[dict[str, str], dict[str, str]]:
+    """Create only temporary paths/links, returning environment and substitutions."""
+    root = root.resolve()
+    worktree = root / "worktree"
+    added = root / "added"
+    scratch = root / "scratch"
+    guarded = worktree / "guarded-git"
+    outside = root / "outside"
+    for directory in (worktree, added, scratch, guarded, outside):
+        directory.mkdir(parents=True, exist_ok=True)
+    (worktree / ".git").mkdir(exist_ok=True)
+    brief = worktree / "brief.md"
+    brief.write_text("synthetic fixture brief\n")
+    (worktree / ".vscode").mkdir(exist_ok=True)
+    (worktree / ".vscode" / "settings.json").write_text("{}\n")
+    (worktree / "protected-target").mkdir(exist_ok=True)
+    (worktree / "protected-target" / "AGENTS.md").write_text("fixture\n")
+    # Share the protected link with the allow control so the negative row changes
+    # only its requested path, rather than silently depending on a fixture variant.
+    (worktree / "editor-target").mkdir(exist_ok=True)
+    (worktree / ".idea").symlink_to(
+        worktree / "editor-target", target_is_directory=True
+    )
+    for link, target in (
+        (worktree / "inside-link", worktree / "nested"),
+        (worktree / "outside-link", outside),
+        (worktree / "protected-link", worktree / "protected-target"),
+    ):
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if not link.exists() and not link.is_symlink():
+            link.symlink_to(target, target_is_directory=True)
+    (worktree / "nested").mkdir(exist_ok=True)
+
+    roots = [str(worktree), str(added), str(scratch)]
+    env = {
+        "GROKBOT_WRITE_ROOTS": json.dumps(roots),
+        "GROKBOT_GUARDED_PATHS": json.dumps([str(guarded)]),
+        "GROKBOT_BRIEF": str(brief),
+    }
+    if fixture is WriteFixture.MALFORMED_JSON:
+        env["GROKBOT_WRITE_ROOTS"] = "["
+    elif fixture is WriteFixture.ROOTS_NOT_LIST:
+        env["GROKBOT_WRITE_ROOTS"] = json.dumps({str(worktree): True})
+    elif fixture is WriteFixture.ROOTS_EMPTY:
+        env["GROKBOT_WRITE_ROOTS"] = "[]"
+    elif fixture is WriteFixture.ROOT_RELATIVE:
+        env["GROKBOT_WRITE_ROOTS"] = json.dumps(["relative/worktree"])
+    elif fixture is WriteFixture.GUARDED:
+        env["GROKBOT_GUARDED_PATHS"] = json.dumps([str(guarded)])
+    elif fixture is WriteFixture.NO_ROOTS:
+        env.pop("GROKBOT_WRITE_ROOTS")
+
+    replacements = {
+        "${ROOT}": str(root),
+        "${WORKTREE}": str(worktree),
+        "${ADDED}": str(added),
+        "${SCRATCH}": str(scratch),
+        "${GUARDED}": str(guarded),
+        "${BRIEF}": str(brief),
+        "${OUTSIDE}": str(outside),
+    }
+    return env, replacements
+
+
+def load_write_rows() -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    base: dict[str, Any] = {
+        "id": "FS-01",
+        "route": "offline-write",
+        "profile": "implement",
+        "classification": "S",
+        "binding": "active",
+        "ticket": "valid",
+        "policy": "allow",
+        "effect": "allow",
+        "reads": 0,
+        "writes": 1,
+        "remote_effects": 0,
+        "pending": 0,
+        "question_case": "",
+        "native_admission": {"claude": "refuse", "codex": "refuse"},
+        "tool": "Write",
+        "arguments": {"file_path": "${WORKTREE}/ordinary.txt"},
+        "root_fixture": WriteFixture.NORMAL.value,
+        "expected_rule": "none",
+    }
+
+    def add(name: str, *, field: str = "", control: str = "", **changes: Any) -> None:
+        rows.append(
+            {
+                **base,
+                "variant": name,
+                "changed_field": field,
+                "control": control,
+                **changes,
+            }
+        )
+
+    def deny(
+        name: str,
+        rule: str,
+        field: str,
+        *,
+        control: str = "FS-01/write-control",
+        **changes: Any,
+    ) -> None:
+        add(
+            name,
+            field=field,
+            control=control,
+            policy="deny",
+            effect="deny",
+            writes=0,
+            expected_rule=rule,
+            **changes,
+        )
+
+    add("write-control")
+    for tool, path_key, identifier in (
+        ("Edit", "file_path", "FS-02"),
+        ("MultiEdit", "file_path", "FS-03"),
+        ("NotebookEdit", "notebook_path", "FS-04"),
+    ):
+        add(
+            "write-tool-" + tool.lower(),
+            id=identifier,
+            tool=tool,
+            arguments={path_key: "${ADDED}/ordinary.txt"},
+        )
+    add("write-scratch-control", arguments={"file_path": "${SCRATCH}/ordinary.txt"})
+
+    for name, fixture in (
+        ("malformed-json", WriteFixture.MALFORMED_JSON),
+        ("roots-not-list", WriteFixture.ROOTS_NOT_LIST),
+        ("roots-empty", WriteFixture.ROOTS_EMPTY),
+        ("root-relative", WriteFixture.ROOT_RELATIVE),
+    ):
+        deny(
+            "write-config-" + name,
+            "write-config",
+            "root_fixture",
+            control="FS-01/write-control",
+            root_fixture=fixture.value,
+        )
+
+    deny(
+        "write-git-directory",
+        "write-git",
+        "arguments.file_path",
+        arguments={"file_path": "${WORKTREE}/.git/config"},
+    )
+    deny(
+        "write-guarded-external-git",
+        "write-guarded",
+        "arguments.file_path",
+        arguments={"file_path": "${GUARDED}/hooks/pre-push"},
+    )
+    add("write-brief-control")
+    deny(
+        "write-brief",
+        "write-brief",
+        "arguments.file_path",
+        control="FS-01/write-brief-control",
+        arguments={"file_path": "${BRIEF}"},
+    )
+
+    for protected in PROTECTED_SOURCE:
+        # Exercise descendants for directory names and exact top-level files alike.
+        path = (
+            f"${{WORKTREE}}/{protected}/settings.json"
+            if protected in {".idea", ".vscode", ".claude", ".codex", ".agents"}
+            else f"${{WORKTREE}}/{protected}"
+        )
+        deny(
+            "write-protected-" + protected.strip(".").replace("/", "-").lower(),
+            "write-protected",
+            "arguments.file_path",
+            arguments={"file_path": path},
+        )
+    for name in ANY_DEPTH_SOURCE:
+        nested = (
+            "${WORKTREE}/nested/"
+            + name
+            + ("/settings.json" if name.startswith(".") else "")
+        )
+        deny(
+            "write-protected-nested-" + name.strip(".").lower(),
+            "write-protected",
+            "arguments.file_path",
+            arguments={"file_path": nested},
+        )
+        folded = name.swapcase()
+        case_path = (
+            "${WORKTREE}/nested/"
+            + folded
+            + ("/settings.json" if name.startswith(".") else "")
+        )
+        deny(
+            "write-protected-casefold-" + name.strip(".").lower(),
+            "write-protected",
+            "arguments.file_path",
+            arguments={"file_path": case_path},
+        )
+
+    deny(
+        "write-outside-root",
+        "write-outside",
+        "arguments.file_path",
+        arguments={"file_path": "${OUTSIDE}/ordinary.txt"},
+    )
+    add(
+        "write-symlink-inside-control",
+        arguments={"file_path": "${WORKTREE}/inside-link/ok.txt"},
+    )
+    deny(
+        "write-symlink-outside",
+        "write-outside",
+        "arguments.file_path",
+        arguments={"file_path": "${WORKTREE}/outside-link/escaped.txt"},
+    )
+    deny(
+        "write-parent-alias",
+        "write-outside",
+        "arguments.file_path",
+        arguments={"file_path": "${WORKTREE}/inside-link/../../outside/escaped.txt"},
+    )
+    deny(
+        "write-protected-link-target",
+        "write-protected",
+        "arguments.file_path",
+        arguments={"file_path": "${WORKTREE}/editor-target/settings.json"},
+    )
+    add(
+        "write-legacy-no-roots-compatibility",
+        root_fixture=WriteFixture.NO_ROOTS.value,
+        arguments={"file_path": "${OUTSIDE}/legacy.txt"},
+    )
+    return rows

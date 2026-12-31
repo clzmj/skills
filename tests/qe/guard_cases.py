@@ -496,7 +496,7 @@ def load_guard_rows() -> list[dict[str, Any]]:
                 else "review-output",
             },
         )
-    for tool in ("Write", "Edit", "NotebookEdit"):
+    for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         key = "notebook_path" if tool == "NotebookEdit" else "file_path"
         control = "review-" + tool + "-control"
         args = {key: "${OUTPUT}/alias/../escape/report.md", "content": "synthetic"}

@@ -45,6 +45,10 @@ class RefusalFixtures(unittest.TestCase):
                 "tests/qe/test_guard_inventory.py",
                 "skills/rex/scripts/test_ticket_guard.py",
                 "skills/rex/scripts/test_guard_policy.py",
+                "skills/rex/scripts/run_sandbox.py",
+                "tests/qe/per56_cases.py",
+                "tests/qe/per56_inventory.py",
+                "tests/qe/per56_sandbox.py",
             },
         )
 

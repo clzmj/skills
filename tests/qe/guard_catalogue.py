@@ -14,6 +14,7 @@ import guard_broker
 import guard_policy
 import guard_binding
 import ticket_guard
+import run_sandbox
 
 SURFACE_PATH = Path(__file__).with_name("guard_inventory_surface.json")
 SURFACE_GROUPS = {
@@ -26,7 +27,9 @@ SURFACE_GROUPS = {
     ),
     "review.": (
         ticket_guard.review_refusal,
-        ticket_guard.unsafe_review_output,
+        ticket_guard.unsafe_write_root,
+        ticket_guard._written_path,
+        ticket_guard._is_inside,
         ticket_guard.overlaps,
         ticket_guard._folded,
     ),
@@ -59,6 +62,26 @@ SURFACE_GROUPS = {
         guard_broker.GuardBroker.call,
         guard_broker._parts,
         guard_broker.read_approved,
+    ),
+    "write.": (
+        ticket_guard.write_roots,
+        ticket_guard.root_refusal,
+        ticket_guard.is_protected,
+        ticket_guard._changes_protected,
+        ticket_guard.is_review,
+        ticket_guard._written_path,
+        ticket_guard._is_inside,
+    ),
+    "sandbox.": (
+        run_sandbox._run_settings,
+        run_sandbox.settings,
+        run_sandbox.find_imports,
+        run_sandbox._import_target,
+        run_sandbox.write_integrity_spec,
+        run_sandbox.pending_restore,
+        run_sandbox.restore_protected,
+        run_sandbox._quarantine,
+        run_sandbox.quarantined,
     ),
 }
 

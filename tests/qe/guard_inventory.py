@@ -455,7 +455,7 @@ def _review_path_mutation(normalized: bool) -> ContextManager[Any]:
     replacement = "(target,)" if normalized else "(os.path.normpath(target),)"
     return _expr_mutation(
         ticket_guard,
-        ticket_guard.review_refusal,
+        ticket_guard._is_inside,
         "(target, os.path.normpath(target))",
         ast.parse(replacement, mode="eval").body,
     )
@@ -1236,14 +1236,14 @@ def inventory() -> tuple[GuardCheck, ...]:
         "review.write.output-safe",
         ticket_guard,
         ticket_guard.review_refusal,
-        "unsafe_review_output(allowed)",
+        "unsafe_write_root(allowed)",
         False,
         "review-output-protected",
     )
     expression(
         "review.write.absolute",
         ticket_guard,
-        ticket_guard.review_refusal,
+        ticket_guard._is_inside,
         "os.path.isabs(target)",
         True,
         "review-Write-relative",
@@ -1282,7 +1282,7 @@ def inventory() -> tuple[GuardCheck, ...]:
         name = next(item.name.lower() for item in ReviewGuard if item.value == guard)
         add(
             "review.output.guard." + guard,
-            "unsafe_review_output guard-root overlap",
+            "unsafe_write_root guard-root overlap",
             "review-guard-" + name,
             lambda guard=guard: _set_member_mutation(
                 ticket_guard, "GUARD_STATE_DIRS", guard
@@ -1290,7 +1290,7 @@ def inventory() -> tuple[GuardCheck, ...]:
         )
     add(
         "review.output.casefold",
-        "unsafe_review_output APFS case aliases",
+        "unsafe_write_root APFS case aliases",
         "review-output-protected-case",
         lambda: patch.object(
             ticket_guard, "_folded", side_effect=lambda path: Path(str(path))
@@ -1552,6 +1552,11 @@ def inventory() -> tuple[GuardCheck, ...]:
                 "source " + tool + " cross-project refusal",
             )
         )
+    from .per56_inventory import append_write_checks
+    from .per56_sandbox import append_sandbox_checks
+
+    append_write_checks(add, expression, checks)
+    append_sandbox_checks(add, expression, checks)
     return tuple(checks)
 
 
@@ -1639,6 +1644,31 @@ def validate_inventory(checks: Iterable[GuardCheck], rows: Iterable[Any]) -> Non
             ),
         }
     )
+    from .per56_cases import PROTECTED_SOURCE, ANY_DEPTH_SOURCE
+
+    required.update(
+        {
+            *("write.protected." + name for name in ticket_guard.PROTECTED),
+            *("write.any-depth." + name for name in ticket_guard.ANY_DEPTH),
+            *(
+                "sandbox.settings." + name
+                for name in (
+                    "enabled",
+                    "failIfUnavailable",
+                    "allowUnsandboxedCommands",
+                    "blockWritesOutsideWorkingDirectories",
+                    "allowWrite",
+                    "denyWrite",
+                )
+            ),
+        }
+    )
+    if set(PROTECTED_SOURCE) != set(ticket_guard.PROTECTED) or set(
+        ANY_DEPTH_SOURCE
+    ) != set(ticket_guard.ANY_DEPTH):
+        problems.append(
+            "PER-56 protected fixture inventory differs from the merged source"
+        )
     missing = required - nameset
     if missing:
         problems.append(f"omits checks: {sorted(missing)}")

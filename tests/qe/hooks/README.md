@@ -60,7 +60,7 @@ allow controls, each named denial, pending count, exact saved question/outbox
 payload, and repeat-attempt outcomes. The matrix is generated from
 `../guard_inventory.py`: every entry requires a source, a mutation and witness
 rows, and the mutation must fail both provider suites. The current inventory has
-271 checks and the combined corpus has 645 rows. Per-field remote negatives
+321 checks and the combined corpus has 707 rows. Per-field remote negatives
 are built from the control's own intent and change one grant attribute; the
 field-delta and predicate-truth tests reject shadowing by a second bad field.
 Other paired witnesses change one declared input field. Repeated enforcement
@@ -74,7 +74,18 @@ complete grant conjunction, authority/effect calls and finite name sets.
 comprehension conditions and returns across policy, broker, review, Compose,
 ticket and registry functions. A source-shape change requires an explicit
 inventory/witness review; regenerating only the refusal manifest cannot bless it.
-This structural catalogue is not a claim of live enforcement.
+This structural catalogue is not a claim of live enforcement. PER-56's merged
+file-tool APIs are evaluated through `offline-write` and `offline-review`: `root_refusal`,
+`write_roots`, `unsafe_write_root`, `_written_path`, `_is_inside` and the
+protected-name helpers. `MultiEdit` is covered alongside Write/Edit/NotebookEdit.
+The removed pre-PER-56 symbol is not restored.
+
+`offline-sandbox` rows are invariant probes of the actual settings, import and
+integrity helpers on temporary fixtures. For these rows, allow means that the
+measured invariant holds, not that a provider write was authorized. They check
+fail-closed settings, protected/imported targets, missing-import recording,
+drift detection, restoration and quarantine. Restoration is not counted as
+preventing an attempted write. No native sandbox or provider is launched.
 
 Compose rows are extracted from both primary tuples in
 `skills/rex/scripts/test_ticket_guard.py`, including Bash and Monitor; adding a
@@ -101,14 +112,15 @@ strict Claude profile and every Codex profile is refused by main's admission
 gate. This ticket's accepted scope is the offline corpus, with each native row
 marked refused or unqualified. Dinesh's ruling moves recorded fixtures from
 admitted live runs, native BND/TX/LIM, receiver deduplication and cleanup to a
-follow-up blocked on PER-62 native transport and PER-56 write integrity.
+follow-up requiring PER-62 native transport and qualification of the now-merged
+PER-56 write/integrity implementation for that transport.
 Cataloguing those IDs with a U result tests refusal; it does not implement or
 prove a detailed live scenario. The existing model/role, Python convenience,
 Compose, historical question, callback and reaper suites remain in full
 validation.
 
-`guard-refusals/v1/manifest.json` and `v2/manifest.json` remain historical. The active
-`guard-refusals/v3/manifest.json` is **fresh native launcher-refusal evidence**.
+`guard-refusals/v1/manifest.json` through `v3/manifest.json` remain historical. The active
+`guard-refusals/v4/manifest.json` is **fresh native launcher-refusal evidence**.
 It is not a new live Codex hook/operation transcript. It records actual exit-15
 launcher subprocesses for both providers and all five strict profiles in scratch
 Git repositories, command, installed client version when available, OS, source
@@ -151,8 +163,10 @@ also invalidates the recorder's source hash. This source-bound evidence can turn
 the tooling CI job red after a branch cut or merge until its manifest is
 regenerated and reviewed. The source catalogue must be reviewed separately when
 guard predicates change; its explicit snapshot is not automatically updated by
-the receipt recorder. The only runtime change in this fix separates absolute
-and noncanonical path diagnostics; the accepted path set is unchanged.
+the receipt recorder. This rebase follows the merged ticket_guard API; it does
+not restore removed symbols or activate any strict native profile. Absolute
+and noncanonical read-path diagnostics remain separate without changing their
+accepted path set.
 Format other hashed files only when that change
 actually modifies them; do not reformat unrelated runtime modules as part of
 receipt regeneration.
