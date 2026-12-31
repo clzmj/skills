@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from sqlite_retry import retry_busy, BUSY_TIMEOUT_MS
+from sqlite_retry import retry_busy, retry_write, BUSY_TIMEOUT_MS
 
 MAX_BODY_BYTES = 1024 * 1024
 KEY_RE = re.compile(r"^(needs_input:)?[0-9a-f]{64}$")
@@ -134,6 +134,7 @@ class ReceiverStore:
         )
         return not (body.get("usage_limit") is True and not meaningful_content)
 
+    @retry_write
     def accept(self, key: str, body: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(key, str) or not KEY_RE.fullmatch(key):
             raise ReceiverError("invalid delivery key")
@@ -186,6 +187,7 @@ class ReceiverStore:
             ).fetchall()
         return [(row["event_key"], json.loads(row["payload"])) for row in rows]
 
+    @retry_write
     def mark_delivered(self, key: str) -> None:
         with closing(self._connect()) as db:
             db.execute(
@@ -221,6 +223,7 @@ class ReceiverStore:
                     ).fetchall()
         return [(row["event_key"], json.loads(row["payload"])) for row in rows]
 
+    @retry_write
     def advance_dispatch_cursor(self, key: str) -> None:
         with closing(self._connect()) as db:
             db.execute(
@@ -289,13 +292,13 @@ def dispatch_pending(
                 and receipt.get("accepted") is True
                 and receipt.get("key") == key
             ):
-                retry_busy(lambda: store.mark_delivered(key))
+                store.mark_delivered(key)
                 delivered += 1
         except (OSError, ValueError, http.client.HTTPException):
             continue
         finally:
             connection.close()
-            retry_busy(lambda: store.advance_dispatch_cursor(key))
+            store.advance_dispatch_cursor(key)
     return delivered
 
 

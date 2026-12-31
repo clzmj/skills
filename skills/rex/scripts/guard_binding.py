@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Callable, TypeVar
 
 from guard_policy import Provider
-from sqlite_retry import BUSY_TIMEOUT_MS, retry_busy
+from sqlite_retry import BUSY_TIMEOUT_MS, retry_busy, retry_write
 
 EffectResult = TypeVar("EffectResult")
 
@@ -628,6 +628,7 @@ class BindingRegistry:
             db.execute("COMMIT")
             return result
 
+    @retry_write
     def suspend(self, run_id: str) -> None:
         """Fence a run at controller/server restart until explicit revalidation."""
         with closing(self._connect()) as db:
@@ -710,6 +711,7 @@ class BindingRegistry:
         """Subclass ledgers may retain native delivery dependencies on resume."""
         return None
 
+    @retry_write
     def enqueue_question(
         self, identity: NativeIdentity, turn_id: str, request_id: str, payload: object
     ) -> str:
@@ -838,6 +840,7 @@ class BindingRegistry:
             "agent_session_id": bound.identity.session_id,
         }
 
+    @retry_write
     def acknowledge_question_delivery(self, event_key: str) -> None:
         """Record transport acknowledgement while retaining pending authorization."""
         with closing(self._connect()) as db:

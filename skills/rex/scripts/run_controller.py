@@ -31,7 +31,7 @@ from guard_binding import (
     _spec_from_json,
 )
 from provider_events import Event, Kind, UsageEvidence
-from sqlite_retry import retry_busy, is_busy
+from sqlite_retry import retry_busy, retry_write, is_busy
 
 LEASE_SECONDS = 300
 HEARTBEAT_SECONDS = 60
@@ -126,6 +126,7 @@ class ControllerStore(BindingRegistry):
                     "ALTER TABLE runtime_bootstraps ADD COLUMN release_started INTEGER NOT NULL DEFAULT 0"
                 )
 
+    @retry_write
     def attach(self, plan: LaunchPlan) -> None:
         """Reserve exact block before bootstrap; conflicting owners refuse."""
         self.prepare(plan.spec)
@@ -179,6 +180,7 @@ class ControllerStore(BindingRegistry):
             )
             db.execute("COMMIT")
 
+    @retry_write
     def mark_release_started(self, spec: RunSpec, turn: str) -> None:
         """Durably mark the point after which native release may be uncertain."""
         with closing(self._connect()) as db:
@@ -204,6 +206,7 @@ class ControllerStore(BindingRegistry):
                 )
             db.execute("COMMIT")
 
+    @retry_write
     def abort_bootstrap(self, spec: RunSpec, reason: str) -> None:
         """Persist rejection before release; cleanup waits for this outbox."""
         with closing(self._connect()) as db:
@@ -298,6 +301,7 @@ class ControllerStore(BindingRegistry):
             db.execute("COMMIT")
             return True
 
+    @retry_write
     def controller_failure(self, spec: RunSpec, turn: str, reason: str) -> None:
         """Owned wrapper failure observation, never inferred native success."""
         with closing(self._connect()) as db:
@@ -353,6 +357,7 @@ class ControllerStore(BindingRegistry):
             )
             db.execute("COMMIT")
 
+    @retry_write
     def record_serving(
         self, identity: NativeIdentity, turn: str, evidence: dict[str, object]
     ) -> None:
@@ -395,6 +400,7 @@ class ControllerStore(BindingRegistry):
                 result.update(json.loads(row["payload"]))
         return result
 
+    @retry_write
     def ticket_needs_reverification(self, spec: RunSpec, verified_at: str) -> None:
         """Notify the bot once per stale record, without cancelling the native ask."""
         with closing(self._connect()) as db:
@@ -445,6 +451,7 @@ class ControllerStore(BindingRegistry):
             )
             db.execute("COMMIT")
 
+    @retry_write
     def dependency(
         self, identity: NativeIdentity, turn_id: str, key: str, kind: str, *, live: bool
     ) -> None:
@@ -528,6 +535,7 @@ class ControllerStore(BindingRegistry):
         ).fetchone()
         return pending["turn_id"] if pending else None
 
+    @retry_write
     def claim_native_answers(
         self, identity: NativeIdentity, turn: str
     ) -> tuple[tuple[str, object], ...]:
@@ -552,6 +560,7 @@ class ControllerStore(BindingRegistry):
             db.execute("COMMIT")
             return tuple((a["request_id"], json.loads(a["payload"])) for a in answers)
 
+    @retry_write
     def native_answer_receipt(
         self, identity: NativeIdentity, turn: str, request: str, *, delivered: bool
     ) -> None:
@@ -590,6 +599,7 @@ class ControllerStore(BindingRegistry):
             )
             db.execute("COMMIT")
 
+    @retry_write
     def event(self, identity: NativeIdentity, event: Event) -> str | None:
         """Native Stop and wrapper result share binding/state/output/outbox.
 
@@ -818,6 +828,7 @@ class ControllerStore(BindingRegistry):
             raise BindingError("no current terminal binding")
         return row
 
+    @retry_write
     def close_model_authority(self, identity: NativeIdentity) -> None:
         """Preserve cleanup receipts without retaining live model authority."""
         with closing(self._connect()) as db:
@@ -896,6 +907,7 @@ class ControllerStore(BindingRegistry):
                 result and json.loads(result["payload"])["status"] == "completed"
             )
 
+    @retry_write
     def receive(self, key: str, payload: Mapping[str, object]) -> bool:
         """Receiver contract: durable dedup/state BEFORE notification filtering.
 
@@ -937,7 +949,7 @@ class ControllerStore(BindingRegistry):
                 continue
             body["delivery_key"] = key
             if send(key, body):
-                retry_busy(lambda: self.acknowledge_question_delivery(key))
+                self.acknowledge_question_delivery(key)
                 count += 1
         return count
 
@@ -977,8 +989,9 @@ class LeaseHeartbeat:
                     lambda: self.store.lease_deadline(self.identity),
                     sleep=self.retry_sleep,
                 )
-            if self.store.clock() >= self.lease_until:
-                raise BindingError("lease heartbeat deadline expired")
+            # A clock gap may be host sleep. The still-running controller renews
+            # first; the store permits only its exact waiting binding to revive.
+            # Expired active work and fenced/replaced owners still fail there.
             bound = retry_busy(
                 lambda: self.store.renew(
                     self.identity,

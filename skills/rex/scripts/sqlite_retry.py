@@ -6,12 +6,16 @@
 """Bounded retry for SQLite contention, never a blanket effect/network retry."""
 
 from collections.abc import Callable
+from contextvars import ContextVar
+from functools import wraps
 import sqlite3
 import time
-from typing import TypeVar
+from typing import ParamSpec, TypeVar
 
 T = TypeVar("T")
-BUSY_TIMEOUT_MS = 250
+P = ParamSpec("P")
+BUSY_TIMEOUT_MS = 1000
+_WRITE_RETRY = ContextVar("rex_sqlite_write_retry", default=False)
 
 
 def is_busy(error: object) -> bool:
@@ -45,3 +49,23 @@ def retry_busy(
                 raise
             sleep(min(delay * 2**attempt, 0.4))
     raise AssertionError("unreachable SQLite retry state")
+
+
+def retry_write(operation: Callable[P, T]) -> Callable[P, T]:
+    """Retry DB-only transactions after their connection has rolled back/closed.
+
+    Three one-second busy waits plus backoff fit inside the resolver's five
+    second socket timeout. Never decorate methods that call external effects.
+    """
+
+    @wraps(operation)
+    def transaction(*args: P.args, **kwargs: P.kwargs) -> T:
+        if _WRITE_RETRY.get():
+            return operation(*args, **kwargs)
+        token = _WRITE_RETRY.set(True)
+        try:
+            return retry_busy(lambda: operation(*args, **kwargs), attempts=3)
+        finally:
+            _WRITE_RETRY.reset(token)
+
+    return transaction

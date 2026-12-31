@@ -14,6 +14,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -24,6 +25,105 @@ from test_guard_binding import identity, spec
 
 
 class ControllerTests(unittest.TestCase):
+    def test_failure_path_transactions_retry_busy_before_writing(self):
+        for method in (
+            "attach",
+            "abort_bootstrap",
+            "controller_failure",
+            "record_serving",
+            "suspend",
+            "close_model_authority",
+        ):
+            with self.subTest(method=method):
+                plan = self.plan(method)
+                if method == "attach":
+                    operation = partial(self.store.attach, plan)
+                elif method == "abort_bootstrap":
+                    self.store.attach(plan)
+                    operation = partial(self.store.abort_bootstrap, plan.spec, "failed")
+                else:
+                    native = self.ready(method)
+                    if method == "controller_failure":
+                        operation = partial(
+                            self.store.controller_failure,
+                            plan.spec,
+                            "turn-1",
+                            "transport failed",
+                        )
+                    elif method == "record_serving":
+                        operation = partial(
+                            self.store.record_serving,
+                            native,
+                            "turn-1",
+                            dict.fromkeys(
+                                (
+                                    "client_build",
+                                    "server_build",
+                                    "server_instance",
+                                    "transport_instance",
+                                    "serving_reason",
+                                )
+                            ),
+                        )
+                    elif method == "suspend":
+                        operation = partial(self.store.suspend, plan.spec.run_id)
+                    else:
+                        self.store.event(native, self.result())
+                        operation = partial(self.store.close_model_authority, native)
+                connect = self.store._connect
+                calls = 0
+
+                def contended():
+                    nonlocal calls
+                    calls += 1
+                    if calls <= 2:
+                        raise sqlite3.OperationalError("database is locked")
+                    return connect()
+
+                with patch.object(self.store, "_connect", side_effect=contended):
+                    operation()
+                self.assertGreaterEqual(calls, 3)
+
+    def test_sleep_gap_renews_waiting_lease_before_answer_resumes_run(self):
+        for provider in ("claude", "codex"):
+            with self.subTest(provider=provider):
+                native = self.ready(provider, provider)
+                self.store.event(
+                    native,
+                    Event(Kind.QUESTION, "turn-1", request_id="sleep-question"),
+                )
+                failure = Mock()
+                beat = self.heartbeat(native, on_failure=failure)
+                self.assertTrue(beat.tick())
+                # No intermediate ticks: the host slept far past the lease.
+                self.now += 3600
+                self.assertTrue(beat.tick())
+                failure.assert_not_called()
+                self.assertGreater(beat.lease_until, self.now)
+                self.store.queue_native_answer(
+                    native, "turn-1", "sleep-question", {"answer": "continue"}
+                )
+                self.assertEqual(
+                    self.store.claim_native_answers(native, "turn-1"),
+                    (("sleep-question", {"answer": "continue"}),),
+                )
+                self.store.native_answer_receipt(
+                    native, "turn-1", "sleep-question", delivered=True
+                )
+                self.assertEqual(self.store.resolve(native, "turn-1").state, "admitted")
+                self.assertIsNotNone(self.store.event(native, self.result()))
+
+    def test_sleep_gap_cannot_renew_fenced_waiting_owner(self):
+        native = self.ready()
+        self.store.event(native, Event(Kind.QUESTION, "turn-1", request_id="q1"))
+        failure = Mock()
+        beat = self.heartbeat(native, on_failure=failure)
+        self.assertTrue(beat.tick())
+        self.now += 3600
+        self.store.fence_all()
+        self.assertFalse(beat.tick())
+        failure.assert_called_once()
+
     def test_heartbeat_retries_busy_and_keeps_live_lease_but_not_dead_one(self):
         native = self.ready()
         delays = []
