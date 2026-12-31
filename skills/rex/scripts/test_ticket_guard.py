@@ -1265,6 +1265,16 @@ class WriteRootTests(FileToolCase):
                     target = self.output / name
                     self.assertFalse(self.denied(tool, target, **self.session))
 
+    def test_a_protected_link_is_denied_through_another_name_of_the_root(self):
+        (self.output / ".mcp.json").symlink_to("plain.json")
+        (self.output / "shared").mkdir()
+        (self.output / ".vscode").symlink_to("shared")
+        alias = self.home / "alias"
+        alias.symlink_to(self.output)
+        for name in (".mcp.json", ".vscode/settings.json"):
+            with self.subTest(name=name):
+                self.assertTrue(self.denied("Write", alias / name, **self.session))
+
     def test_the_brief_copy_is_denied(self):
         brief = self.output / "rex-run-brief.md"
         self.session["GROKBOT_BRIEF"] = str(brief)

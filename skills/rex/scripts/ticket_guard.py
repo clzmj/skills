@@ -390,15 +390,20 @@ def is_protected(name: str) -> bool:
 def _changes_protected(target: str, root: Path) -> bool:
     """Whether writing target changes a protected path of the checkout at root.
 
-    Case is ignored. The path is tried as written and with links followed: the name may
-    be a link, or lead through one.
+    Case is ignored. The name may be a link, so it is tried below each parent that is
+    the root by any name; or it may lead to one, so it is tried with links followed.
     """
-    normal = os.path.normpath(target)
+    normal = Path(os.path.normpath(target))
     top = _folded(root)
-    for path in (normal, os.path.realpath(normal), os.path.realpath(target)):
-        folded = _folded(path)
-        if folded.is_relative_to(top):
-            name = folded.relative_to(top).as_posix()
+    paths = [_folded(os.path.realpath(path)) for path in (normal, target)]
+    paths += [
+        top / _folded(normal.relative_to(parent))
+        for parent in normal.parents
+        if _folded(os.path.realpath(parent)) == top
+    ]
+    for path in paths:
+        if path.is_relative_to(top):
+            name = path.relative_to(top).as_posix()
             # A file in place of .claude would also stand for what is under it.
             if is_protected(name) or name in PROTECTED_PARENTS:
                 return True
