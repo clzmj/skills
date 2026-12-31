@@ -78,6 +78,7 @@ test("release --list returns the filtered tracked inventory", () => {
     "skills/rex/scripts/config/roles/mechanical-worker.md",
     "skills/rex/scripts/config/roles/reviewer.md",
     "skills/rex/scripts/config/roles/worker.md",
+    "skills/rex/scripts/config/runtime.toml",
     "skills/rex/scripts/grokbot_callback.py",
     "skills/rex/scripts/guard_adapters.py",
     "skills/rex/scripts/guard_binding.py",
@@ -87,6 +88,7 @@ test("release --list returns the filtered tracked inventory", () => {
     "skills/rex/scripts/idle_shell.py",
     "skills/rex/scripts/install_claude_agents.py",
     "skills/rex/scripts/install_hooks.py",
+    "skills/rex/scripts/provider_events.py",
     "skills/rex/scripts/question_answerers.py",
     "skills/rex/scripts/question_broker.py",
     "skills/rex/scripts/question_delivery.py",
@@ -106,8 +108,10 @@ test("release --list returns the filtered tracked inventory", () => {
     "skills/rex/scripts/rex_layout.py",
     "skills/rex/scripts/rex_run.py",
     "skills/rex/scripts/role_models.py",
+    "skills/rex/scripts/run_controller.py",
     "skills/rex/scripts/run_records.py",
     "skills/rex/scripts/run_sandbox.py",
+    "skills/rex/scripts/runtime_policy.py",
     "skills/rex/scripts/ticket_guard.py",
   ]);
   expect(

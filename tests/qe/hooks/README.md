@@ -17,3 +17,13 @@ the successful interactive `claude-p4.jsonl`. P5's answer and pending cases are
 separate fresh contexts. `codex-observations.json` contains CLI route receipts and
 answerer JSON/usage, not merely a claim of accepted delivery. See the evidence
 doc for the captured consumption and marker observations.
+
+## PER-62 usage parser contract
+
+`runtime-limits-v1.json` is a versioned **synthetic** parser contract, not a
+recording or live qualification receipt. It distinguishes explicit subscription
+limit/availability fields from transient rate limits, generic failures and token
+counts. `test_provider_events.py` consumes every case. No credentials or external
+provider calls are needed. Do not rename it as a Claude/Codex current-version
+recording: native serving builds, route and authenticated provenance remain
+required separately. Preserve the historical fixtures above unchanged.

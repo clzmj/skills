@@ -75,6 +75,10 @@ class RunSpec:
     model_request: str = ""
     subagent_policy: str = "disabled"
     ticket_verified_at: str = ""
+    model_effort: str = ""
+    model_is_alias: bool = False
+    mapping_digest: str = ""
+    selection_reason: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "provider", _provider_name(self.provider))
@@ -707,6 +711,9 @@ class BindingRegistry:
             key = "needs_input:" + hashlib.sha256(key_material).hexdigest()
             encoded = _dump(
                 {
+                    "schema": "rex.run.v1",
+                    "event": "needs_input",
+                    "delivery_key": key,
                     "run_id": bound.spec.run_id,
                     "generation": bound.spec.generation,
                     "task_id": bound.spec.task_id,
@@ -714,6 +721,15 @@ class BindingRegistry:
                     "callback_ref": bound.spec.callback_ref,
                     "ticket_id": bound.spec.ticket_id,
                     "label": bound.spec.label,
+                    "turn_id": turn_id,
+                    "request_id": request_id,
+                    "provider": bound.spec.provider,
+                    "agent": bound.spec.provider,
+                    "mode": bound.spec.mode,
+                    "status": "waiting",
+                    "suggested_label": "Blocked",
+                    "usage_limit": None,
+                    "untrusted": ["request"],
                     "rex_session": bound.spec.rex_session,
                     "rex_window": bound.spec.rex_window,
                     "rex_block": bound.spec.rex_block,

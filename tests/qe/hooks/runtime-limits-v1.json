@@ -1,0 +1,12 @@
+{
+  "schema": "rex.provider-usage-fixture/1",
+  "evidence_scope": "synthetic parser contract; not live provider qualification",
+  "cases": [
+    {"id": "LIM-01", "input": {"error": {"type": "usage_limit_reached", "code": "usage_limit_reached"}}, "expected": true},
+    {"id": "LIM-02", "input": {"usage": {"subscription_available": true}}, "expected": false},
+    {"id": "ordinary-rate-limit", "input": {"error": {"type": "rate_limit", "code": "rate_limit_exceeded"}}, "expected": null},
+    {"id": "token-count-not-subscription", "input": {"usage": {"remaining_tokens": 300}}, "expected": null},
+    {"id": "generic-error", "input": {"error": "temporarily unavailable"}, "expected": null},
+    {"id": "absent-usage", "input": {"message": "complete"}, "expected": null}
+  ]
+}
