@@ -34,7 +34,7 @@ import re
 import shlex
 import stat
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import IntEnum, StrEnum
@@ -54,6 +54,8 @@ REVIEW_OUTPUT_ENV = "GROKBOT_REVIEW_OUTPUT"
 WRITE_ROOTS_ENV = "GROKBOT_WRITE_ROOTS"  # JSON list of resolved directories.
 RUN_DIR_ENV = "GROKBOT_RUN_DIR"  # For DONE.md and QUESTION.md.
 BRIEF_ENV = "GROKBOT_BRIEF"
+# JSON list: the hooks and config of the run's git directories, wherever they are.
+GIT_CODE_ENV = "GROKBOT_GIT_CODE"
 # Under $HOME: hooks, settings, the installed runtime and launcher, and ticket records.
 GUARD_STATE_DIRS = (
     ".claude",
@@ -364,10 +366,16 @@ def _listed(paths: list[Path]) -> str:
 
 
 # What a run may not change in a checkout: run_sandbox denies Bash, and root_refusal the
-# file tools, so keep the one list. It is what Claude Code's sandbox protects in the
-# worktree. On Linux that also puts a device file at each missing one while a command
-# runs, which makes git add -A and a rebase fail.
-PROTECTED = tuple(
+# file tools, so keep the one list. It is the agent instruction files, and what Claude
+# Code's sandbox protects in the worktree. On Linux that also puts a device file at each
+# missing one of the latter while a command runs, which makes git add -A and a rebase
+# fail.
+# Protected at any depth and in any case, unlike the rest, which are paths from the top.
+INSTRUCTION_FILES = ("CLAUDE.md", "AGENTS.md")
+INSTRUCTION_NAMES = frozenset(name.casefold() for name in INSTRUCTION_FILES)
+# Installed packages bring their own instruction files; these are not searched for them.
+UNSEARCHED_DIRS = frozenset((".git", ".venv", "node_modules"))
+PROTECTED = INSTRUCTION_FILES + tuple(
     """
     .bash_profile .bashrc .gitconfig .gitmodules .idea .mcp.json .profile .ripgreprc
     .vscode .zprofile .zshrc .claude/agents .claude/commands .claude/hooks
@@ -383,8 +391,27 @@ PROTECTED_PARENTS = frozenset(
 
 
 def is_protected(name: str) -> bool:
-    """Whether a path from the top of a checkout, casefolded, is at or under PROTECTED."""
+    """Whether a path from the top of a checkout is one a run may not change.
+
+    Casefold it first, except for the instruction files, which are found in any case.
+    """
+    if INSTRUCTION_NAMES.intersection(name.casefold().split("/")):
+        return True
     return any(name == path or name.startswith(f"{path}/") for path in PROTECTED)
+
+
+def _raise(error: OSError) -> None:
+    raise error
+
+
+def _instruction_links(root: Path) -> Iterator[str]:
+    """The links named like instruction files anywhere under root."""
+    for at, directories, files in os.walk(root, onerror=_raise):
+        for name in (*directories, *files):
+            path = os.path.join(at, name)
+            if name.casefold() in INSTRUCTION_NAMES and os.path.islink(path):
+                yield path
+        directories[:] = [d for d in directories if d.casefold() not in UNSEARCHED_DIRS]
 
 
 def _changes_protected(target: str, root: Path) -> bool:
@@ -408,16 +435,19 @@ def _changes_protected(target: str, root: Path) -> bool:
             if is_protected(name) or name in PROTECTED_PARENTS:
                 return True
     # What a protected link points at, which Bash is denied too.
+    links = [root / name for name in PROTECTED]
+    if root.is_dir():
+        links += map(Path, _instruction_links(root))
     return any(
-        paths[1].is_relative_to(_folded(os.path.realpath(root / name)))
-        for name in PROTECTED
+        paths[1].is_relative_to(_folded(os.path.realpath(link))) for link in links
     )
 
 
 PROTECTED_LIMITS = (
     " The Claude Code, editor and shell settings in the worktree and added directories "
     "(.claude/settings.json, .claude/skills, .mcp.json, .vscode, .gitmodules, .zshrc and "
-    "similar) are protected. Bash, Edit and Write cannot write them, so a merge, rebase or "
+    "similar), and every CLAUDE.md and AGENTS.md at any depth, are protected. Bash, Edit "
+    "and Write cannot write them, so a merge, rebase or "
     "checkout that changes one fails or stops half way: undo it with git merge --abort or "
     "git rebase --abort, and say in DONE.md that a person has to do it. After Claude Code "
     "exits they are put back on disk as in the branch HEAD, and new ones are removed. A "
@@ -521,6 +551,14 @@ def root_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
     # A planted hook or config would run outside the sandbox at the next git push.
     if ".git" in _folded(os.path.realpath(target)).parts:
         return f"Blocked: {target} is git data; change it with git commands."
+    # A separate git directory need not be called .git.
+    written = [
+        _folded(os.path.realpath(path)) for path in (target, os.path.normpath(target))
+    ]
+    for code in json.loads(environment.get(GIT_CODE_ENV) or "[]"):
+        guarded = _folded(os.path.realpath(code))
+        if any(path.is_relative_to(guarded) for path in written):
+            return f"Blocked: {target} is a git hook or git config."
     # Question escalation reads it for what the run was asked to do.
     brief = environment.get(BRIEF_ENV)
     if brief and _folded(os.path.realpath(target)) == _folded(os.path.realpath(brief)):
@@ -529,7 +567,7 @@ def root_refusal(data: Mapping, environment: Mapping[str, str]) -> str | None:
     if any(_changes_protected(target, root) for root in roots):
         return (
             f"Blocked: {target} is protected: a ticketed run may not change Claude Code, "
-            "editor or shell settings."
+            "editor or shell settings, or agent instruction files."
         )
     if any(_is_inside(target, root) for root in roots):
         return None

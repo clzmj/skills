@@ -28,12 +28,16 @@ from typing import NotRequired, TypedDict
 
 import rex_client as rex
 from ticket_guard import (
+    GIT_CODE_ENV,
+    INSTRUCTION_FILES,
+    INSTRUCTION_NAMES,
     NO_TICKET_ENV,
     PROTECTED,
     PROTECTED_PARENTS,
     REVIEW_ENV,
     REVIEW_OUTPUT_ENV,
     RUN_DIR_ENV,
+    UNSEARCHED_DIRS,
     WRITE_ROOTS_ENV,
     Refusal,
     TicketError,
@@ -51,6 +55,10 @@ DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 QUARANTINE = "rex-run-quarantine-"
 # Where rex-run tells the callback and the auto-closer which checkouts to check.
 INTEGRITY_ENV = "GROKBOT_INTEGRITY"
+# The tab script's process id, for the closer to see when the tab is gone.
+TAB_PID_ENV = "GROKBOT_TAB_PID"
+# How long the closer waits for that after closing the tab.
+EXIT_WAIT_SECONDS = 30.0
 CHECK_FAILED = "(check failed)"
 # In the run directory; the run reads it but may not change it.
 BRIEF_COPY = "rex-run-brief.md"
@@ -345,7 +353,9 @@ def _git_environment(git: GitDirs, scratch: Path) -> dict[str, str]:
     excludes = scratch / "git-excludes"
     # It replaces the user's ignore file, so copy that.
     kept = git.excludes.read_bytes() if git.excludes and git.excludes.is_file() else b""
-    hidden = "".join(f"/{name}\n" for name in PROTECTED)
+    hidden = "".join(
+        f"/{name}\n" for name in PROTECTED if name not in INSTRUCTION_FILES
+    )
     write_private(excludes, kept + b"\n" + hidden.encode())
     return {
         "GIT_CONFIG_COUNT": "1",
@@ -389,7 +399,20 @@ def _git_code(git: GitDirs) -> list[Path]:
     """Code written there would run outside the sandbox at the next git command."""
     hooks = git.common / "hooks"
     hooks.mkdir(exist_ok=True)  # Or the run could make it.
-    return [hooks, git.common / "config"]
+    # config.worktree can name other hooks.
+    return [hooks, git.common / "config", git.own / "config.worktree"]
+
+
+def _instruction_globs(directory: Path) -> list[Path]:
+    """macOS only: instruction files not there at launch, at any depth, in any case."""
+    if set("*?[]") & set(str(directory)):
+        raise TicketError(Refusal.BAD_PATH, f"{directory} holds *, ?, [ or ]")
+    return [
+        directory
+        / "**"
+        / "".join(f"[{c.upper()}{c.lower()}]" if c.isalpha() else c for c in name)
+        for name in INSTRUCTION_FILES
+    ]
 
 
 def excluded_commands() -> list[str]:
@@ -461,14 +484,22 @@ def settings(
     denied = [roots.run_dir / BRIEF_COPY]
     checkouts = (roots.worktree, *roots.add_dirs)
     denied += [directory / name for directory in checkouts for name in PROTECTED]
-    denied += [path for repository in added for path in _git_code(repository)]
+    for directory in checkouts:
+        if directory.is_dir():
+            with _directory(None, str(directory)) as top:
+                denied += [directory / name for name in _instructions(top)]
+        if sys.platform == MACOS:
+            denied += _instruction_globs(directory.resolve())
+    code = [path for repository in added for path in _git_code(repository)]
     # A linked worktree's .git file: removed or redirected, the next launch would not
     # check this repository. Only one that exists: Linux would create it otherwise.
     denied += [path for d in checkouts if (path := d / ".git").is_file()]
     if git:
         writes += _git_writes(git, roots.worktree)
-        denied += _git_code(git)
+        code += _git_code(git)
         environment |= _git_environment(git, roots.scratch)
+    denied += code
+    environment[GIT_CODE_ENV] = json.dumps([str(path) for path in code])
     return _run_settings(
         environment=environment,
         directories=[roots.run_dir, roots.scratch],
@@ -495,6 +526,7 @@ def review_settings(
             NO_TICKET_ENV: "",
             REVIEW_ENV: "1",
             REVIEW_OUTPUT_ENV: str(roots.output or ""),
+            GIT_CODE_ENV: "",
             INTEGRITY_ENV: "",
             **_tool_environment(roots.scratch),
         },
@@ -774,6 +806,15 @@ def protected_differences(git: GitDirs, directory: Path) -> Differences:
         for depth in range(len(parts) + 1)
         for name in PROTECTED
     ]
+    # Instruction files below the directory too, wherever any side has one.
+    queue += [
+        (path, 0)
+        for path in ours.keys() | theirs.keys()
+        if path.startswith(git.prefix)
+        and INSTRUCTION_NAMES.intersection(path.casefold().split("/"))
+    ]
+    with _directory(None, str(directory)) as here:
+        queue += [(git.prefix + path, 0) for path in _instructions(here)]
     seen: set[str] = set()
     changed: set[str] = set()
     outside: set[str] = set()
@@ -867,16 +908,16 @@ def _allow_owner(parent: int | None, name: str, mode: int, needed: int) -> None:
         os.close(descriptor)
 
 
-def _open_directory(parent: int | None, name: str) -> int:
+def _open_directory(parent: int | None, name: str, needed: int = 0o700) -> int:
     mode = _mode(parent, name)
     if mode is not None and stat.S_ISDIR(mode):
-        _allow_owner(parent, name, mode, 0o700)
+        _allow_owner(parent, name, mode, needed)
     return os.open(name, DIRECTORY, dir_fd=parent)
 
 
 @contextlib.contextmanager
-def _directory(parent: int | None, name: str) -> Generator[int]:
-    descriptor = _open_directory(parent, name)
+def _directory(parent: int | None, name: str, needed: int = 0o700) -> Generator[int]:
+    descriptor = _open_directory(parent, name, needed)
     try:
         yield descriptor
     finally:
@@ -913,6 +954,23 @@ def _leaves(parent: int, name: str, at: str = "") -> Generator[str]:
         return
     with _directory(parent, first) as inner:
         yield from _leaves(inner, rest, f"{at}{first}/")
+
+
+def _instructions(parent: int, at: str = "") -> Generator[str]:
+    """What is on disk at or under any path named like an instruction file.
+
+    Goes through no link, and into no UNSEARCHED_DIRS. Raises as _leaves does.
+    """
+    for name in os.listdir(parent):
+        mode = _mode(parent, name)
+        if mode is None:
+            continue
+        if name.casefold() in INSTRUCTION_NAMES:
+            yield from _walk(parent, name, at + name)
+        elif stat.S_ISDIR(mode) and name.casefold() not in UNSEARCHED_DIRS:
+            # Only to read it: a tree may hold directories that are read-only on purpose.
+            with _directory(parent, name, 0o500) as inner:
+                yield from _instructions(inner, f"{at}{name}/")
 
 
 def _on_disk(parent: int, name: str) -> Entry | None:
@@ -1008,6 +1066,8 @@ class _Restore:
         for name in PROTECTED:
             with self._noting(name):
                 present |= set(_leaves(top, name))
+        with self._noting(" and ".join(INSTRUCTION_FILES)):
+            present |= set(_instructions(top))
         return recorded, present
 
     def _note_pending(self, top: int) -> None:
@@ -1113,6 +1173,7 @@ def _record(root: Path, git: GitDirs | None) -> Checkout:
     files: dict[str, Recorded] = {}
     with _directory(None, str(root)) as top:
         present = {path for name in PROTECTED for path in _leaves(top, name)}
+        present |= set(_instructions(top))
         # What a link points at would stay writable.
         for name in PROTECTED_PARENTS & (tree.keys() | head.keys() | present):
             raise TicketError(Refusal.BAD_PATH, f"{root / name} is not a directory")
@@ -1317,6 +1378,40 @@ def restore_protected(path: Path) -> list[str]:
         with contextlib.suppress(OSError), path.with_suffix(".log").open("a") as log:
             log.write(text)
     return failed
+
+
+def tab_group(pid: str | None) -> int | None:
+    """The process group of the tab whose script has this pid; ask while it runs."""
+    if not pid or not pid.isdecimal() or int(pid) <= 1:
+        return None
+    try:
+        return os.getpgid(int(pid))
+    except OSError:
+        return None
+
+
+def restore_after_exit(
+    path: Path, group: int | None, *, wait: float = EXIT_WAIT_SECONDS
+) -> bool:
+    """restore_protected once nothing of the closed tab runs; else writes nothing.
+
+    For a tab whose script was killed before its own restore. A second restore
+    changes nothing.
+    """
+    if group is None:
+        return False
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            os.killpg(group, 0)
+        except ProcessLookupError:
+            restore_protected(path)
+            return True
+        except PermissionError:
+            pass  # Something is there.
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
 
 
 if __name__ == "__main__":

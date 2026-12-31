@@ -147,7 +147,9 @@ Two layers enforce the limits:
   git directory, the main repository's `objects`, `refs` and `logs`, and
   `~/.npm/_logs`, which Claude Code always allows. Denied even if your own settings
   allow them:
-  - git `hooks` and `config` of the worktree's and each `--add-dir`'s repository;
+  - git `hooks` and `config` of the worktree's and each `--add-dir`'s repository,
+    wherever `git rev-parse` says they are at launch (also `--separate-git-dir`); the
+    file tools are refused them too;
   - `~/.rustup`, `~/.cargo/bin`, `~/.local/bin`, uv's data directory, Go's `bin`, and
     the global directories of Bun and npm (moved locations are followed);
   - `/tmp/claude-<uid>`, `/var/tmp` and, on macOS, the per-user temporary directory;
@@ -165,7 +167,16 @@ each run downloads its own packages. Tools do not install or update themselves
 In the worktree and each `--add-dir`, neither Bash nor the file tools can write
 `.mcp.json`, `.vscode`, `.gitmodules`, shell files or most of `.claude` (one list,
 `PROTECTED` in `ticket_guard.py`). The file tools are refused by the path as written and
-with links followed, ignoring case. `CLAUDE.md` is not on the list. On
+with links followed, ignoring case.
+
+**Agent instruction files.** Every `CLAUDE.md` and `AGENTS.md`, at any depth and in any
+case, is protected too, and so is what a link by that name points at. Bash is denied the
+ones there at launch; on macOS a pattern also denies new ones. Linux drops such
+patterns, so there a new one is only removed after the run. The launch check, the commit
+flags and the restore cover them. They are not searched for on disk in `node_modules`,
+`.venv` or `.git`, so that installed packages do not refuse every launch; on macOS the
+pattern still applies there, so installing a package that ships one of them in the run
+can fail. A ticket that changes such a file needs a person to make that edit. On
 Linux only files that exist at launch can be denied in an `--add-dir`; new ones are
 removed after the run. In the worktree the missing ones even appear as device files
 there while a command runs, so `rex-run` sets an excludes file (with
@@ -183,9 +194,12 @@ Nothing writes them while it runs, as it would load them, hooks included. A comm
 reverted: a run's own commit of one stays on disk, and the next launch is
 [refused](#committed-protected-changes-stop-the-next-launch) until someone deals with
 it. If `HEAD` cannot be read or holds an unsafe path, the launch state is
-put back instead. Only the tab's script does this, when Claude Code exits, also on an
-interrupt or hangup. If the script is killed too (`SIGKILL`, a reboot), nothing is put
-back, and the next launch compares the disk as usual.
+put back instead. The tab's script does this when Claude Code exits, also on an
+interrupt or hangup. Closing the tab may kill the script first, so after the finished-run
+closer closes one, it waits up to 30 seconds for every process of the tab's group to be
+gone and then does the same. If something is still there, it writes nothing. If neither
+runs (a reboot, or another way of closing that kills the script), the next launch
+compares the disk as usual.
 
 When the finish is reported, Claude Code is still running, so the callback only reads:
 `run_finished` lists what will be undone and what could not be checked. Each list holds

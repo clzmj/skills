@@ -164,7 +164,7 @@ def git_dirs(path: Path) -> run_sandbox.GitDirs | None:
         prefix = git(path, "rev-parse", "--show-prefix").rstrip(b"\n")
     except (OSError, subprocess.SubprocessError):
         # An earlier run may have broken it so that its files are not checked.
-        if os.path.lexists(path / ".git"):
+        if any(os.path.lexists(d / ".git") for d in (path, *path.parents)):
             raise TicketError(
                 Refusal.BAD_PATH, f"git cannot read the checkout {path}"
             ) from None
@@ -501,6 +501,7 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
         # Not exec: the check follows Claude Code, also when the tab is interrupted.
         check = shlex.join([sys.executable, run_sandbox.__file__, str(integrity)])
         run = [
+            f"export {run_sandbox.TAB_PID_ENV}=$$",
             f"trap {shlex.quote(check)} EXIT",
             "trap : INT",
             "trap 'exit 129' HUP",
@@ -514,7 +515,8 @@ def launch_script(args: argparse.Namespace, ticket: ticket_guard.Ticket | None) 
             f"{ticket_guard.TICKET_ENV} {ticket_guard.TICKET_URL_ENV} "
             f"{ticket_guard.NO_TICKET_ENV} {ticket_guard.NO_TICKET_REASON_ENV} "
             f"{rex_autoclose.OPT_IN_ENV} {ticket_guard.WRITE_ROOTS_ENV} "
-            f"{ticket_guard.RUN_DIR_ENV} {run_sandbox.INTEGRITY_ENV}",
+            f"{ticket_guard.RUN_DIR_ENV} {run_sandbox.INTEGRITY_ENV} "
+            f"{ticket_guard.GIT_CODE_ENV} {run_sandbox.TAB_PID_ENV}",
             *(
                 f"export {key}={shlex.quote(value)}"
                 for key, value in environment.items()

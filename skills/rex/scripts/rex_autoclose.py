@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import rex_client as rex
+import run_sandbox
 from ticket_guard import RUN_DIR_ENV
 
 OPT_IN_ENV = "GROKBOT_AUTOCLOSE"
@@ -363,9 +364,15 @@ def main(argv: list[str]) -> int:
         if reason := blocker(mark):
             result = skipped(reason)
         else:
+            # Asked while the tab's script is sure to run.
+            group = run_sandbox.tab_group(os.environ.get(run_sandbox.TAB_PID_ENV))
             result = close_own_tab(
                 block, rex.rex_json, rex.rex_cli, subprocess.run, lambda: blocker(mark)
             )
+            # The close may kill the script before it restores the protected files.
+            spec = os.environ.get(run_sandbox.INTEGRITY_ENV)
+            if spec and result.outcome == AutocloseOutcome.CLOSED:
+                run_sandbox.restore_after_exit(Path(spec), group)
     state = callback.actor_state(actor)
     callback.autoclose_receipt(
         result.outcome,

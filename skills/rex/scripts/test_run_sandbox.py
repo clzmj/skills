@@ -135,6 +135,7 @@ class SettingsTests(SettingsCase):
         self.assertEqual(
             {k: v for k, v in environment.items() if k.startswith("GROKBOT_")},
             {
+                "GROKBOT_GIT_CODE": "[]",
                 "GROKBOT_NO_TICKET": "",
                 "GROKBOT_REVIEW": "",
                 "GROKBOT_REVIEW_OUTPUT": "",
@@ -256,6 +257,58 @@ class SettingsTests(SettingsCase):
             for directory in (self.worktree, self.extra):
                 self.assertIn(str(directory / name), denied)
         self.assertNotIn("GIT_CONFIG_COUNT", environment)
+
+    def test_instruction_files_are_denied_to_bash_at_any_depth(self):
+        nested = self.worktree / "a/b"
+        nested.mkdir(parents=True)
+        (nested / "agents.MD").write_text("rules")
+        (self.worktree / "node_modules/x").mkdir(parents=True)
+        (self.worktree / "node_modules/x/CLAUDE.md").write_text("theirs")
+        with patch("sys.platform", "darwin"):
+            denied = self.denied()
+        for directory in (self.worktree, self.extra):
+            for name in ("CLAUDE.md", "AGENTS.md"):
+                self.assertIn(str(directory / name), denied)
+            # New ones, at any depth and in any case.
+            self.assertIn(f"{directory}/**/[Cc][Ll][Aa][Uu][Dd][Ee].[Mm][Dd]", denied)
+            self.assertIn(f"{directory}/**/[Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd]", denied)
+        self.assertIn(str(nested / "agents.MD"), denied)
+        self.assertNotIn(str(self.worktree / "node_modules/x/CLAUDE.md"), denied)
+        # Linux drops write globs, so only what exists is denied there.
+        with patch("sys.platform", "linux"):
+            denied = self.denied()
+        self.assertIn(str(nested / "agents.MD"), denied)
+        self.assertFalse([path for path in denied if "**" in path])
+
+    def test_a_separate_git_directory_has_its_hooks_and_config_denied(self):
+        worktree = self.home / "separate"
+        data = worktree / ".gitdata"
+        worktree.mkdir()
+        with patch.dict(os.environ, {"PATH": os.defpath}):
+            git(worktree, "init", "-q", f"--separate-git-dir={data}")
+            found = rex_run.git_dirs(worktree)
+        roots = run_sandbox.WriteRoots(worktree, (), self.run_dir, self.scratch)
+        settings = run_sandbox.settings(roots, self.home / "brief", found)
+        for name in ("hooks", "config"):
+            self.assertIn(
+                str(data / name), settings["sandbox"]["filesystem"]["denyWrite"]
+            )
+        for name in ("hooks/pre-push", "config"):
+            event = {
+                "tool_name": "Write",
+                "tool_input": {"file_path": str(data / name)},
+            }
+            refusal = ticket_guard.root_refusal(event, settings["env"])
+            self.assertIn("git", refusal or "")
+
+    def test_a_checkout_that_git_cannot_read_is_refused_from_below(self):
+        (self.worktree / ".git").write_text("gitdir: /nowhere\n")
+        below = self.worktree / "below"
+        below.mkdir()
+        with patch.dict(os.environ, {"PATH": os.defpath}):
+            for path in (self.worktree, below):
+                with self.assertRaisesRegex(TicketError, "git cannot read"):
+                    rex_run.git_dirs(path)
 
     def test_a_link_planted_in_scratch_is_not_written_through(self):
         own = self.repository_git_dir()
@@ -749,6 +802,70 @@ class ProtectedFileTests(Folder):
         self.assertEqual((added / ".zshrc").read_text(), "planted")
         changed = (plain / ".mcp.json", plain / ".zshrc", added / ".mcp.json")
         self.assertEqual(self.reverted(), sorted(map(str, changed)))
+
+    def test_instruction_files_are_checked_flagged_and_restored_at_any_depth(self):
+        docs = self.worktree / "docs"
+        (self.worktree / "node_modules").mkdir()
+        docs.mkdir()
+        (docs / "rules.md").write_text("linked")
+        (docs / "AGENTS.md").write_text("rules")
+        (self.worktree / "CLAUDE.md").symlink_to("docs/rules.md")
+        git(self.worktree, "add", "-f", "-A")
+        self.commit_index()
+        git(self.worktree, "update-ref", "refs/remotes/origin/main", "HEAD")
+        (self.worktree / "node_modules/AGENTS.md").write_text("a package's")
+        self.relaunch()
+
+        def differences():
+            found = run_sandbox.protected_differences(
+                rex_run.git_dirs(self.worktree), self.worktree
+            )
+            return found.changed
+
+        self.assertEqual(differences(), [])
+        (docs / "AGENTS.md").write_text("rewritten")
+        (self.worktree / "new").mkdir()
+        (self.worktree / "new/claude.MD").write_text("planted")
+        (docs / "rules.md").write_text("through the link")
+        self.assertEqual(
+            differences(), ["docs/AGENTS.md", "docs/rules.md", "new/claude.MD"]
+        )
+        self.restore()
+        self.assertEqual((docs / "AGENTS.md").read_text(), "rules")
+        self.assertFalse((self.worktree / "new/claude.MD").exists())
+        self.assertTrue((self.worktree / "node_modules/AGENTS.md").exists())
+        self.commit("docs/AGENTS.md", "committed")
+        self.assertEqual(self.flagged(), ["docs/AGENTS.md"])
+
+    def tab(self):
+        """A stand-in for a tab: a process that leads its own group."""
+        process = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def test_nothing_is_restored_while_the_tab_lives(self):
+        (self.worktree / ".mcp.json").write_text("planted")
+        process = self.tab()
+        group = run_sandbox.tab_group(str(process.pid))
+        self.assertFalse(run_sandbox.restore_after_exit(self.spec, group, wait=0.3))
+        self.assertEqual((self.worktree / ".mcp.json").read_text(), "planted")
+
+    def test_a_tab_killed_before_its_script_restores_is_still_restored(self):
+        (self.worktree / ".mcp.json").write_text("planted")
+        process = self.tab()
+        group = run_sandbox.tab_group(str(process.pid))
+        process.kill()  # SIGKILL: no trap runs.
+        process.wait()
+        self.assertTrue(run_sandbox.restore_after_exit(self.spec, group, wait=5))
+        self.assertEqual((self.worktree / ".mcp.json").read_text(), "servers")
+        self.assertEqual(self.reverted(), [".mcp.json"])
+
+    def test_a_tab_that_cannot_be_told_is_not_restored(self):
+        for value in ("", "x", "0", "1", "-5"):
+            with self.subTest(value=value):
+                self.assertIsNone(run_sandbox.tab_group(value))
+        self.assertFalse(run_sandbox.restore_after_exit(self.spec, None, wait=0))
 
     def test_a_checkout_git_cannot_read_is_refused(self):
         (self.worktree / ".git").write_text("gitdir: /nowhere\n")
