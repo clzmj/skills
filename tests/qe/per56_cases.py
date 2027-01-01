@@ -31,6 +31,7 @@ class WriteFixture(StrEnum):
     EMPTY_GUARDED = "empty-guarded"
     PROTECTED_PARENT_LINK = "protected-parent-link"
     GUARDED_REALPATH = "guarded-realpath"
+    PROTECTED_PAIR = "protected-pair"
     NESTED_VSCODE = "nested-vscode"
     LINK_TARGET_CLAUDE_MD = "link-target-claude-md"
     LINK_TARGET_AGENTS_MD = "link-target-agents-md"
@@ -159,6 +160,19 @@ def prepare(root: Path, fixture: WriteFixture) -> tuple[dict[str, str], dict[str
         (worktree / "guarded-alias").symlink_to(
             guarded / "info", target_is_directory=True
         )
+    elif fixture is WriteFixture.PROTECTED_PAIR:
+        # Keep this witness on one checkout root. Extra unrelated roots would
+        # trigger the positional-index crash that the row must distinguish.
+        env["GROKBOT_WRITE_ROOTS"] = json.dumps([str(worktree)])
+        (worktree / ".claude/sub").mkdir(parents=True)
+        (worktree / ".claude/settings.json").write_text("synthetic protected config\n")
+        (worktree / "a/b").mkdir(parents=True)
+        for name, target in (
+            ("into", ".claude/sub"),
+            ("deep", "a/b"),
+            ("alias", ".claude"),
+        ):
+            (worktree / name).symlink_to(worktree / target, target_is_directory=True)
     elif fixture is WriteFixture.NESTED_VSCODE:
         (worktree / "nested/.vscode").mkdir(exist_ok=True)
         (worktree / "nested/.vscode/settings.json").write_text("{}\n")

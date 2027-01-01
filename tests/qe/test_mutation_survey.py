@@ -16,6 +16,126 @@ import ticket_guard
 
 
 class StructuralSurveyTests(unittest.TestCase):
+    def setUp(self):
+        # Only the runtime tests care which Python runs the unit suite.
+        runtime = patch.object(
+            survey.sys, "version_info", SimpleNamespace(major=3, minor=13)
+        )
+        runtime.start()
+        self.addCleanup(runtime.stop)
+        # Mocked cut lists would make every real crash-only row look stale.
+        self.read_listing = survey.crash_only_listing
+        listing = patch.object(survey, "crash_only_listing", return_value={})
+        listing.start()
+        self.addCleanup(listing.stop)
+
+    def test_crash_is_not_a_kill_until_listed(self):
+        crash = {"failure": "IndexError"}
+        oracle = {"failure": "AssertionError"}
+        for outcomes, listed, status in (
+            ({"claude": oracle, "codex": oracle}, False, "killed"),
+            ({"claude": oracle, "codex": oracle}, True, "stale-crash-listing"),
+            ({"claude": oracle, "codex": crash}, False, "unreviewed-crash"),
+            ({"claude": crash, "codex": crash}, True, "crash-only"),
+            ({"claude": crash, "codex": None}, True, "survived"),
+        ):
+            with self.subTest(status=status):
+                self.assertEqual(survey.cut_status(outcomes, listed), status)
+
+    def test_witness_prefers_a_decision_change_over_an_earlier_crash(self):
+        cut = SimpleNamespace(function="ticket_guard.load")
+        with (
+            patch.object(survey, "fast_policy", return_value=False),
+            patch.object(
+                survey,
+                "confirmed_failure",
+                side_effect=lambda row, _provider: {"failure": row} if row else None,
+            ),
+        ):
+            covered = [{cut.function}] * 3
+            for rows, expected in (
+                (["IndexError", None, "AssertionError"], "AssertionError"),
+                (["IndexError", None, "KeyError"], "IndexError"),
+            ):
+                found = survey.witness(cut, "claude", rows, covered)
+                self.assertEqual(found, {"failure": expected})
+
+    def test_crash_only_listing_requires_a_reason(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "gaps.md"
+            path.write_text(
+                f"| `{'a' * 24}` | `f` | Crashes. |\n| `{'b' * 24}` | `f` |  |\n"
+            )
+            self.assertEqual(self.read_listing(path), {"a" * 24: "Crashes."})
+
+    def test_runtime_guard_accepts_only_python_313(self):
+        survey.require_supported_runtime(SimpleNamespace(major=3, minor=13))
+        for minor in (11, 12, 14):
+            with (
+                self.subTest(minor=minor),
+                self.assertRaisesRegex(
+                    RuntimeError, f"requires Python 3.13.*found Python 3\\.{minor}"
+                ),
+            ):
+                survey.require_supported_runtime(SimpleNamespace(major=3, minor=minor))
+
+    def test_public_run_refuses_unsupported_runtime_before_work(self):
+        with (
+            patch.object(
+                survey.sys,
+                "version_info",
+                SimpleNamespace(major=3, minor=14),
+            ),
+            patch.object(survey.mutation_cuts, "cuts") as cuts,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "requires Python 3.13"):
+                survey.run(("claude",))
+        cuts.assert_not_called()
+
+    def test_cli_refuses_unsupported_runtime_without_touching_reports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "survey.json"
+            progress = report.with_suffix(".jsonl")
+            report.write_text("old report")
+            progress.write_text("old progress\n")
+            stderr = io.StringIO()
+            with (
+                patch("sys.argv", ["mutation_survey", "--report", str(report)]),
+                patch.object(
+                    survey.sys,
+                    "version_info",
+                    SimpleNamespace(major=3, minor=12),
+                ),
+                patch.object(survey, "run") as run,
+                patch("sys.stderr", stderr),
+            ):
+                with self.assertRaises(SystemExit) as failure:
+                    survey.main()
+            self.assertEqual(failure.exception.code, 2)
+            self.assertIn("mutation survey requires Python 3.13", stderr.getvalue())
+            self.assertEqual(report.read_text(), "old report")
+            self.assertEqual(progress.read_text(), "old progress\n")
+            run.assert_not_called()
+
+    def test_cli_accepts_python_313_and_runs_survey(self):
+        expected = {
+            "survived": 0,
+            "invalid_equivalents": 0,
+            "mutants": [],
+        }
+        with (
+            patch("sys.argv", ["mutation_survey"]),
+            patch.object(
+                survey.sys,
+                "version_info",
+                SimpleNamespace(major=3, minor=13),
+            ),
+            patch.object(survey, "run", return_value=expected) as run,
+            patch("sys.stdout", io.StringIO()),
+        ):
+            survey.main()
+        run.assert_called_once()
+
     def compose_controls(self):
         return [
             row

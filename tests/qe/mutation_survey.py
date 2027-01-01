@@ -1,6 +1,6 @@
 #!/usr/bin/env -S uv run --script
 # /// script
-# requires-python = ">=3.11"
+# requires-python = ">=3.13,<3.14"
 # dependencies = []
 # ///
 """Offline structural mutation gate for shell and ticket-hook decisions.
@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 import hashlib
 import json
+import re
 from pathlib import Path
 import signal
 import sys
@@ -33,11 +34,27 @@ except ImportError:
 import ticket_guard  # noqa: E402
 
 EQUIVALENTS = Path(__file__).with_name("mutation_equivalents.json")
+GAPS = Path(__file__).with_name("hooks") / "mutation-gaps.md"
 REFERENCES: dict[str, set[str]] = {}
 STRICTER_COMPOSE_CASES = (
     "CMP-01/turn8-braced-project-allow-bash",
     "CMP-01/turn8-braced-project-allow-monitor",
 )
+
+
+SUPPORTED_PYTHON = (3, 13)
+
+
+def require_supported_runtime(version_info: Any | None = None) -> None:
+    """Keep survey results tied to the Python minor version used by CI."""
+    if version_info is None:
+        version_info = sys.version_info
+    actual = (version_info.major, version_info.minor)
+    if actual != SUPPORTED_PYTHON:
+        raise RuntimeError(
+            "mutation survey requires Python 3.13 (CI runtime); "
+            f"found Python {actual[0]}.{actual[1]}"
+        )
 
 
 def verification_contract(record: dict[str, Any], rows: list[Any]) -> None:
@@ -140,6 +157,7 @@ def source_digest() -> str:
         "tests/qe/turn7_write_cases.py",
         "tests/qe/turn7_review_cases.py",
         "tests/qe/turn8_cases.py",
+        "tests/qe/turn9_cases.py",
         "tests/qe/per56_cases.py",
         "tests/qe/shell_cases.py",
         "tests/qe/hook_cases.py",
@@ -313,6 +331,26 @@ def confirmed_failure(
     raise AssertionError("unreachable probe state")
 
 
+def crash_only_listing(path: Path = GAPS) -> dict[str, str]:
+    """Cut id to reason, from the crash-only table in mutation-gaps.md."""
+    return dict(
+        re.findall(
+            r"^\| `([0-9a-f]{24})` \|.*\| ([^|\n]*[^|\s]) \|$",
+            path.read_text(),
+            re.MULTILINE,
+        )
+    )
+
+
+def cut_status(outcomes: dict[str, Any], listed: bool) -> str:
+    """Only a full-oracle assertion in every selected suite counts as a kill."""
+    if any(value is None for value in outcomes.values()):
+        return "survived"
+    if all(value["failure"] == "AssertionError" for value in outcomes.values()):
+        return "stale-crash-listing" if listed else "killed"
+    return "crash-only" if listed else "unreviewed-crash"
+
+
 def witness(
     cut: Any,
     provider: str,
@@ -343,25 +381,35 @@ def witness(
             if users
             else list(range(len(rows)))
         )
-    tested: set[int] = set()
-    for index in indices:
-        try:
-            with deadline():
-                changed = fast_policy(rows[index], provider)
-        except (Exception, SystemExit, ProbeTimeout):
-            changed = True
-        if changed:
-            row = rows[index]
-            failure = confirmed_failure(row, provider)
-            if failure:
-                return failure
-            tested.add(index)
-    ordered = [index for index in indices if index not in tested]
-    for index in ordered:
+
+    def candidates() -> Generator[int, None, None]:
+        tried: set[int] = set()
+        for index in indices:
+            try:
+                with deadline():
+                    changed = fast_policy(rows[index], provider)
+            except (Exception, SystemExit, ProbeTimeout):
+                changed = True
+            if changed:
+                tried.add(index)
+                yield index
+        yield from (index for index in indices if index not in tried)
+
+    # A crash is not a kill yet: keep looking for a row whose decision changes.
+    crash = None
+    timeouts = 0
+    for index in candidates():
         failure = confirmed_failure(rows[index], provider)
-        if failure:
+        if not failure:
+            continue
+        if failure["failure"] == "AssertionError":
             return failure
-    return None
+        crash = crash or failure
+        timeouts += failure["failure"] == "ProbeTimeout"
+        # ponytail: a non-terminating cut costs 12s a row, so stop at three.
+        if timeouts == 3:
+            break
+    return crash
 
 
 def run(
@@ -375,6 +423,9 @@ def run(
     shard_count: int = 1,
     verify_equivalents: bool = False,
 ) -> dict[str, Any]:
+    require_supported_runtime()
+    if not providers or not set(providers) <= {"claude", "codex"}:
+        raise ValueError("select one or both distinct supported providers")
     cuts = tuple(mutation_cuts.cuts())
     initial_digest = source_digest()
     reviewed = {} if discover else equivalents(cuts)
@@ -394,6 +445,9 @@ def run(
     if not selected:
         raise AssertionError("survey selection is empty")
     rows = replay.load_cases()
+    crash_listed = crash_only_listing()
+    if unknown := set(crash_listed) - {cut.id for cut in cuts}:
+        raise AssertionError(f"unknown/stale crash-only cuts: {sorted(unknown)}")
     print(
         f"survey generated {len(cuts)} cuts; baseline {len(rows)} rows/provider",
         file=sys.stderr,
@@ -450,9 +504,7 @@ def run(
             if cut.id in reviewed and len(surviving) != len(providers)
             else "equivalent"
             if cut.id in reviewed
-            else "survived"
-            if surviving
-            else "killed"
+            else cut_status(outcomes, cut.id in crash_listed)
         )
         emit({**record, "status": status, "providers": outcomes})
         if (index + 1) % 25 == 0:
@@ -461,6 +513,8 @@ def run(
         raise AssertionError("survey sources changed while probes were running")
     return {
         "schema_version": 1,
+        "python_minor": "3.13",
+        "python_version": sys.version.split()[0],
         "source_digest": source_digest(),
         "providers": list(providers),
         "rows_per_provider": len(rows),
@@ -471,6 +525,13 @@ def run(
         "survived": sum(row["status"] == "survived" for row in results),
         "invalid_equivalents": sum(
             row["status"] == "equivalent-invalid" for row in results
+        ),
+        "crash_only": sum(row["status"] == "crash-only" for row in results),
+        "unreviewed_crashes": sum(
+            row["status"] == "unreviewed-crash" for row in results
+        ),
+        "stale_crash_listings": sum(
+            row["status"] == "stale-crash-listing" for row in results
         ),
         "mutants": results,
     }
@@ -504,9 +565,15 @@ def main() -> None:
         "--only", default="", help="diagnostic: select a cut id or function substring"
     )
     arguments = parser.parse_args()
+    try:
+        require_supported_runtime()
+    except RuntimeError as error:
+        parser.error(str(error))
     if arguments.catalogue:
         catalogue = {
             "schema_version": 1,
+            "python_minor": "3.13",
+            "python_version": sys.version.split()[0],
             "source_digest": source_digest(),
             "functions": mutation_cuts.SCOPE_FUNCTIONS,
             "cuts": [
@@ -553,13 +620,28 @@ def main() -> None:
             sort_keys=True,
         )
     )
-    if result["survived"] or result.get("invalid_equivalents", 0):
-        for record in result["mutants"]:
-            if record["status"] in {"survived", "equivalent-invalid"}:
-                print(
-                    f"UNLISTED_SURVIVOR {record['id']} {record['function']} {record['kind']}",
-                    file=sys.stderr,
-                )
+    failing = {
+        "survived",
+        "equivalent-invalid",
+        "unreviewed-crash",
+        "stale-crash-listing",
+    }
+    failures = [row for row in result["mutants"] if row["status"] in failing]
+    if (
+        failures
+        or result["survived"]
+        or result.get("invalid_equivalents", 0)
+        or result.get("unreviewed_crashes", 0)
+    ):
+        for record in failures:
+            label = {
+                "survived": "UNLISTED_SURVIVOR",
+                "equivalent-invalid": "INVALID_EQUIVALENT",
+            }.get(record["status"], record["status"].upper().replace("-", "_"))
+            print(
+                f"{label} {record['id']} {record['function']} {record['kind']}",
+                file=sys.stderr,
+            )
         raise SystemExit(1)
 
 

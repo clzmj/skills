@@ -491,6 +491,7 @@ def load_cases(path: Path) -> list[OperationCase]:
         from .turn7_write_cases import load_turn7_write_rows
         from .turn7_review_cases import load_turn7_review_rows
         from .turn8_cases import load_turn8_rows
+        from .turn9_cases import load_turn9_rows
     except ImportError:
         from compose_cases import load_compose_rows
         from guard_cases import load_guard_rows
@@ -502,6 +503,7 @@ def load_cases(path: Path) -> list[OperationCase]:
         from turn7_write_cases import load_turn7_write_rows
         from turn7_review_cases import load_turn7_review_rows
         from turn8_cases import load_turn8_rows
+        from turn9_cases import load_turn9_rows
     raw_rows = [
         *data["cases"],
         *load_compose_rows(),
@@ -514,6 +516,7 @@ def load_cases(path: Path) -> list[OperationCase]:
         *load_turn7_write_rows(),
         *load_turn7_review_rows(),
         *load_turn8_rows(),
+        *load_turn9_rows(),
     ]
     cases = [parse_case({**defaults, **row}) for row in raw_rows]
     keys = [(row.id, row.variant) for row in cases]
