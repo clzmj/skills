@@ -63,7 +63,7 @@ that row from deny into one counted write in both provider suites, with no crash
 
 ## Crash-only cuts
 
-These 43 cuts are not counted as killed. Each makes a replay raise or hang, and
+These 36 cuts are not counted as killed. Each makes a replay raise or hang, and
 no covering row changes a decision or effect. The survey reports them as
 `crash_only`, the same set for both providers. An exception or timeout shows that
 the code ran, not what a client would do with a guard that fails this way, so
@@ -95,15 +95,8 @@ this is a gap in the evidence, not proof of protection.
 | `debc3d30025353af50a05778` | `load` | `drop-literal-member` | `RecursionError` leaves the except tuple, so the deeply nested record raises out of `load` instead of being refused (Python 3.13). |
 | `45b34b4e74b3b37c5b4949c7` | `read_only` | `boolean-neutral` | Without the `commands is not None` check, unparseable commands reach `map(_simple_read, None)`: `TypeError`. |
 | `65570ad547f3102b47f1d031` | `read_only` | `compare-true` | Without the `commands is not None` check, unparseable commands reach `map(_simple_read, None)`: `TypeError`. |
-| `2c76e7cc78987fa1bbea4cbb` | `review_refusal` | `return-replacement` | A no-refusal `return None` becomes `return True`; the consumer expects refusal text or None and raises `TypeError`. |
-| `53cfb6283386860eec41d514` | `review_refusal` | `return-replacement` | A no-refusal `return None` becomes `return True`; the consumer expects refusal text or None and raises `TypeError`. |
-| `78f7d7085cfdcd4a5f3f7f93` | `review_refusal` | `return-replacement` | A no-refusal `return None` becomes `return True`; the consumer expects refusal text or None and raises `TypeError`. |
-| `9f28e27a99b7481b3d360936` | `review_refusal` | `return-replacement` | A no-refusal `return None` becomes `return True`; the consumer expects refusal text or None and raises `TypeError`. |
-| `b33ddd536c347338c4e4f002` | `review_refusal` | `return-replacement` | A no-refusal `return None` becomes `return True`; the consumer expects refusal text or None and raises `TypeError`. |
 | `61301fad6666734a5bbaa37e` | `root_refusal` | `compare-false` | Without the missing-roots exit, a run with no exported roots reads the absent variable: `KeyError`. |
 | `222c924f9fe72a1568d88e72` | `root_refusal` | `if-false` | Without the missing-roots exit, a run with no exported roots reads the absent variable: `KeyError`. |
-| `8d5d103a9ab20dc1cd341294` | `root_refusal` | `return-replacement` | A no-refusal `return None` becomes `return True`; the consumer expects refusal text or None and raises `TypeError`. |
-| `f3b0d74f9020a6ea8642ba89` | `root_refusal` | `return-replacement` | A no-refusal `return None` becomes `return True`; the consumer expects refusal text or None and raises `TypeError`. |
 | `3ab3c95139d9a8d179884b5e` | `simple_commands` | `drop-augassign` | The scanner's index no longer advances, so the loop never ends (timeout; the search stops after three). |
 | `7cacc75f68218e3eeed3fb6b` | `simple_commands` | `drop-augassign` | The scanner's index no longer advances, so the loop never ends (timeout; the search stops after three). |
 | `aff6c9629694b6307f9abb4c` | `simple_commands` | `drop-augassign` | The scanner's index no longer advances, so the loop never ends (timeout; the search stops after three). |
@@ -115,6 +108,33 @@ this is a gap in the evidence, not proof of protection.
 | `f2c068c07cafa3c240dc480c` | `simple_commands` | `return-replacement` | A `return None` (not plainly parseable) becomes `return True`; the caller iterates it and raises `TypeError`. |
 | `2257102b1521a81330e7bf3e` | `simple_commands` | `swap-all-any` | The all-segments-nonempty check is weakened, so an empty segment reaches `words[0]`: `IndexError`. |
 
+## Fail-closed kills
+
+A crash that `ticket_guard.main()` or the replay harness turns into a deny is a
+fail-closed block. It counts as a kill, because `main()` exits 2 and exit 2
+blocks the call in production. It is weaker evidence than a changed rule: the
+row shows that the guard still blocks, not that the corpus tells the cut guard
+apart from one that fails.
+
+65 of the 1,204 kills are of this kind for Claude, and 65 for Codex, with the
+same cut IDs: for each, no covering row was found that fails without a new
+caught exception. `main()` catches 63, and the harness's `root_refusal` wrapper
+(`_write_decision`) catches 2. This was measured once, on Python 3.13, with a
+probe that is not part of the survey gate, so the numbers are not rechecked by
+CI. Decision-level witnesses for these cuts are a follow-up.
+
+| Function | Cuts |
+| --- | --- |
+| `unticketed_decision` | 17 |
+| `main` | 7 |
+| `_written_path` | 7 |
+| `_simple_read` | 6 |
+| `simple_commands` | 5 |
+| `root_refusal` | 4 |
+| `hook` | 3 |
+| `_folded`, `_changes_protected`, `_read_only_call`, `session_ticket`, `_quoted_commands`, `_compose_projects` | 1 each (6) |
+| `write_roots`, `safe_shell_options`, `shell_commands`, `overlaps`, `valid_tool_name` | 2 each (10) |
+
 ## Runtime
 
 The survey and these results are for Python 3.13 only, the version CI uses. It
@@ -124,9 +144,10 @@ deeply nested record behind the `RecursionError` cut proves nothing elsewhere.
 ## Interpretation
 
 The mutation inventory is intentionally bounded. A zero-survivor survey means
-that every generated cut was killed by a changed decision or effect, listed as a
-reviewed equivalent, or listed above as crash-only for the surveyed providers
-and corpus. It does not mean all guard decisions,
+that every generated cut was killed by a changed decision or effect (including
+the fail-closed blocks above), listed as a reviewed equivalent, or listed above
+as crash-only for the surveyed providers and corpus. It does not mean all guard
+decisions,
 Python mutations, protocol behaviors, native transport behavior, or operating
 system sandbox behavior have been proven. Hand-written protection checks and
 generated structural cuts are reported as separate evidence.

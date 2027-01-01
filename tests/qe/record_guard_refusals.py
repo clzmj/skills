@@ -87,7 +87,7 @@ SOURCE_ARTIFACTS = (
     "tests/qe/turn9_cases.py",
     ".github/workflows/check.yml",
 )
-DEFAULT_OUT = ROOT / "tests/qe/hooks/guard-refusals/v9/manifest.json"
+DEFAULT_OUT = ROOT / "tests/qe/hooks/guard-refusals/v10/manifest.json"
 
 
 def digest(data: bytes) -> str:

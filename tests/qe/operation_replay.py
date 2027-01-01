@@ -307,6 +307,9 @@ def _review_decision(
         return GuardDecision(
             DecisionKind.ALLOW, "Legacy review rule permits the operation"
         ), schema.Rule.NONE
+    if not isinstance(reason, str):
+        # main() tests truth, so a non-text reason still refuses the call.
+        return GuardDecision(DecisionKind.DENY, repr(reason)), schema.Rule.NONE
     if "keeps its own Compose project" in reason:
         rule = schema.Rule.COMPOSE
     elif "cannot parse" in reason:
@@ -343,6 +346,9 @@ def _write_decision(
         return GuardDecision(
             DecisionKind.ALLOW, "ticketed file-tool root control"
         ), schema.Rule.NONE
+    if not isinstance(reason, str):
+        # main() tests truth, so a non-text reason still refuses the call.
+        return GuardDecision(DecisionKind.DENY, repr(reason)), schema.Rule.NONE
     if " is git data;" in reason:
         rule = schema.Rule.WRITE_GIT
     elif "git hooks, git config or agent instructions" in reason:
@@ -368,6 +374,8 @@ def _hook_rule(facts: dict[str, Any]) -> schema.Rule:
     reason = output.get("reason", "") or output.get("hookSpecificOutput", {}).get(
         "permissionDecisionReason", ""
     )
+    if not isinstance(reason, str):
+        return schema.Rule.HOOK_INPUT
     refusal = facts["ticket_error"]
     if refusal == "NO_TICKET_ENV" and "GROKBOT_TASK_ID" in reason:
         return schema.Rule.HOOK_NO_TASK

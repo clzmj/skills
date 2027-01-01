@@ -208,8 +208,8 @@ prove a detailed live scenario. The existing model/role, Python convenience,
 Compose, historical question, callback and reaper suites remain in full
 validation.
 
-`guard-refusals/v1/manifest.json` through `v8/manifest.json` remain historical. The active
-`guard-refusals/v9/manifest.json` is **fresh native launcher-refusal evidence**.
+`guard-refusals/v1/manifest.json` through `v9/manifest.json` remain historical. The active
+`guard-refusals/v10/manifest.json` is **fresh native launcher-refusal evidence**.
 It is not a new live Codex hook/operation transcript. It records actual exit-15
 launcher subprocesses for both providers and all five strict profiles in scratch
 Git repositories, command, installed client version when available, OS, source
