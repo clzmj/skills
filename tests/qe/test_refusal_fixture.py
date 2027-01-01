@@ -67,6 +67,7 @@ class RefusalFixtures(unittest.TestCase):
                 "tests/qe/turn7_write_cases.py",
                 "tests/qe/turn7_review_cases.py",
                 "tests/qe/turn7_inventory.py",
+                "tests/qe/turn8_cases.py",
                 ".github/workflows/check.yml",
             },
         )

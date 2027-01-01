@@ -30,6 +30,7 @@ class WriteFixture(StrEnum):
     NO_GUARDED = "no-guarded"
     EMPTY_GUARDED = "empty-guarded"
     PROTECTED_PARENT_LINK = "protected-parent-link"
+    GUARDED_REALPATH = "guarded-realpath"
     NESTED_VSCODE = "nested-vscode"
     LINK_TARGET_CLAUDE_MD = "link-target-claude-md"
     LINK_TARGET_AGENTS_MD = "link-target-agents-md"
@@ -151,6 +152,13 @@ def prepare(root: Path, fixture: WriteFixture) -> tuple[dict[str, str], dict[str
         nested_guarded.mkdir(parents=True, exist_ok=True)
         (nested_guarded / "pre-push").write_text("synthetic\n")
         (worktree / "protected-parent-link").symlink_to(deep, target_is_directory=True)
+    elif fixture is WriteFixture.GUARDED_REALPATH:
+        (guarded / "info").mkdir(exist_ok=True)
+        (guarded / "hooks").mkdir(exist_ok=True)
+        (guarded / "hooks/pre-push").write_text("synthetic hook fixture\n")
+        (worktree / "guarded-alias").symlink_to(
+            guarded / "info", target_is_directory=True
+        )
     elif fixture is WriteFixture.NESTED_VSCODE:
         (worktree / "nested/.vscode").mkdir(exist_ok=True)
         (worktree / "nested/.vscode/settings.json").write_text("{}\n")

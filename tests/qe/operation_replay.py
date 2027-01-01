@@ -474,6 +474,16 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
         protected_case_output.mkdir(parents=True, exist_ok=True)
         outside = root / "outside"
         (outside / "deep").mkdir(parents=True)
+        if row.review_fixture is schema.ReviewFixture.LINKED_GUARDS:
+            for name, target_name in (
+                (".local/share/agent-tooling", "relocated-runtime"),
+                (".claude", "relocated-claude"),
+            ):
+                target = root / target_name
+                target.mkdir()
+                link = root / name
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(target, target_is_directory=True)
         (output_dir / "real/deep").mkdir(parents=True)
         (output_dir / "real/escape").mkdir()
         if row.review_fixture is schema.ReviewFixture.REAL_ESCAPE:
@@ -500,6 +510,10 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
             selected_output.mkdir(parents=True, exist_ok=True)
         elif row.review_output is schema.ReviewOutput.HOME:
             selected_output = root
+        elif row.review_output is schema.ReviewOutput.GUARD_PARENT:
+            selected_output = (root / row.review_guard.value).parent
+        elif row.review_output is schema.ReviewOutput.RESOLVED_GUARD:
+            selected_output = (root / row.review_guard.value).resolve()
         if row.review_position is schema.ReviewPosition.CHILD:
             selected_output = selected_output / "reports"
         elif row.review_position is schema.ReviewPosition.PARENT:
@@ -608,7 +622,9 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
                 for p in root.rglob("*")
                 if p.is_file()
                 and not p.is_symlink()
-                and not str(p.relative_to(root)).startswith(("controller/", ".local/"))
+                and not str(p.relative_to(root)).startswith(
+                    ("controller/", ".local/state/agent-tickets/")
+                )
             }
 
         before = snapshot()

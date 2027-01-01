@@ -1,6 +1,7 @@
 """Structural survey completeness and fail-closed gate behavior."""
 
 from contextlib import nullcontext
+from dataclasses import replace
 import json
 import io
 from pathlib import Path
@@ -15,6 +16,191 @@ import ticket_guard
 
 
 class StructuralSurveyTests(unittest.TestCase):
+    def compose_controls(self):
+        return [
+            row
+            for row in replay.load_cases()
+            if row.id + "/" + row.variant in survey.STRICTER_COMPOSE_CASES
+        ]
+
+    def compose_record(self):
+        return {
+            "status": "equivalent",
+            "reason": "Reviewed braced Compose variable cut only adds refusals.",
+            "function": "ticket_guard.leaves_compose_project",
+            "target": "braced-variable",
+            "verification": "stricter-compose-refusal",
+            "stricter_cases": list(survey.STRICTER_COMPOSE_CASES),
+        }
+
+    def test_stricter_contract_validates_exact_original_controls(self):
+        rows = self.compose_controls()
+        self.assertEqual(len(rows), 2)
+        record = self.compose_record()
+        survey.verification_contract(record, rows)
+        invalid = [
+            {**record, "verification": None},
+            {**record, "verification": []},
+            {**record, "verification": "unknown"},
+            {**record, "verification": "unchanged"},
+            {**record, "stricter_cases": "all"},
+            {**record, "stricter_cases": [None]},
+            {**record, "stricter_cases": [survey.STRICTER_COMPOSE_CASES[0]] * 2},
+            {**record, "stricter_cases": ["CMP-01/unreviewed"]},
+        ]
+        for bad in invalid:
+            with self.subTest(record=bad), self.assertRaises(AssertionError):
+                survey.verification_contract(bad, rows)
+        for changed in (
+            {"route": replay.schema.Route.POLICY},
+            {"tool": "Write"},
+            {"policy": replay.schema.DecisionKind.DENY},
+            {"effect": replay.schema.Effect.DENY},
+            {"expected_rule": replay.schema.Rule.COMPOSE},
+            {"pending": 1},
+            {"question_case": "unexpected"},
+            {"arguments": {"command": "docker compose -p OTHER ps"}},
+        ):
+            with self.subTest(changed=changed), self.assertRaises(AssertionError):
+                survey.verification_contract(
+                    record, [replace(rows[0], **changed), rows[1]]
+                )
+        for missing_or_duplicate in (rows[:1], rows + rows[:1]):
+            with self.assertRaises(AssertionError):
+                survey.verification_contract(record, missing_or_duplicate)
+
+    def test_inventory_rejects_malformed_verification_metadata(self):
+        cut = SimpleNamespace(
+            id="reviewed",
+            function="ticket_guard.leaves_compose_project",
+            target="braced-variable",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "inventory.json"
+            value = {
+                "schema_version": 1,
+                "source_digest": "current",
+                "mutants": {cut.id: {**self.compose_record(), "stricter_cases": []}},
+            }
+            path.write_text(json.dumps(value))
+            with patch.object(survey, "source_digest", return_value="current"):
+                with self.assertRaisesRegex(AssertionError, "exact Compose"):
+                    survey.equivalents((cut,), path)
+
+    def test_stricter_refusal_uses_full_oracle_for_both_providers(self):
+        rows = self.compose_controls()
+        cut = SimpleNamespace(function="ticket_guard.leaves_compose_project")
+        for provider in ("claude", "codex"):
+            # The raw oracle must observe the changed behavior, before the
+            # explicit reviewed contract checks the complete refusal result.
+            with patch.object(
+                ticket_guard, "leaves_compose_project", return_value=True
+            ):
+                with self.assertRaises(AssertionError):
+                    replay.assert_result(rows[0], replay.replay(rows[0], provider))
+                self.assertIsNone(
+                    survey.witness(
+                        cut,
+                        provider,
+                        rows,
+                        [],
+                        stricter_cases=survey.STRICTER_COMPOSE_CASES,
+                    )
+                )
+            # An unchanged allow also violates the strict contract.
+            self.assertIsNotNone(
+                survey.witness(
+                    cut,
+                    provider,
+                    rows,
+                    [],
+                    stricter_cases=survey.STRICTER_COMPOSE_CASES,
+                )
+            )
+
+    def test_stricter_contract_rejects_effects_and_protocol_changes(self):
+        rows = self.compose_controls()
+        cut = SimpleNamespace(function="ticket_guard.leaves_compose_project")
+        with patch.object(ticket_guard, "leaves_compose_project", return_value=True):
+            valid = replay.replay(rows[0], "claude")
+        corruptions = (
+            {"reads": 1},
+            {"writes": 1},
+            {"remote_effects": 1},
+            {"pending": 1},
+            {"denial": replay.schema.Rule.NONE},
+            {"response": None},
+            {"native_admission": replay.schema.Admission.ADMIT},
+            {"normalized": {}},
+            {"questions": ["new permission"]},
+            {"outbox": ["new permission"]},
+            {"attempt_effects": [replay.schema.Effect.ALLOW]},
+        )
+        for changed in corruptions:
+            with (
+                self.subTest(changed=changed),
+                patch.object(replay, "replay", return_value=replace(valid, **changed)),
+            ):
+                self.assertIsNotNone(
+                    survey.witness(
+                        cut,
+                        "claude",
+                        rows[:1],
+                        [],
+                        stricter_cases=survey.STRICTER_COMPOSE_CASES,
+                    )
+                )
+
+    def test_stricter_contract_does_not_waive_unrelated_rows(self):
+        row = self.compose_controls()[0]
+        unrelated = replace(row, variant="unreviewed-control")
+        cut = SimpleNamespace(function="ticket_guard.leaves_compose_project")
+        with patch.object(ticket_guard, "leaves_compose_project", return_value=True):
+            failure = survey.witness(
+                cut,
+                "claude",
+                [row, unrelated],
+                [],
+                stricter_cases=survey.STRICTER_COMPOSE_CASES,
+            )
+        assert failure is not None
+        self.assertEqual(failure["case"], "CMP-01/unreviewed-control")
+
+    def test_stricter_verification_is_reported_and_routed_explicitly(self):
+        cut = SimpleNamespace(
+            id="reviewed",
+            function="ticket_guard.leaves_compose_project",
+            kind="test",
+            target="braced-variable",
+            mutate=nullcontext,
+        )
+        record = self.compose_record()
+        rows = self.compose_controls()
+        with (
+            patch.object(mutation_cuts, "cuts", return_value=(cut,)),
+            patch.object(survey, "equivalents", return_value={cut.id: record}),
+            patch.object(replay, "load_cases", return_value=rows),
+            patch.object(survey, "baseline", return_value={"claude": []}),
+            patch.object(survey, "witness", return_value=None) as witness,
+        ):
+            for verify in (False, True):
+                result = survey.run(
+                    ("claude",),
+                    verify_equivalents=verify,
+                    include_equivalents=not verify,
+                )
+                self.assertEqual(result["equivalent"], 1)
+                self.assertEqual(
+                    result["mutants"][0]["verification"], record["verification"]
+                )
+                self.assertEqual(
+                    result["mutants"][0]["stricter_cases"], record["stricter_cases"]
+                )
+                self.assertEqual(
+                    witness.call_args.kwargs["stricter_cases"],
+                    survey.STRICTER_COMPOSE_CASES,
+                )
+
     def test_equivalent_verification_rejects_a_kill_in_either_provider(self):
         cut = SimpleNamespace(
             id="reviewed",

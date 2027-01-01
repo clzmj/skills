@@ -15,7 +15,7 @@ from enum import Enum
 from types import CodeType
 from collections.abc import Callable, Generator, Iterator
 from types import FunctionType
-from typing import Any
+from typing import Any, TypeGuard
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/rex/scripts"))
@@ -41,8 +41,9 @@ class MutationCut:
 
 # Follow local helper references from the entry points. A new helper called by
 # the classifier/hook is automatically surveyed, rather than inheriting coverage
-# from a manually linked function name. Lower-level write/Compose policies have
-# their own enforced inventory and are explicit boundaries of this turn's gate.
+# from a manually linked function name. Only `_write_limits` is an explicit
+# boundary because it formats explanatory context; Compose policy helpers run
+# through the normal reachable-function survey.
 ROOT_FUNCTIONS = (
     "main",
     "hook",
@@ -107,6 +108,39 @@ def _dump(node: ast.AST) -> str:
     # ast.dump's empty-field defaults changed in 3.13. The normalized source
     # representation is stable across the supported Python versions.
     return json.dumps(_normalized(node), sort_keys=True, separators=(",", ":"))
+
+
+def _annotation_node_ids(tree: ast.AST) -> set[int]:
+    """Return AST identities in annotations, which do not affect guard logic."""
+    roots: list[ast.AST] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.returns is not None:
+                roots.append(node.returns)
+            roots.extend(
+                arg.annotation for arg in node.args.posonlyargs if arg.annotation
+            )
+            roots.extend(arg.annotation for arg in node.args.args if arg.annotation)
+            roots.extend(
+                arg.annotation for arg in node.args.kwonlyargs if arg.annotation
+            )
+            if node.args.vararg and node.args.vararg.annotation:
+                roots.append(node.args.vararg.annotation)
+            if node.args.kwarg and node.args.kwarg.annotation:
+                roots.append(node.args.kwarg.annotation)
+        elif isinstance(node, ast.AnnAssign):
+            roots.append(node.annotation)
+    return {id(child) for root in roots for child in ast.walk(root)}
+
+
+def _collection_member_candidate(
+    node: ast.AST,
+) -> TypeGuard[ast.Set | ast.Tuple | ast.List]:
+    return (
+        isinstance(node, (ast.Set, ast.Tuple, ast.List))
+        and bool(node.elts)
+        and (isinstance(node, ast.Set) or isinstance(node.ctx, ast.Load))
+    )
 
 
 def _stable_value(value: Any) -> Any:
@@ -245,6 +279,25 @@ def _ast_mutation(
         elif kind == "drop-literal-member":
             assert isinstance(node, (ast.Set, ast.Tuple, ast.List))
             del node.elts[operand]
+            # Python's AST has no empty-set literal (``set()`` is the syntax
+            # for it). Replace the emptied node so the mutation stays valid.
+            if isinstance(node, ast.Set) and not node.elts:
+                _replace_child(
+                    tree,
+                    node,
+                    ast.Call(
+                        func=ast.Name(id="set", ctx=ast.Load()), args=[], keywords=[]
+                    ),
+                )
+        elif kind == "drop-constructor-member":
+            assert isinstance(node, ast.Call) and len(node.args) == 1
+            collection = node.args[0]
+            assert isinstance(collection, (ast.Set, ast.Tuple, ast.List))
+            del collection.elts[operand]
+            if isinstance(collection, ast.Set) and not collection.elts:
+                node.args[0] = ast.Call(
+                    func=ast.Name(id="set", ctx=ast.Load()), args=[], keywords=[]
+                )
         elif kind == "drop-membership-character":
             assert isinstance(node, ast.Compare)
             value = node.comparators[0]
@@ -478,7 +531,9 @@ def cuts() -> tuple[MutationCut, ...]:
             sorted(set(function.__code__.co_names) & set(function.__globals__))
         )
         occurrence: dict[tuple[str, str], int] = {}
+        annotation_ids = _annotation_node_ids(tree)
         for index, node in enumerate(ast.walk(tree)):
+            in_annotation = id(node) in annotation_ids
             edits: list[tuple[str, str, int]] = []
             if isinstance(node, ast.If):
                 edits += [
@@ -590,17 +645,22 @@ def cuts() -> tuple[MutationCut, ...]:
                 edits += [
                     ("drop-dict-entry", _dump(node), j) for j in range(len(node.keys))
                 ]
-            elif (
-                isinstance(node, (ast.Set, ast.Tuple, ast.List))
-                and node.elts
-                and all(
-                    isinstance(value, ast.Constant) and isinstance(value.value, str)
-                    for value in node.elts
-                )
-            ):
+            elif _collection_member_candidate(node):
                 edits += [
                     ("drop-literal-member", _dump(node) + f" member[{j}]", j)
                     for j in range(len(node.elts))
+                ]
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in {"list", "tuple", "set", "frozenset"}
+                and len(node.args) == 1
+                and isinstance(node.args[0], (ast.Set, ast.Tuple, ast.List))
+                and node.args[0].elts
+            ):
+                edits += [
+                    ("drop-constructor-member", _dump(node) + f" member[{j}]", j)
+                    for j in range(len(node.args[0].elts))
                 ]
             elif isinstance(node, ast.Raise):
                 edits.append(("drop-raise", _dump(node), -1))
@@ -625,6 +685,8 @@ def cuts() -> tuple[MutationCut, ...]:
                 key = kind, target
                 count = occurrence.get(key, 0)
                 occurrence[key] = count + 1
+                if in_annotation:
+                    continue
                 append(
                     name,
                     getattr(node, "lineno", function.__code__.co_firstlineno),

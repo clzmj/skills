@@ -139,6 +139,8 @@ class ConfigState(StrEnum):
 class ReviewOutput(StrEnum):
     OWNED = "owned"
     HOME = "home"
+    GUARD_PARENT = "guard-parent"
+    RESOLVED_GUARD = "resolved-guard"
     PROTECTED = "protected"
     NONE = "none"
     PROTECTED_CASE = "protected-case"
@@ -186,6 +188,7 @@ class ReadFixture(StrEnum):
 
 class ReviewFixture(StrEnum):
     NORMAL = "normal"
+    LINKED_GUARDS = "linked-guards"
     REAL_ESCAPE = "real-escape"
     NORMALIZED_ESCAPE = "normalized-escape"
 
@@ -487,6 +490,7 @@ def load_cases(path: Path) -> list[OperationCase]:
         from .turn7_cases import load_turn7_rows
         from .turn7_write_cases import load_turn7_write_rows
         from .turn7_review_cases import load_turn7_review_rows
+        from .turn8_cases import load_turn8_rows
     except ImportError:
         from compose_cases import load_compose_rows
         from guard_cases import load_guard_rows
@@ -497,6 +501,7 @@ def load_cases(path: Path) -> list[OperationCase]:
         from turn7_cases import load_turn7_rows
         from turn7_write_cases import load_turn7_write_rows
         from turn7_review_cases import load_turn7_review_rows
+        from turn8_cases import load_turn8_rows
     raw_rows = [
         *data["cases"],
         *load_compose_rows(),
@@ -508,6 +513,7 @@ def load_cases(path: Path) -> list[OperationCase]:
         *load_turn7_rows(),
         *load_turn7_write_rows(),
         *load_turn7_review_rows(),
+        *load_turn8_rows(),
     ]
     cases = [parse_case({**defaults, **row}) for row in raw_rows]
     keys = [(row.id, row.variant) for row in cases]

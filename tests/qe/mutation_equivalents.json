@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "source_digest": "0502b8b9fdfeff4278d36d7bc82b227fa8c2048bffb0b34892d074105daa7d0a",
+  "source_digest": "801d68d2e5508c0ff9736c8a3a3b7dcd4b53615d8955dc8a2d98c570fea3ec58",
   "mutants": {
     "1154ebb370398eab1fbd9282": {
       "status": "equivalent",
@@ -113,6 +113,18 @@
       "kind": "boolean-neutral",
       "target": "[\"Call\",{\"args\":[[\"GeneratorExp\",{\"elt\":[\"BoolOp\",{\"op\":[\"Or\",{}],\"values\":[[\"Call\",{\"args\":[],\"func\":[\"Attribute\",{\"attr\":\"isspace\",\"ctx\":[\"Load\",{}],\"value\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"char\"}]}],\"keywords\":[]}],[\"Compare\",{\"comparators\":[[\"Constant\",{\"kind\":null,\"value\":32}]],\"left\":[\"Call\",{\"args\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"char\"}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"ord\"}],\"keywords\":[]}],\"ops\":[[\"Lt\",{}]]}]]}],\"generators\":[[\"comprehension\",{\"ifs\":[],\"is_async\":0,\"iter\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"value\"}],\"target\":[\"Name\",{\"ctx\":[\"Store\",{}],\"id\":\"char\"}]}]]}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"any\"}],\"keywords\":[]}]",
       "reason": "The final full-match tool-name patterns independently reject all whitespace and control characters."
+    },
+    "9093cfd204dae79df35c3228": {
+      "status": "equivalent",
+      "function": "ticket_guard.leaves_compose_project",
+      "kind": "drop-literal-member",
+      "target": "[\"Set\",{\"elts\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"own\"}],[\"JoinedStr\",{\"values\":[[\"Constant\",{\"kind\":null,\"value\":\"$\"}],[\"FormattedValue\",{\"conversion\":-1,\"format_spec\":null,\"value\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"COMPOSE_ENV\"}]}]]}],[\"JoinedStr\",{\"values\":[[\"Constant\",{\"kind\":null,\"value\":\"${\"}],[\"FormattedValue\",{\"conversion\":-1,\"format_spec\":null,\"value\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"COMPOSE_ENV\"}]}],[\"Constant\",{\"kind\":null,\"value\":\"}\"}]]}]]}] member[2]",
+      "reason": "Removing the accepted braced Compose variable only makes this guard stricter and cannot turn a refusal into an allowance; the named allow controls must become zero-effect Compose refusals.",
+      "verification": "stricter-compose-refusal",
+      "stricter_cases": [
+        "CMP-01/turn8-braced-project-allow-bash",
+        "CMP-01/turn8-braced-project-allow-monitor"
+      ]
     },
     "930d094aa6a54a41637900e2": {
       "status": "equivalent",

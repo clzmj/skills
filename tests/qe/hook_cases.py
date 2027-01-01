@@ -22,6 +22,7 @@ class HookFixture(StrEnum):
     MISMATCH = "ticket-mismatch"
     BAD_TASK_ID = "bad-task-id"
     BAD_RECORD = "bad-record"
+    DEEP_RECORD = "deep-record"
     CLOSED_RECORD = "closed-record"
     CANCELED_RECORD = "canceled-record"
     DUPLICATE_RECORD = "duplicate-record"
@@ -932,7 +933,11 @@ def _environment(root: Path, fixture: HookFixture) -> dict[str, str]:
     path = state / f"{task_id}.json"
     if fixture is not HookFixture.MISSING_RECORD:
         path.write_text(
-            "{" if fixture is HookFixture.BAD_RECORD else json.dumps(record) + "\n"
+            "[" * 10_000 + "0" + "]" * 10_000
+            if fixture is HookFixture.DEEP_RECORD
+            else "{"
+            if fixture is HookFixture.BAD_RECORD
+            else json.dumps(record) + "\n"
         )
         path.chmod(0o600)
     environment = {
@@ -1126,6 +1131,7 @@ def evaluate(
             HookFixture.MISMATCH: "TICKET_MISMATCH",
             HookFixture.BAD_TASK_ID: "BAD_TASK_ID",
             HookFixture.BAD_RECORD: "BAD_RECORD",
+            HookFixture.DEEP_RECORD: "BAD_RECORD",
             HookFixture.CLOSED_RECORD: "CLOSED_STATUS",
             HookFixture.CANCELED_RECORD: "CLOSED_STATUS",
             HookFixture.DUPLICATE_RECORD: "CLOSED_STATUS",

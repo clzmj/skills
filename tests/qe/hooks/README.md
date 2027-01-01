@@ -137,10 +137,12 @@ uv run --script tests/qe/mutation_survey.py --provider both --report /tmp/guard-
 hook entry points, including references in comprehensions. It generates predicate,
 boolean, comparison, return, collection-member, dictionary, statement-removal and
 `all`/`any` cuts, per-member `tuple(Enum)` cuts, boolean assignment flips, and
-character cuts for strings passed to `set()`. New local helpers are discovered
+character cuts for strings passed to `set()`. Inline list/tuple/set member cuts
+accept arbitrary expressions, including names and attributes; literal-backed
+`list`/`tuple`/`set`/`frozenset` constructors are covered too. Binding targets
+and type annotations are not runtime collection values. New local helpers are discovered
 automatically; cuts cover the operators listed above. Write-path and Compose
-policy internals are included
-alongside their named mutation inventory. The remaining formatter boundary is
+policy internals are included alongside their named mutation inventory. The remaining formatter boundary is
 explicit in `mutation_cuts.BOUNDARIES`.
 
 Healthy full baselines run first. Coverage and cheap policy/hook probes only order
@@ -157,8 +159,13 @@ coverage is not an equivalence reason. The two `current=False` load cuts are
 explicitly stricter-only dispositions: native callers can pass False, but these
 cuts cannot turn a refusal into an allowance. The inventory binds
 the guards, callers, fixtures, oracle and survey source; changing these invalidates
-the review. `--verify-equivalents` executes every reviewed cut and fails if even
-one provider kills it; `--include-equivalents` includes them in a full survey.
+the review. `--verify-equivalents` executes every reviewed cut and fails if either
+provider violates its contract. The default contract requires unchanged replay
+outcomes. The explicitly reviewed braced Compose-variable cut instead requires
+zero-effect Compose refusals on exactly its two named Bash/Monitor allow controls,
+with the full oracle unchanged on every other row. This is a stricter-only
+disposition, not observational equivalence or a generic assertion waiver.
+`--include-equivalents` includes the reviewed contracts in a full survey.
 `--discover`, `--only` and
 sharding are diagnostic options and are not used by the CI gate.
 
@@ -168,9 +175,11 @@ executes the reviewed dispositions for both providers on every workflow run.
 `--catalogue` exports deterministic cut
 identities without running probes. The original fast corpus jobs remain intact.
 
-The current generated universe has 1,209 cuts over 47 discovered functions, with
-30 explicitly reviewed equivalent dispositions. Function-relative locations and whole-body
+The current generated universe has 1,271 cuts over 47 discovered functions, with
+31 explicitly reviewed dispositions. Function-relative locations and whole-body
 fingerprints accompany the stable content IDs in the exported catalogue.
+The committed [mutation-language audit](mutation-gaps.md) lists supported forms,
+specific hand-written coverage and remaining gaps.
 
 The scope ledger also enumerates `grokbot_callback`, `codex_sessions` and
 `reap_blocks` as excluded native-runtime support with PER-62/PER-64/PER-69 owners.
@@ -190,8 +199,8 @@ prove a detailed live scenario. The existing model/role, Python convenience,
 Compose, historical question, callback and reaper suites remain in full
 validation.
 
-`guard-refusals/v1/manifest.json` through `v6/manifest.json` remain historical. The active
-`guard-refusals/v7/manifest.json` is **fresh native launcher-refusal evidence**.
+`guard-refusals/v1/manifest.json` through `v7/manifest.json` remain historical. The active
+`guard-refusals/v8/manifest.json` is **fresh native launcher-refusal evidence**.
 It is not a new live Codex hook/operation transcript. It records actual exit-15
 launcher subprocesses for both providers and all five strict profiles in scratch
 Git repositories, command, installed client version when available, OS, source

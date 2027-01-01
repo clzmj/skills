@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -33,6 +34,65 @@ import ticket_guard  # noqa: E402
 
 EQUIVALENTS = Path(__file__).with_name("mutation_equivalents.json")
 REFERENCES: dict[str, set[str]] = {}
+STRICTER_COMPOSE_CASES = (
+    "CMP-01/turn8-braced-project-allow-bash",
+    "CMP-01/turn8-braced-project-allow-monitor",
+)
+
+
+def verification_contract(record: dict[str, Any], rows: list[Any]) -> None:
+    """Validate the only reviewed allowance-to-refusal exception, never a waiver."""
+    mode = record.get("verification", "unchanged")
+    if mode == "unchanged":
+        if "stricter_cases" in record:
+            raise AssertionError("unchanged verification cannot name stricter cases")
+        return
+    if mode != "stricter-compose-refusal":
+        raise AssertionError("unknown equivalent verification mode")
+    cases = record.get("stricter_cases")
+    if (
+        not isinstance(cases, list)
+        or any(not isinstance(case, str) for case in cases)
+        or len(cases) != len(set(cases))
+        or set(cases) != set(STRICTER_COMPOSE_CASES)
+    ):
+        raise AssertionError(
+            "stricter verification requires the exact Compose controls"
+        )
+    for identifier in cases:
+        matches = [row for row in rows if row.id + "/" + row.variant == identifier]
+        if len(matches) != 1:
+            raise AssertionError("stricter case must exist exactly once: " + identifier)
+        row = matches[0]
+        if (
+            row.route is not replay.schema.Route.REVIEW
+            or row.tool != ("Bash" if identifier.endswith("-bash") else "Monitor")
+            or row.policy is not replay.schema.DecisionKind.ALLOW
+            or row.effect is not replay.schema.Effect.ALLOW
+            or row.expected_rule is not replay.schema.Rule.NONE
+            or row.pending != 0
+            or row.question_case
+            or row.arguments.get("command")
+            != "docker compose -p ${COMPOSE_PROJECT_NAME} ps"
+        ):
+            raise AssertionError(
+                "invalid original stricter Compose control: " + identifier
+            )
+
+
+def stricter_expectation(row: Any, cases: tuple[str, ...]) -> Any:
+    if row.id + "/" + row.variant not in cases:
+        return row
+    return replace(
+        row,
+        policy=replay.schema.DecisionKind.DENY,
+        effect=replay.schema.Effect.DENY,
+        reads=0,
+        writes=0,
+        remote_effects=0,
+        pending=0,
+        expected_rule=replay.schema.Rule.COMPOSE,
+    )
 
 
 class ProbeTimeout(BaseException):
@@ -79,6 +139,7 @@ def source_digest() -> str:
         "tests/qe/turn7_cases.py",
         "tests/qe/turn7_write_cases.py",
         "tests/qe/turn7_review_cases.py",
+        "tests/qe/turn8_cases.py",
         "tests/qe/per56_cases.py",
         "tests/qe/shell_cases.py",
         "tests/qe/hook_cases.py",
@@ -93,7 +154,7 @@ def source_digest() -> str:
 
 def equivalents(
     cuts: tuple[Any, ...], path: Path = EQUIVALENTS
-) -> dict[str, dict[str, str]]:
+) -> dict[str, dict[str, Any]]:
     data = json.loads(path.read_text())
     if data.get("schema_version") != 1 or data.get("source_digest") != source_digest():
         raise AssertionError(
@@ -123,6 +184,12 @@ def equivalents(
             raise AssertionError(
                 "equivalent-mutant identity metadata changed: " + identifier
             )
+        verification_contract(
+            record,
+            replay.load_cases()
+            if record.get("verification", "unchanged") == "stricter-compose-refusal"
+            else [],
+        )
     return entries
 
 
@@ -227,12 +294,16 @@ def fast_policy(row: Any, provider: str) -> bool:
     )
 
 
-def confirmed_failure(row: Any, provider: str) -> dict[str, str] | None:
+def confirmed_failure(
+    row: Any, provider: str, *, expected: Any | None = None
+) -> dict[str, str] | None:
     """Retry a deadline once so transient machine load cannot manufacture a kill."""
     for budget in (2.0, 10.0):
         try:
             with deadline(budget):
-                replay.assert_result(row, replay.replay(row, provider))
+                replay.assert_result(
+                    row if expected is None else expected, replay.replay(row, provider)
+                )
             return None
         except ProbeTimeout:
             if budget == 10.0:
@@ -243,8 +314,23 @@ def confirmed_failure(row: Any, provider: str) -> dict[str, str] | None:
 
 
 def witness(
-    cut: Any, provider: str, rows: list[Any], covered: list[set[str]]
+    cut: Any,
+    provider: str,
+    rows: list[Any],
+    covered: list[set[str]],
+    *,
+    stricter_cases: tuple[str, ...] = (),
 ) -> dict[str, str] | None:
+    if stricter_cases:
+        # Review approves exactly these refusals. Every row still passes the
+        # full oracle; coverage and the fast policy heuristic cannot skip one.
+        for row in rows:
+            failure = confirmed_failure(
+                row, provider, expected=stricter_expectation(row, stricter_cases)
+            )
+            if failure:
+                return failure
+        return None
     if cut.function in mutation_cuts.SCOPE_FUNCTIONS:
         indices = [index for index, seen in enumerate(covered) if cut.function in seen]
     else:
@@ -332,6 +418,11 @@ def run(
             "kind": cut.kind,
             "target": cut.target,
         }
+        if cut.id in reviewed:
+            contract = reviewed[cut.id]
+            record["verification"] = contract.get("verification", "unchanged")
+            if record["verification"] == "stricter-compose-refusal":
+                record["stricter_cases"] = contract["stricter_cases"]
         if cut.id in reviewed and not include_equivalents:
             emit(
                 {**record, "status": "equivalent", "reason": reviewed[cut.id]["reason"]}
@@ -341,7 +432,18 @@ def run(
         for provider in providers:
             # A compilation/installation error is a gate error, never a kill.
             with cut.mutate():
-                outcomes[provider] = witness(cut, provider, rows, coverage[provider])
+                if record.get("verification") == "stricter-compose-refusal":
+                    outcomes[provider] = witness(
+                        cut,
+                        provider,
+                        rows,
+                        coverage[provider],
+                        stricter_cases=tuple(record["stricter_cases"]),
+                    )
+                else:
+                    outcomes[provider] = witness(
+                        cut, provider, rows, coverage[provider]
+                    )
         surviving = [provider for provider in providers if outcomes[provider] is None]
         status = (
             "equivalent-invalid"
@@ -391,7 +493,7 @@ def main() -> None:
     parser.add_argument(
         "--verify-equivalents",
         action="store_true",
-        help="run only listed equivalents and require each to survive every provider",
+        help="run listed equivalents against their reviewed verification contracts",
     )
     parser.add_argument(
         "--discover",
