@@ -216,7 +216,10 @@ class CorpusTests(unittest.TestCase):
             ["uv", "run", "--script", str(Path(replay.__file__)), "--provider", "both"],
             capture_output=True,
             text=True,
-            timeout=60,
+            # Both complete provider corpora run here; leave headroom for a
+            # loaded validation host as the corpus grows. Probe budgets remain
+            # independently bounded by the mutation survey.
+            timeout=180,
             cwd=replay.ROOT,
         )
         self.assertEqual(result.returncode, 0, result.stderr)

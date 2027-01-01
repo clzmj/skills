@@ -1557,12 +1557,14 @@ def _declared_checks() -> tuple[GuardCheck, ...]:
     from .confirm_inventory import append_confirm_checks
     from .shell_inventory import append_shell_checks
     from .hook_inventory import append_hook_checks
+    from .turn7_inventory import append_turn7_checks
 
     append_write_checks(add, expression, checks)
     append_sandbox_checks(add, expression, checks)
     append_confirm_checks(add, expression, checks)
     append_shell_checks(add, expression, checks)
     append_hook_checks(add, expression, checks)
+    append_turn7_checks(add, expression, checks)
     return tuple(checks)
 
 

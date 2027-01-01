@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ class WriteFixture(StrEnum):
     GIT = "git"
     GUARDED = "guarded"
     BRIEF = "brief"
+    NO_BRIEF = "no-brief"
     PROTECTED = "protected"
     OUTSIDE = "outside"
     LINK_INSIDE = "link-inside"
@@ -25,6 +27,17 @@ class WriteFixture(StrEnum):
     PARENT_ALIAS = "parent-alias"
     PROTECTED_LINK = "protected-link"
     NO_ROOTS = "no-roots"
+    NO_GUARDED = "no-guarded"
+    EMPTY_GUARDED = "empty-guarded"
+    PROTECTED_PARENT_LINK = "protected-parent-link"
+    NESTED_VSCODE = "nested-vscode"
+    LINK_TARGET_CLAUDE_MD = "link-target-claude-md"
+    LINK_TARGET_AGENTS_MD = "link-target-agents-md"
+    LINK_TARGET_CLAUDE_LOCAL_MD = "link-target-claude-local-md"
+    LINK_TARGET_AGENTS_OVERRIDE_MD = "link-target-agents-override-md"
+    LINK_TARGET_CLAUDE = "link-target-claude"
+    LINK_TARGET_CODEX = "link-target-codex"
+    LINK_TARGET_AGENTS = "link-target-agents"
 
 
 # Frozen source snapshots. Keep these independent of ticket_guard's mutable-at-test-
@@ -123,6 +136,43 @@ def prepare(root: Path, fixture: WriteFixture) -> tuple[dict[str, str], dict[str
         env["GROKBOT_GUARDED_PATHS"] = json.dumps([str(guarded)])
     elif fixture is WriteFixture.NO_ROOTS:
         env.pop("GROKBOT_WRITE_ROOTS")
+    elif fixture is WriteFixture.NO_BRIEF:
+        env.pop("GROKBOT_BRIEF", None)
+    elif fixture is WriteFixture.NO_GUARDED:
+        env.pop("GROKBOT_GUARDED_PATHS", None)
+    elif fixture is WriteFixture.EMPTY_GUARDED:
+        env["GROKBOT_GUARDED_PATHS"] = ""
+    elif fixture is WriteFixture.PROTECTED_PARENT_LINK:
+        deep = worktree / "nested/deep"
+        deep.mkdir(parents=True, exist_ok=True)
+        (worktree / "nested/.vscode").mkdir(exist_ok=True)
+        (worktree / "nested/.vscode/settings.json").write_text("{}\n")
+        nested_guarded = worktree / "nested/guarded-git/hooks"
+        nested_guarded.mkdir(parents=True, exist_ok=True)
+        (nested_guarded / "pre-push").write_text("synthetic\n")
+        (worktree / "protected-parent-link").symlink_to(deep, target_is_directory=True)
+    elif fixture is WriteFixture.NESTED_VSCODE:
+        (worktree / "nested/.vscode").mkdir(exist_ok=True)
+        (worktree / "nested/.vscode/settings.json").write_text("{}\n")
+    elif fixture in _TOP_PROTECTED_LINKS:
+        name, is_directory = _TOP_PROTECTED_LINKS[fixture]
+        link = worktree / name
+        if link.is_symlink():
+            link.unlink()
+        elif link.is_dir():
+            shutil.rmtree(link)
+        elif link.exists():
+            link.unlink()
+        target = worktree / (
+            "protected-link-target-" + name.strip(".").replace(".", "-")
+        )
+        if is_directory:
+            target.mkdir(exist_ok=True)
+            (target / "payload.txt").write_text("synthetic\n")
+            link.symlink_to(target, target_is_directory=True)
+        else:
+            target.write_text("synthetic\n")
+            link.symlink_to(target)
 
     replacements = {
         "${ROOT}": str(root),
@@ -133,6 +183,14 @@ def prepare(root: Path, fixture: WriteFixture) -> tuple[dict[str, str], dict[str
         "${BRIEF}": str(brief),
         "${OUTSIDE}": str(outside),
     }
+    if fixture in _TOP_PROTECTED_LINKS:
+        name, is_directory = _TOP_PROTECTED_LINKS[fixture]
+        target = worktree / (
+            "protected-link-target-" + name.strip(".").replace(".", "-")
+        )
+        replacements["${PROTECTED_TARGET}"] = str(
+            target / "payload.txt" if is_directory else target
+        )
     return env, replacements
 
 
@@ -277,6 +335,56 @@ def load_write_rows() -> list[dict[str, Any]]:
             arguments={"file_path": case_path},
         )
 
+    for fixture, name in _TOP_PROTECTED_LINKS.items():
+        protected, _is_directory = name
+        # The same isolated fixture makes the allow control sensitive only to the
+        # requested path. The target itself is ordinary absent the protected alias.
+        slug = protected.strip(".").lower().replace("/", "-")
+        allow_control = "write-protected-link-target-" + slug + "-control"
+        add(
+            allow_control,
+            root_fixture=fixture.value,
+            arguments={"file_path": "${WORKTREE}/ordinary.txt"},
+        )
+        deny(
+            "write-protected-link-target-" + slug,
+            "write-protected",
+            "arguments.file_path",
+            control="FS-01/" + allow_control,
+            root_fixture=fixture.value,
+            arguments={"file_path": "${PROTECTED_TARGET}"},
+        )
+
+    add(
+        "write-protected-parent-link-control",
+        root_fixture=WriteFixture.PROTECTED_PARENT_LINK.value,
+        arguments={"file_path": "${WORKTREE}/nested/.vscode/settings.json"},
+    )
+    deny(
+        "write-protected-parent-link-raw-realpath",
+        "write-protected",
+        "arguments.file_path",
+        control="FS-01/write-protected-parent-link-control",
+        root_fixture=WriteFixture.PROTECTED_PARENT_LINK.value,
+        arguments={
+            "file_path": "${WORKTREE}/protected-parent-link/../.vscode/settings.json"
+        },
+    )
+    add(
+        "write-nested-vscode-allowed",
+        root_fixture=WriteFixture.NESTED_VSCODE.value,
+        arguments={"file_path": "${WORKTREE}/nested/.vscode/settings.json"},
+    )
+    for fixture, name in (
+        (WriteFixture.NO_GUARDED, "missing"),
+        (WriteFixture.EMPTY_GUARDED, "empty"),
+    ):
+        add(
+            "write-guarded-paths-" + name + "-allow",
+            root_fixture=fixture.value,
+            arguments={"file_path": "${WORKTREE}/ordinary.txt"},
+        )
+
     deny(
         "write-outside-root",
         "write-outside",
@@ -311,3 +419,14 @@ def load_write_rows() -> list[dict[str, Any]]:
         arguments={"file_path": "${OUTSIDE}/legacy.txt"},
     )
     return rows
+
+
+_TOP_PROTECTED_LINKS = {
+    WriteFixture.LINK_TARGET_CLAUDE_MD: ("CLAUDE.md", False),
+    WriteFixture.LINK_TARGET_AGENTS_MD: ("AGENTS.md", False),
+    WriteFixture.LINK_TARGET_CLAUDE_LOCAL_MD: ("CLAUDE.local.md", False),
+    WriteFixture.LINK_TARGET_AGENTS_OVERRIDE_MD: ("AGENTS.override.md", False),
+    WriteFixture.LINK_TARGET_CLAUDE: (".claude", True),
+    WriteFixture.LINK_TARGET_CODEX: (".codex", True),
+    WriteFixture.LINK_TARGET_AGENTS: (".agents", True),
+}

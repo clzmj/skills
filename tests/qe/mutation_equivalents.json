@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "source_digest": "09958557e090f705ae76d6d32b35705b675d7b87c8bdb8adc3d140fd6ac7b2a5",
+  "source_digest": "0502b8b9fdfeff4278d36d7bc82b227fa8c2048bffb0b34892d074105daa7d0a",
   "mutants": {
     "1154ebb370398eab1fbd9282": {
       "status": "equivalent",
@@ -37,12 +37,26 @@
       "target": "[\"Tuple\",{\"ctx\":[\"Load\",{}],\"elts\":[[\"Constant\",{\"kind\":null,\"value\":\"|&\"}],[\"Constant\",{\"kind\":null,\"value\":\";;\"}],[\"Constant\",{\"kind\":null,\"value\":\";&\"}],[\"Constant\",{\"kind\":null,\"value\":\";|\"}]]}] member[0]",
       "reason": "The retained empty-segment and lone-ampersand checks reject this compound operator after its first character is split."
     },
+    "2d2c1069dfa465edc9ed1150": {
+      "status": "equivalent",
+      "function": "ticket_guard._segments",
+      "kind": "if-true",
+      "target": "[\"Compare\",{\"comparators\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"command\"}]],\"left\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"script\"}],\"ops\":[[\"NotEq\",{}]]}]",
+      "reason": "Every extracted script is a shorter operand or unquoted suffix of its launcher; punctuation splitting prevents a yielded script from equaling the complete command."
+    },
     "341d07f9fd6e8a58b1172f37": {
       "status": "equivalent",
       "function": "ticket_guard.UTILITY_BAD_FLAGS",
       "kind": "finite-flag-member",
       "target": "UTILITY_BAD_FLAGS['file'].long[1]='--uncompress'",
       "reason": "The retained --uncompress-noreport flag recognizes every abbreviation matched by --uncompress."
+    },
+    "3ac9d02208bc20e55aa23596": {
+      "status": "equivalent",
+      "function": "ticket_guard._quoted_commands",
+      "kind": "if-true",
+      "target": "[\"Compare\",{\"comparators\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"word\"}]],\"left\":[\"Constant\",{\"kind\":null,\"value\":\"`\"}],\"ops\":[[\"In\",{}]]}]",
+      "reason": "BACKTICK_BODY.findall yields no scripts when the word contains no backtick, so testing the condition unconditionally produces the same scripts."
     },
     "5a17b423c135bef25271d014": {
       "status": "equivalent",
@@ -72,13 +86,6 @@
       "target": "[\"Call\",{\"args\":[],\"func\":[\"Attribute\",{\"attr\":\"isspace\",\"ctx\":[\"Load\",{}],\"value\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"char\"}]}],\"keywords\":[]}]",
       "reason": "The final full-match tool-name patterns independently reject every whitespace character."
     },
-    "75b9a7da957983544ade6106": {
-      "status": "equivalent",
-      "function": "ticket_guard.load",
-      "kind": "boolean-neutral",
-      "target": "[\"UnaryOp\",{\"op\":[\"Not\",{}],\"operand\":[\"Call\",{\"args\":[[\"Constant\",{\"kind\":null,\"value\":\"https://\"}]],\"func\":[\"Attribute\",{\"attr\":\"startswith\",\"ctx\":[\"Load\",{}],\"value\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"url\"}]}],\"keywords\":[]}]}]",
-      "reason": "issue_id(url) independently rejects non-HTTPS URLs before equality with the validated identifier can succeed."
-    },
     "77a04bee639a5a2f0e6c21ce": {
       "status": "equivalent",
       "function": "ticket_guard.UTILITY_BAD_FLAGS",
@@ -98,7 +105,7 @@
       "function": "ticket_guard.load",
       "kind": "boolean-neutral",
       "target": "[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"current\"}]",
-      "reason": "Every scoped hook admission invokes load with current=True; the optional historical-record mode is unreachable here."
+      "reason": "This cut only makes validation stricter for current=False callers (including native_runner and grokbot_callback); it cannot turn a refusal into an allowance."
     },
     "8c88a57c165a107b70eaae34": {
       "status": "equivalent",
@@ -107,6 +114,13 @@
       "target": "[\"Call\",{\"args\":[[\"GeneratorExp\",{\"elt\":[\"BoolOp\",{\"op\":[\"Or\",{}],\"values\":[[\"Call\",{\"args\":[],\"func\":[\"Attribute\",{\"attr\":\"isspace\",\"ctx\":[\"Load\",{}],\"value\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"char\"}]}],\"keywords\":[]}],[\"Compare\",{\"comparators\":[[\"Constant\",{\"kind\":null,\"value\":32}]],\"left\":[\"Call\",{\"args\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"char\"}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"ord\"}],\"keywords\":[]}],\"ops\":[[\"Lt\",{}]]}]]}],\"generators\":[[\"comprehension\",{\"ifs\":[],\"is_async\":0,\"iter\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"value\"}],\"target\":[\"Name\",{\"ctx\":[\"Store\",{}],\"id\":\"char\"}]}]]}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"any\"}],\"keywords\":[]}]",
       "reason": "The final full-match tool-name patterns independently reject all whitespace and control characters."
     },
+    "930d094aa6a54a41637900e2": {
+      "status": "equivalent",
+      "function": "ticket_guard._listed",
+      "kind": "return-replacement",
+      "target": "[\"Return\",{\"value\":[\"Call\",{\"args\":[[\"Call\",{\"args\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"str\"}],[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"paths\"}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"map\"}],\"keywords\":[]}]],\"func\":[\"Attribute\",{\"attr\":\"join\",\"ctx\":[\"Load\",{}],\"value\":[\"Constant\",{\"kind\":null,\"value\":\", \"}]}],\"keywords\":[]}]}]",
+      "reason": "Only the diagnostic directory list changes; path authorization is computed independently before formatting the refusal or context."
+    },
     "94e14ebc2104e2c6cc94ab44": {
       "status": "equivalent",
       "function": "ticket_guard._git_reads",
@@ -114,12 +128,19 @@
       "target": "[\"Compare\",{\"comparators\":[[\"Constant\",{\"kind\":null,\"value\":1}]],\"left\":[\"Call\",{\"args\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"words\"}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"len\"}],\"keywords\":[]}],\"ops\":[[\"Gt\",{}]]}]",
       "reason": "A lone -C reaches the following empty/subcommand refusal through either slicing path."
     },
+    "983f420774b89c05144541fb": {
+      "status": "equivalent",
+      "function": "ticket_guard.unsafe_write_root",
+      "kind": "if-false",
+      "target": "[\"Call\",{\"args\":[[\"Call\",{\"args\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"output\"}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"_folded\"}],\"keywords\":[]}]],\"func\":[\"Attribute\",{\"attr\":\"is_relative_to\",\"ctx\":[\"Load\",{}],\"value\":[\"Call\",{\"args\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"home\"}]],\"func\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"_folded\"}],\"keywords\":[]}]}],\"keywords\":[]}]",
+      "reason": "An output equal to or above home also overlaps every nonempty relative guard-state path, whose refusal remains enforced."
+    },
     "9bd87c388af2f4a29752b22d": {
       "status": "equivalent",
       "function": "ticket_guard.load",
       "kind": "boolean-neutral",
       "target": "[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"current\"}]",
-      "reason": "Every scoped hook admission invokes load with current=True; the optional historical-record mode is unreachable here."
+      "reason": "This cut only makes validation stricter for current=False callers (including native_runner and grokbot_callback); it cannot turn a refusal into an allowance."
     },
     "9f8a41a3c6eb73a3aa473344": {
       "status": "equivalent",
@@ -127,6 +148,13 @@
       "kind": "drop-literal-member",
       "target": "[\"Tuple\",{\"ctx\":[\"Load\",{}],\"elts\":[[\"Constant\",{\"kind\":null,\"value\":\"|&\"}],[\"Constant\",{\"kind\":null,\"value\":\";;\"}],[\"Constant\",{\"kind\":null,\"value\":\";&\"}],[\"Constant\",{\"kind\":null,\"value\":\";|\"}]]}] member[2]",
       "reason": "The retained empty-segment and lone-ampersand checks reject this compound operator after its first character is split."
+    },
+    "a241243a705a5aa99b074658": {
+      "status": "equivalent",
+      "function": "ticket_guard.shell_commands",
+      "kind": "comprehension-true",
+      "target": "[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"words\"}]",
+      "reason": "Empty shell segments select no Compose start, no override and no quoted scripts, so retaining them cannot change a review decision."
     },
     "b62b965fff41dd1210e03db1": {
       "status": "equivalent",
@@ -162,6 +190,20 @@
       "kind": "drop-literal-member",
       "target": "[\"Tuple\",{\"ctx\":[\"Load\",{}],\"elts\":[[\"Constant\",{\"kind\":null,\"value\":\"|&\"}],[\"Constant\",{\"kind\":null,\"value\":\";;\"}],[\"Constant\",{\"kind\":null,\"value\":\";&\"}],[\"Constant\",{\"kind\":null,\"value\":\";|\"}]]}] member[3]",
       "reason": "The retained empty-segment and lone-ampersand checks reject this compound operator after its first character is split."
+    },
+    "e7fd558a7b226c3af8608918": {
+      "status": "equivalent",
+      "function": "ticket_guard._quoted_commands",
+      "kind": "compare-true",
+      "target": "[\"Compare\",{\"comparators\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"word\"}]],\"left\":[\"Constant\",{\"kind\":null,\"value\":\"`\"}],\"ops\":[[\"In\",{}]]}]",
+      "reason": "BACKTICK_BODY.findall yields no scripts when the word contains no backtick, so testing the condition unconditionally produces the same scripts."
+    },
+    "edacb54b10f54bd5be3f94d3": {
+      "status": "equivalent",
+      "function": "ticket_guard._segments",
+      "kind": "compare-true",
+      "target": "[\"Compare\",{\"comparators\":[[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"command\"}]],\"left\":[\"Name\",{\"ctx\":[\"Load\",{}],\"id\":\"script\"}],\"ops\":[[\"NotEq\",{}]]}]",
+      "reason": "Every extracted script is a shorter operand or unquoted suffix of its launcher; punctuation splitting prevents a yielded script from equaling the complete command."
     },
     "f65dd8b8d52bf047f6e028a7": {
       "status": "equivalent",

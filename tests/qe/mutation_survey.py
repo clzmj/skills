@@ -76,6 +76,9 @@ def source_digest() -> str:
         "tests/qe/guard_fixtures.py",
         "tests/qe/compose_cases.py",
         "tests/qe/confirm_cases.py",
+        "tests/qe/turn7_cases.py",
+        "tests/qe/turn7_write_cases.py",
+        "tests/qe/turn7_review_cases.py",
         "tests/qe/per56_cases.py",
         "tests/qe/shell_cases.py",
         "tests/qe/hook_cases.py",
@@ -156,6 +159,25 @@ def baseline(rows: list[Any], providers: tuple[str, ...]) -> dict[str, list[set[
 
 def fast_policy(row: Any, provider: str) -> bool:
     """Candidate ordering only; full replay confirms every claimed kill."""
+    if row.route is replay.schema.Route.REVIEW and row.tool in {"Bash", "Monitor"}:
+        event = replay.native_event(provider, row)
+        normalizer = (
+            replay.adapters.normalize_claude
+            if provider == "claude"
+            else replay.adapters.normalize_codex
+        )
+        intent = normalizer(event)
+        decision, rule = replay._review_decision(
+            intent,
+            {
+                "GROKBOT_REVIEW": "1" if row.review_enabled else "",
+                "COMPOSE_PROJECT_NAME": row.compose_project,
+                "GROKBOT_REVIEW_OUTPUT": ""
+                if row.review_output is replay.schema.ReviewOutput.NONE
+                else "/synthetic/review-output",
+            },
+        )
+        return decision.kind != row.policy or rule != row.expected_rule
     if row.route is replay.schema.Route.HOOK:
         event = replay.native_event(provider, row)
         normalizer = (
@@ -265,6 +287,7 @@ def run(
     progress: Path | None = None,
     shard_index: int = 0,
     shard_count: int = 1,
+    verify_equivalents: bool = False,
 ) -> dict[str, Any]:
     cuts = tuple(mutation_cuts.cuts())
     initial_digest = source_digest()
@@ -272,6 +295,11 @@ def run(
     selected = [
         cut for cut in cuts if not only or only in cut.id or only in cut.function
     ]
+    if verify_equivalents:
+        if discover:
+            raise ValueError("equivalent verification requires the reviewed inventory")
+        selected = [cut for cut in selected if cut.id in reviewed]
+        include_equivalents = True
     if shard_count < 1 or not 0 <= shard_index < shard_count:
         raise ValueError("invalid survey shard")
     selected = [
@@ -316,8 +344,10 @@ def run(
                 outcomes[provider] = witness(cut, provider, rows, coverage[provider])
         surviving = [provider for provider in providers if outcomes[provider] is None]
         status = (
-            "equivalent"
-            if cut.id in reviewed and surviving
+            "equivalent-invalid"
+            if cut.id in reviewed and len(surviving) != len(providers)
+            else "equivalent"
+            if cut.id in reviewed
             else "survived"
             if surviving
             else "killed"
@@ -337,6 +367,9 @@ def run(
         "killed": sum(row["status"] == "killed" for row in results),
         "equivalent": sum(row["status"] == "equivalent" for row in results),
         "survived": sum(row["status"] == "survived" for row in results),
+        "invalid_equivalents": sum(
+            row["status"] == "equivalent-invalid" for row in results
+        ),
         "mutants": results,
     }
 
@@ -355,6 +388,11 @@ def main() -> None:
     parser.add_argument("--shard-index", type=int, default=0)
     parser.add_argument("--shard-count", type=int, default=1)
     parser.add_argument("--include-equivalents", action="store_true")
+    parser.add_argument(
+        "--verify-equivalents",
+        action="store_true",
+        help="run only listed equivalents and require each to survive every provider",
+    )
     parser.add_argument(
         "--discover",
         action="store_true",
@@ -401,6 +439,7 @@ def main() -> None:
         progress=arguments.report.with_suffix(".jsonl") if arguments.report else None,
         shard_index=arguments.shard_index,
         shard_count=arguments.shard_count,
+        verify_equivalents=arguments.verify_equivalents,
     )
     serialized = json.dumps(result, sort_keys=True, indent=2) + "\n"
     if arguments.report:
@@ -412,9 +451,9 @@ def main() -> None:
             sort_keys=True,
         )
     )
-    if result["survived"]:
+    if result["survived"] or result.get("invalid_equivalents", 0):
         for record in result["mutants"]:
-            if record["status"] == "survived":
+            if record["status"] in {"survived", "equivalent-invalid"}:
                 print(
                     f"UNLISTED_SURVIVOR {record['id']} {record['function']} {record['kind']}",
                     file=sys.stderr,

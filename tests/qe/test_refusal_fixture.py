@@ -62,6 +62,11 @@ class RefusalFixtures(unittest.TestCase):
                 "tests/qe/mutation_survey.py",
                 "tests/qe/mutation_equivalents.json",
                 "tests/qe/test_mutation_survey.py",
+                "tests/qe/test_mutation_operators.py",
+                "tests/qe/turn7_cases.py",
+                "tests/qe/turn7_write_cases.py",
+                "tests/qe/turn7_review_cases.py",
+                "tests/qe/turn7_inventory.py",
                 ".github/workflows/check.yml",
             },
         )

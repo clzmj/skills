@@ -19,6 +19,8 @@ ENFORCING_ENV_SOURCE = (
 )
 CLOSED_SOURCE = ("Done", "Canceled", "Duplicate")
 UNTICKETED_DENIED_SOURCE = ("EnterWorktree", "RemoteTrigger")
+FILE_TOOL_SOURCE = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+SHELL_TOOL_SOURCE = ("Bash", "Monitor", "PowerShell")
 
 
 @contextmanager
@@ -37,11 +39,15 @@ def validate_hook_sources() -> None:
         "enforcing": tuple(ticket_guard.ENFORCING_ENV),
         "closed": tuple(str(value) for value in ticket_guard.CLOSED),
         "unticketed": tuple(ticket_guard.UNTICKETED_DENIED_TOOLS),
+        "file_tools": tuple(str(value) for value in ticket_guard.FileTool),
+        "shell_tools": tuple(str(value) for value in ticket_guard.ShellTool),
     }
     expected = {
         "enforcing": ENFORCING_ENV_SOURCE,
         "closed": CLOSED_SOURCE,
         "unticketed": UNTICKETED_DENIED_SOURCE,
+        "file_tools": FILE_TOOL_SOURCE,
+        "shell_tools": SHELL_TOOL_SOURCE,
     }
     if actual != expected:
         raise AssertionError(

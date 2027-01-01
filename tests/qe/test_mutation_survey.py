@@ -15,6 +15,55 @@ import ticket_guard
 
 
 class StructuralSurveyTests(unittest.TestCase):
+    def test_equivalent_verification_rejects_a_kill_in_either_provider(self):
+        cut = SimpleNamespace(
+            id="reviewed",
+            function="ticket_guard.main",
+            kind="test",
+            target="test",
+            mutate=nullcontext,
+        )
+        with (
+            patch.object(mutation_cuts, "cuts", return_value=(cut,)),
+            patch.object(
+                survey, "equivalents", return_value={"reviewed": {"reason": "reviewed"}}
+            ),
+            patch.object(replay, "load_cases", return_value=[object()]),
+            patch.object(
+                survey, "baseline", return_value={"claude": [set()], "codex": [set()]}
+            ),
+            patch.object(
+                survey,
+                "witness",
+                side_effect=[{"case": "control", "failure": "AssertionError"}, None],
+            ),
+        ):
+            result = survey.run(("claude", "codex"), verify_equivalents=True)
+        self.assertEqual(result["invalid_equivalents"], 1)
+        self.assertEqual(result["equivalent"], 0)
+
+    def test_cli_rejects_a_stale_equivalence_claim(self):
+        with (
+            patch("sys.argv", ["mutation_survey", "--verify-equivalents"]),
+            patch.object(
+                survey,
+                "run",
+                return_value={"survived": 0, "invalid_equivalents": 1, "mutants": []},
+            ),
+            patch("sys.stdout", io.StringIO()),
+        ):
+            with self.assertRaises(SystemExit) as failure:
+                survey.main()
+        self.assertEqual(failure.exception.code, 1)
+
+    def test_bare_url_cut_is_not_exempted_and_path_policies_are_surveyed(self):
+        records = json.loads(survey.EQUIVALENTS.read_text())["mutants"]
+        self.assertNotIn("75b9a7da957983544ade6106", records)
+        self.assertTrue(
+            {"ticket_guard.root_refusal", "ticket_guard.review_refusal"}
+            <= set(mutation_cuts.SCOPE_FUNCTIONS)
+        )
+
     def test_transient_timeout_is_not_a_kill(self):
         row = SimpleNamespace(id="TKT-01", variant="control")
         with (

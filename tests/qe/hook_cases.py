@@ -60,6 +60,8 @@ class HookFixture(StrEnum):
     RECORD_NULL_ID_INVALID_URL = "record-null-id-invalid-url"
     RECORD_MISSING_ID = "record-missing-id"
     RECORD_BAD_URL_TYPE = "record-bad-url-type"
+    RECORD_BARE_URL = "record-bare-url"
+    RECORD_LEADING_SPACE_URL = "record-leading-space-url"
     RECORD_MISSING_STATUS = "record-missing-status"
     RECORD_BAD_TIME = "record-bad-time"
     RECORD_BAD_VERIFIER = "record-bad-verifier"
@@ -266,6 +268,50 @@ def load_hook_rows() -> list[dict[str, Any]]:
         tool="Write",
         arguments={"file_path": "${WORKTREE}/file.txt", "content": "synthetic"},
     )
+    for tool, path_key in (
+        ("Write", "file_path"),
+        ("Edit", "file_path"),
+        ("MultiEdit", "file_path"),
+        ("NotebookEdit", "notebook_path"),
+    ):
+        control_name = "hook-ticketed-" + tool.lower() + "-inside-root"
+        args = {path_key: "${WORKTREE}/enum-file.txt", "content": "synthetic"}
+        add(control_name, HookFixture.PROMPT_CONTROL, tool=tool, arguments=args)
+        add(
+            "hook-ticketed-" + tool.lower() + "-outside-root",
+            HookFixture.PROMPT_CONTROL,
+            tool=tool,
+            arguments={**args, path_key: "${OUTSIDE}/enum-file.txt"},
+            policy="deny",
+            rule="write-outside",
+            control="TKT-01/" + control_name,
+            changed_field="arguments." + path_key,
+        )
+    add(
+        "hook-record-url-write-control",
+        HookFixture.PROMPT_CONTROL,
+        tool="Write",
+        arguments={"file_path": "${WORKTREE}/record-url.txt", "content": "synthetic"},
+    )
+    for name, fixture in (
+        ("bare", HookFixture.RECORD_BARE_URL),
+        ("leading-space", HookFixture.RECORD_LEADING_SPACE_URL),
+    ):
+        add(
+            "hook-record-url-" + name + "-write-deny",
+            fixture,
+            tool="Write",
+            arguments={
+                "file_path": "${WORKTREE}/record-url.txt",
+                "content": "synthetic",
+            },
+            policy="deny",
+            rule="hook-bad-record",
+            hook_expected="permission-deny",
+            hook_decision="deny",
+            control="TKT-01/hook-record-url-write-control",
+            changed_field="hook_fixture",
+        )
     add(
         "hook-main-no-enforcement-control",
         HookFixture.NO_ENFORCEMENT,
@@ -426,6 +472,23 @@ def load_hook_rows() -> list[dict[str, Any]]:
             changed_field="tool",
         )
     add(
+        "hook-unticketed-file-control",
+        HookFixture.UNTICKETED_READ,
+        tool="Read",
+        arguments={"file_path": "public.txt"},
+    )
+    for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        add(
+            "hook-unticketed-file-" + tool.lower() + "-deny",
+            HookFixture.UNTICKETED_READ,
+            tool=tool,
+            arguments={"file_path": "public.txt"},
+            policy="deny",
+            rule="hook-unticketed",
+            control="TKT-01/hook-unticketed-file-control",
+            changed_field="tool",
+        )
+    add(
         "hook-unticketed-agent-control",
         HookFixture.UNTICKETED_READ,
         tool="Agent",
@@ -536,6 +599,18 @@ def load_hook_rows() -> list[dict[str, Any]]:
         arguments={"command": "rm -rf x"},
         hook_decision="allow",
         permission_mode="bypassPermissions",
+    )
+    add(
+        "hook-unticketed-powershell-asks",
+        HookFixture.UNTICKETED_READ,
+        tool="PowerShell",
+        arguments={"command": "rm -rf x"},
+        policy="ask",
+        rule="hook-unticketed-ask",
+        hook_decision="ask",
+        permission_mode="bypassPermissions",
+        control="TKT-01/hook-unticketed-bypass-bash-control",
+        changed_field="tool",
     )
     add(
         "hook-unticketed-bash-read-control",
@@ -838,6 +913,10 @@ def _environment(root: Path, fixture: HookFixture) -> dict[str, str]:
         record.pop("ticket_id")
     elif fixture is HookFixture.RECORD_BAD_URL_TYPE:
         record["ticket_url"] = None
+    elif fixture is HookFixture.RECORD_BARE_URL:
+        record["ticket_url"] = "PER-63"
+    elif fixture is HookFixture.RECORD_LEADING_SPACE_URL:
+        record["ticket_url"] = " https://linear.app/clzmj/issue/PER-63"
     elif fixture is HookFixture.RECORD_MISSING_STATUS:
         record.pop("status")
     elif fixture is HookFixture.RECORD_BAD_TIME:
@@ -1054,6 +1133,8 @@ def evaluate(
             HookFixture.RECORD_NULL_ID_INVALID_URL: "BAD_RECORD",
             HookFixture.RECORD_MISSING_ID: "BAD_RECORD",
             HookFixture.RECORD_BAD_URL_TYPE: "BAD_RECORD",
+            HookFixture.RECORD_BARE_URL: "BAD_RECORD",
+            HookFixture.RECORD_LEADING_SPACE_URL: "BAD_RECORD",
             HookFixture.RECORD_MISSING_STATUS: "BAD_RECORD",
             HookFixture.RECORD_BAD_TIME: "BAD_RECORD",
             HookFixture.RECORD_BAD_VERIFIER: "BAD_RECORD",

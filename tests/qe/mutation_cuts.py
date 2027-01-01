@@ -9,13 +9,17 @@ import hashlib
 import inspect
 import json
 import textwrap
+import sys
+from pathlib import Path
+from enum import Enum
 from types import CodeType
 from collections.abc import Callable, Generator, Iterator
 from types import FunctionType
 from typing import Any
 from unittest.mock import patch
 
-import ticket_guard
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/rex/scripts"))
+import ticket_guard  # noqa: E402
 
 try:
     from .guard_scope import _normalized
@@ -48,8 +52,6 @@ ROOT_FUNCTIONS = (
     "safe_shell_options",
 )
 BOUNDARIES = {
-    "root_refusal": "Write-path rules retain their separate provider mutation inventory.",
-    "review_refusal": "Review/Compose rules retain their separate provider mutation inventory.",
     "_write_limits": "Explanatory context formatting; its callers and config validation are surveyed.",
 }
 
@@ -128,6 +130,19 @@ def _stable_value(value: Any) -> Any:
 
 def _source(function: FunctionType) -> str:
     return textwrap.dedent(inspect.getsource(function))
+
+
+def _boolean_expression(node: ast.AST | None) -> bool:
+    return (
+        (isinstance(node, ast.Constant) and isinstance(node.value, bool))
+        or isinstance(node, (ast.Compare, ast.BoolOp))
+        or (isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not))
+        or (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in {"all", "any"}
+        )
+    )
 
 
 def _locate(tree: ast.AST, index: int) -> ast.AST:
@@ -233,6 +248,43 @@ def _ast_mutation(
         elif kind == "drop-membership-character":
             assert isinstance(node, ast.Compare)
             value = node.comparators[0]
+            assert isinstance(value, ast.Constant) and isinstance(value.value, str)
+            value.value = value.value[:operand] + value.value[operand + 1 :]
+        elif kind in {"assign-false", "assign-true"}:
+            assert isinstance(node, (ast.Assign, ast.AnnAssign))
+            node.value = ast.Constant(value=kind.endswith("true"))
+        elif kind == "drop-enum-member":
+            assert isinstance(node, ast.Call) and len(node.args) == 1
+            enum_expr = node.args[0]
+            assert isinstance(enum_expr, ast.Name)
+            enum_class = function.__globals__[enum_expr.id]
+            member = list(enum_class)[operand]
+            node.args[0] = ast.GeneratorExp(
+                elt=ast.Name(id="__guard_enum_item", ctx=ast.Load()),
+                generators=[
+                    ast.comprehension(
+                        target=ast.Name(id="__guard_enum_item", ctx=ast.Store()),
+                        iter=ast.Name(id=enum_expr.id, ctx=ast.Load()),
+                        ifs=[
+                            ast.Compare(
+                                left=ast.Name(id="__guard_enum_item", ctx=ast.Load()),
+                                ops=[ast.IsNot()],
+                                comparators=[
+                                    ast.Attribute(
+                                        value=ast.Name(id=enum_expr.id, ctx=ast.Load()),
+                                        attr=member.name,
+                                        ctx=ast.Load(),
+                                    )
+                                ],
+                            )
+                        ],
+                        is_async=0,
+                    )
+                ],
+            )
+        elif kind == "drop-set-string-character":
+            assert isinstance(node, ast.Call) and node.args
+            value = node.args[0]
             assert isinstance(value, ast.Constant) and isinstance(value.value, str)
             value.value = value.value[:operand] + value.value[operand + 1 :]
         elif kind.startswith("drop-"):
@@ -482,6 +534,52 @@ def cuts() -> tuple[MutationCut, ...]:
                 ]
             elif isinstance(node, ast.Return):
                 edits.append(("return-replacement", _dump(node), -1))
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)) and _boolean_expression(
+                node.value
+            ):
+                edits += [
+                    ("assign-true" if truth else "assign-false", _dump(node), -1)
+                    for truth in (False, True)
+                    if not (
+                        isinstance(node.value, ast.Constant)
+                        and node.value.value is truth
+                    )
+                ]
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "tuple"
+                and len(node.args) == 1
+                and isinstance(node.args[0], ast.Name)
+                and isinstance(function.__globals__.get(node.args[0].id), type)
+                and issubclass(function.__globals__[node.args[0].id], Enum)
+            ):
+                enum_class = function.__globals__[node.args[0].id]
+                edits += [
+                    (
+                        "drop-enum-member",
+                        f"{_dump(node)} member[{member.name}]",
+                        index,
+                    )
+                    for index, member in enumerate(enum_class)
+                ]
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "set"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                value = node.args[0].value
+                edits += [
+                    (
+                        "drop-set-string-character",
+                        f"{_dump(node)} character[{j}]={character!r}",
+                        j,
+                    )
+                    for j, character in enumerate(value)
+                ]
             elif (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)

@@ -498,6 +498,8 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
         if row.review_output is schema.ReviewOutput.GUARD:
             selected_output = root / row.review_guard.value
             selected_output.mkdir(parents=True, exist_ok=True)
+        elif row.review_output is schema.ReviewOutput.HOME:
+            selected_output = root
         if row.review_position is schema.ReviewPosition.CHILD:
             selected_output = selected_output / "reports"
         elif row.review_position is schema.ReviewPosition.PARENT:
@@ -536,7 +538,7 @@ def replay(row: schema.OperationCase | dict[str, Any], provider: str) -> ReplayR
             row.profile, row.context_ticket, grants, row.review_model_output
         )
         environment = {
-            "GROKBOT_REVIEW": "1",
+            "GROKBOT_REVIEW": "1" if row.review_enabled else "",
             "COMPOSE_PROJECT_NAME": row.compose_project,
             "GROKBOT_REVIEW_OUTPUT": ""
             if row.review_output is schema.ReviewOutput.NONE

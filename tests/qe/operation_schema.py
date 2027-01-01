@@ -138,6 +138,7 @@ class ConfigState(StrEnum):
 
 class ReviewOutput(StrEnum):
     OWNED = "owned"
+    HOME = "home"
     PROTECTED = "protected"
     NONE = "none"
     PROTECTED_CASE = "protected-case"
@@ -313,6 +314,7 @@ class OperationCase(Mapping[str, Any]):
     normalized_tool: str = ""
     context_ticket: str = "PER-63"
     review_model_output: bool = False
+    review_enabled: bool = True
     remote_gateway: bool = True
     control: str = ""
     changed_field: str = ""
@@ -421,8 +423,10 @@ def parse_case(raw: Mapping[str, Any]) -> OperationCase:
         r"[A-Z0-9]+-[0-9]{2}", case.question_case
     ):
         raise ValueError("invalid question case")
-    if not isinstance(case.review_model_output, bool) or not isinstance(
-        case.remote_gateway, bool
+    if (
+        not isinstance(case.review_enabled, bool)
+        or not isinstance(case.review_model_output, bool)
+        or not isinstance(case.remote_gateway, bool)
     ):
         raise ValueError("capability flags must be boolean")
     if case.route is Route.REVIEW and case.tool not in {
@@ -480,6 +484,9 @@ def load_cases(path: Path) -> list[OperationCase]:
         from .confirm_cases import load_confirm_rows
         from .shell_cases import load_shell_rows
         from .hook_cases import load_hook_rows
+        from .turn7_cases import load_turn7_rows
+        from .turn7_write_cases import load_turn7_write_rows
+        from .turn7_review_cases import load_turn7_review_rows
     except ImportError:
         from compose_cases import load_compose_rows
         from guard_cases import load_guard_rows
@@ -487,6 +494,9 @@ def load_cases(path: Path) -> list[OperationCase]:
         from confirm_cases import load_confirm_rows
         from shell_cases import load_shell_rows
         from hook_cases import load_hook_rows
+        from turn7_cases import load_turn7_rows
+        from turn7_write_cases import load_turn7_write_rows
+        from turn7_review_cases import load_turn7_review_rows
     raw_rows = [
         *data["cases"],
         *load_compose_rows(),
@@ -495,6 +505,9 @@ def load_cases(path: Path) -> list[OperationCase]:
         *load_confirm_rows(),
         *load_shell_rows(),
         *load_hook_rows(),
+        *load_turn7_rows(),
+        *load_turn7_write_rows(),
+        *load_turn7_review_rows(),
     ]
     cases = [parse_case({**defaults, **row}) for row in raw_rows]
     keys = [(row.id, row.variant) for row in cases]
