@@ -11,7 +11,7 @@ include = ["skills/anti-strings/scripts/scan.py", "tests/test_anti_strings.py", 
 
 [tool.ty.environment]
 python-version = "3.11"
-extra-paths = [".", "tests/qe/probes", "skills/rex/scripts", "grokbot/qe-box"]
+extra-paths = [".", "tests/qe", "tests/qe/probes", "skills/rex/scripts", "skills/python-tooling/scripts", "grokbot/qe-box"]
 
 [dependency-groups]
 dev = [

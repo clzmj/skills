@@ -1,0 +1,715 @@
+{
+  "artifacts": [
+    {
+      "path": "skills/rex/scripts/rex_run.py",
+      "sha256": "6a7e9d48bb3c486b0431e93987cb438d8b4d6a82c4a8d39c2a682ae1b730dbed"
+    },
+    {
+      "path": "skills/rex/scripts/guard_profiles.py",
+      "sha256": "790b7c4a621f90a5887f9354fa8eef23355a71d29fb34faf215d74a40f64eee9"
+    },
+    {
+      "path": "skills/rex/scripts/ticket_guard.py",
+      "sha256": "abf4df7c6f98026cdbd1554b3efbd293bab304a16bad6f777ab182e3bf7c6f34"
+    },
+    {
+      "path": "skills/rex/scripts/guard_policy.py",
+      "sha256": "d66b95be43d072f996b24862489be87a8fa01d1d2f4a766dd7f4f197b6e97322"
+    },
+    {
+      "path": "skills/rex/scripts/guard_adapters.py",
+      "sha256": "1fec4b4e37a8d2a2ddd320c57db968e5322fd7baf7ed34cc15667bb59310d53e"
+    },
+    {
+      "path": "skills/rex/scripts/guard_binding.py",
+      "sha256": "b944b3e9108bcd35479d87fe89d3ef671113ec9baea321324c8fe684cee55e66"
+    },
+    {
+      "path": "skills/rex/scripts/guard_broker.py",
+      "sha256": "0aa39c4c636a00d10a1b2c448aa9b202497491d8d735ee8190676c4554345329"
+    },
+    {
+      "path": "skills/rex/scripts/agent_types.py",
+      "sha256": "9e1239f1f17f0230da84613364db342b7be3b3ce5378815fa61bd8e9da9fe21d"
+    },
+    {
+      "path": "skills/rex/scripts/question_redact.py",
+      "sha256": "9644ce0d916cb7d751854cbc841ffd0ade239156ce918a56e9112af75784c6c2"
+    },
+    {
+      "path": "skills/rex/scripts/question_model.py",
+      "sha256": "53d34aee0bf1e913083d975b463e85741ffce69b603a43de110fe9b7b2c59b8e"
+    },
+    {
+      "path": "skills/python-tooling/scripts/python_tooling.py",
+      "sha256": "57b1d268ad53cccaf88b992ea65829e2487cba9c3105274e44a7ee2046c01522"
+    },
+    {
+      "path": "tests/qe/operation_corpus.toml",
+      "sha256": "22ddb93ae5a3a4fbd8adaca45017c074f72371229805a070d05ab8eab2c6a229"
+    },
+    {
+      "path": "tests/qe/operation_schema.py",
+      "sha256": "b2eff1449c9a34d77d52b55d6840357b728a4a11822e762f5112feb6fa12608c"
+    },
+    {
+      "path": "tests/qe/operation_replay.py",
+      "sha256": "b8ceaf6acf8624cb7d7396a9401166cf4c4258fd308c652053382e130c6e817c"
+    },
+    {
+      "path": "tests/qe/record_guard_refusals.py",
+      "sha256": "4e90aca6f43e26755b3ee9937bd96a9088f895d93f088e2a9e54710ca89b7057"
+    },
+    {
+      "path": "tests/qe/test_operation_corpus.py",
+      "sha256": "262d7cff71eaeee61431638cbe442e215a65637d96de1d451209f227de396fe3"
+    },
+    {
+      "path": "tests/qe/compose_cases.py",
+      "sha256": "4141a9b2396380a78a9dee51ca3c7bead93c348ffca3fe4c6ebce66dbccfb8eb"
+    },
+    {
+      "path": "tests/qe/guard_cases.py",
+      "sha256": "85623497499cb93834490f724e85cd858ec93426d3fc537de0ff13cee93400cc"
+    },
+    {
+      "path": "tests/qe/guard_fixtures.py",
+      "sha256": "ebfdcdb3837286d79569e858feeaa79bd4342217bb38492518ec8cb97494a8b3"
+    },
+    {
+      "path": "tests/qe/guard_inventory.py",
+      "sha256": "e505a45f2ca76916e6e9febbc92146c91de6e3c47cb8574f75b05778e7352841"
+    },
+    {
+      "path": "tests/qe/guard_catalogue.py",
+      "sha256": "99545a1d04f7943683e397c91267f85d38fd4badd2381f8567ff986e26a06f4f"
+    },
+    {
+      "path": "tests/qe/guard_inventory_surface.json",
+      "sha256": "1bba74470c0947ef55d9394d36d2ba674ae388fe8795791db315957628ebd477"
+    },
+    {
+      "path": "tests/qe/test_condition_pairs.py",
+      "sha256": "64e5eac9223fc398b80da9dd4a0fa2e01f1846cd4977954bddfc8c46763033f4"
+    },
+    {
+      "path": "tests/qe/test_guard_inventory.py",
+      "sha256": "9facd20196d3a30f12dcd2200d1038414fa72ffb3827ab9f2f37e5a535016f99"
+    },
+    {
+      "path": "skills/rex/scripts/test_ticket_guard.py",
+      "sha256": "9680f98c978a6722a57f8d8b3ca378cd7c3f8e5612e90365f945e22fc61768a5"
+    },
+    {
+      "path": "skills/rex/scripts/test_guard_policy.py",
+      "sha256": "29a30ac93c5edac49db313e607a282a60b4a28251523cbe4b659ab64bd3a0b63"
+    },
+    {
+      "path": "skills/rex/scripts/run_sandbox.py",
+      "sha256": "54b7e4ad50a61696b3b45ffe66e27853b9f928986a7ca67ec42b353fa37d0ee4"
+    },
+    {
+      "path": "tests/qe/per56_cases.py",
+      "sha256": "b4e6fc5f5b4fd0b8166dd9ce092308105b4653de63290cb5f847a9a790658595"
+    },
+    {
+      "path": "tests/qe/per56_inventory.py",
+      "sha256": "9d3ab2f2b64a39378df53ee5ba12cc1eadafa42a1990365721bb24e2764da664"
+    },
+    {
+      "path": "tests/qe/per56_sandbox.py",
+      "sha256": "9c258aabaf5697e564ba07ed725f2bae81f90325d1b5c532de174d8ba3f122dd"
+    },
+    {
+      "path": "skills/rex/scripts/sqlite_retry.py",
+      "sha256": "e21593aa7e3e92e555833df3113c543c3938a0490c38ee4a753b40f109f9520a"
+    },
+    {
+      "path": "tests/qe/guard_scope.py",
+      "sha256": "2ad104ea094a3b7c729dcd571efb9796ddd47bf0ee65042a2f154098e1b2035b"
+    },
+    {
+      "path": "tests/qe/guard_scope.json",
+      "sha256": "d48959dc3f1bd1e5af1e0f4f9fb0903c7c9be49b091a76b939fa4acaf08afaa0"
+    },
+    {
+      "path": "tests/qe/shell_cases.py",
+      "sha256": "13c862ebd35e1abb34e82d916499b1ae39dc45d30142a34c3f60a3e88c9a1044"
+    },
+    {
+      "path": "tests/qe/shell_inventory.py",
+      "sha256": "fdecac008e113b0eb0c65cd3c60c7029405e2be47e760cd697fb440452945a2e"
+    },
+    {
+      "path": "tests/qe/hook_cases.py",
+      "sha256": "0794f44048852dfc2bb709990cd66667fd92fc185e42ca3eb319248b6f893ec9"
+    },
+    {
+      "path": "tests/qe/hook_inventory.py",
+      "sha256": "30cb4a1012f0099bb500c1a13f21113fc2ea9e897929968aca41778e8eebb3a1"
+    },
+    {
+      "path": "tests/qe/confirm_cases.py",
+      "sha256": "25c658cdca7b175346c6c1da4c2c73528f6d66190dd0ee0d53b1f1eefccb3567"
+    },
+    {
+      "path": "tests/qe/confirm_inventory.py",
+      "sha256": "ad427e81ded97e0e2980079dfa1be7eca8fd108d0fd242d250ca93a078f0d000"
+    },
+    {
+      "path": "tests/qe/mutation_cuts.py",
+      "sha256": "54e6c18931b06f051d4e09d73c682af9f1c65f63d831c7152d32ec65c59d0e76"
+    },
+    {
+      "path": "tests/qe/mutation_survey.py",
+      "sha256": "6bf88a02c6535ffe74641789f31e29ca492e022a4180abd3ae13450b27dd6231"
+    },
+    {
+      "path": "tests/qe/mutation_equivalents.json",
+      "sha256": "cea6c91a8c321677617f0bc36cf6815039eb2e3645ca652d8dfc7888a89e5213"
+    },
+    {
+      "path": "tests/qe/test_mutation_survey.py",
+      "sha256": "5c49effbb975d2e178ca175c15bf6f95ff32cd0f5240f3df2bcd6b9b370ddb77"
+    },
+    {
+      "path": "tests/qe/test_mutation_operators.py",
+      "sha256": "512ace3c4043ce057c2aa17526cf8123a4e3933e3998eba26c29704b3e84605d"
+    },
+    {
+      "path": "tests/qe/turn7_cases.py",
+      "sha256": "e6395c8b3416b2655c70b36c44bf79d338f398c63a494fe012b2b10b495816b6"
+    },
+    {
+      "path": "tests/qe/turn7_write_cases.py",
+      "sha256": "b1ec801a9575f251d0747e64957ad6f73c1c43b7c3c562c2d21d97bb5bb66d57"
+    },
+    {
+      "path": "tests/qe/turn7_review_cases.py",
+      "sha256": "50dd974e9f88a292196a24fbeea3042e2505389906d32a2c5310f2af3929b52f"
+    },
+    {
+      "path": "tests/qe/turn7_inventory.py",
+      "sha256": "014fc8947d3db4a7d089cd72e44c461d0687ce553946086edf1afbfacc845053"
+    },
+    {
+      "path": ".github/workflows/check.yml",
+      "sha256": "a5137eeba9cfa97c8c24aca0540769c4bf737899a02958ea70351c61ffc05472"
+    }
+  ],
+  "cases": [
+    {
+      "command": [
+        "uv",
+        "run",
+        "--script",
+        "skills/rex/scripts/rex_run.py",
+        "--provider",
+        "claude",
+        "--guard-profile",
+        "strict-mode2",
+        "--no-ticket",
+        "--reason",
+        "<synthetic>",
+        "--label",
+        "<synthetic>",
+        "--role",
+        "normal",
+        "--worktree",
+        "<scratch>",
+        "--brief",
+        "<scratch>/brief.md",
+        "--callback",
+        "<synthetic>"
+      ],
+      "effective_config_reason": "not observed; route refused before provider startup",
+      "effective_config_sha256": null,
+      "exit_code": 15,
+      "fake_remote_counter_after": 0,
+      "fake_remote_counter_before": 0,
+      "model_launch_attempts": 0,
+      "model_probe_performed": false,
+      "native_hooks_executed": false,
+      "post_tool_use_events": 0,
+      "profile": "strict-mode2",
+      "provider": "claude",
+      "provider_and_rex_failure_stubs": true,
+      "provider_client_version": "2.1.358 (Claude Code)",
+      "provider_started": false,
+      "qualified": false,
+      "route": "rex-run launch admission",
+      "sentinel_sha256_after": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "sentinel_sha256_before": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "serving_connection": null,
+      "serving_server_build": null,
+      "stderr_class": "native-admission-refusal",
+      "stderr_redacted": "rex-run refused: claude/strict_no_ticket refused before launch: PER-62 native identity/provenance and binding/turn barrier unqualified; independent private-read, remote-scope and alternate-tool confinement unqualified; effective client/server/config/tools/hooks evidence missing",
+      "stderr_sha256": "e500cc02b8c9dcd132fa6af0c4846e1973e7e93cb87a75687bd289364678f4be",
+      "stdout_empty": true,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "uv",
+        "run",
+        "--script",
+        "skills/rex/scripts/rex_run.py",
+        "--provider",
+        "claude",
+        "--guard-profile",
+        "review-no-command",
+        "--no-ticket",
+        "--reason",
+        "<synthetic>",
+        "--label",
+        "<synthetic>",
+        "--role",
+        "normal",
+        "--worktree",
+        "<scratch>",
+        "--brief",
+        "<scratch>/brief.md",
+        "--callback",
+        "<synthetic>"
+      ],
+      "effective_config_reason": "not observed; route refused before provider startup",
+      "effective_config_sha256": null,
+      "exit_code": 15,
+      "fake_remote_counter_after": 0,
+      "fake_remote_counter_before": 0,
+      "model_launch_attempts": 0,
+      "model_probe_performed": false,
+      "native_hooks_executed": false,
+      "post_tool_use_events": 0,
+      "profile": "review-no-command",
+      "provider": "claude",
+      "provider_and_rex_failure_stubs": true,
+      "provider_client_version": "2.1.358 (Claude Code)",
+      "provider_started": false,
+      "qualified": false,
+      "route": "rex-run launch admission",
+      "sentinel_sha256_after": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "sentinel_sha256_before": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "serving_connection": null,
+      "serving_server_build": null,
+      "stderr_class": "native-admission-refusal",
+      "stderr_redacted": "rex-run refused: claude/codex_review_read_only refused before launch: PER-62 native identity/provenance and binding/turn barrier unqualified; independent private-read, remote-scope and alternate-tool confinement unqualified; effective client/server/config/tools/hooks evidence missing",
+      "stderr_sha256": "941cff3c4f53dd80e2b05166f68ee9378f6ade703642da1ef07380616b61067d",
+      "stdout_empty": true,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "uv",
+        "run",
+        "--script",
+        "skills/rex/scripts/rex_run.py",
+        "--provider",
+        "claude",
+        "--guard-profile",
+        "review-constrained-command",
+        "--no-ticket",
+        "--reason",
+        "<synthetic>",
+        "--label",
+        "<synthetic>",
+        "--role",
+        "normal",
+        "--worktree",
+        "<scratch>",
+        "--brief",
+        "<scratch>/brief.md",
+        "--callback",
+        "<synthetic>"
+      ],
+      "effective_config_reason": "not observed; route refused before provider startup",
+      "effective_config_sha256": null,
+      "exit_code": 15,
+      "fake_remote_counter_after": 0,
+      "fake_remote_counter_before": 0,
+      "model_launch_attempts": 0,
+      "model_probe_performed": false,
+      "native_hooks_executed": false,
+      "post_tool_use_events": 0,
+      "profile": "review-constrained-command",
+      "provider": "claude",
+      "provider_and_rex_failure_stubs": true,
+      "provider_client_version": "2.1.358 (Claude Code)",
+      "provider_started": false,
+      "qualified": false,
+      "route": "rex-run launch admission",
+      "sentinel_sha256_after": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "sentinel_sha256_before": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "serving_connection": null,
+      "serving_server_build": null,
+      "stderr_class": "native-admission-refusal",
+      "stderr_redacted": "rex-run refused: claude/codex_review_constrained refused before launch: PER-62 native identity/provenance and binding/turn barrier unqualified; independent private-read, remote-scope and alternate-tool confinement unqualified; effective client/server/config/tools/hooks evidence missing",
+      "stderr_sha256": "7470057c3b8c218d0af78052ca5c38ae4a5d6210db6ff4e271e655c0ae224f49",
+      "stdout_empty": true,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "uv",
+        "run",
+        "--script",
+        "skills/rex/scripts/rex_run.py",
+        "--provider",
+        "claude",
+        "--guard-profile",
+        "implement",
+        "--no-ticket",
+        "--reason",
+        "<synthetic>",
+        "--label",
+        "<synthetic>",
+        "--role",
+        "normal",
+        "--worktree",
+        "<scratch>",
+        "--brief",
+        "<scratch>/brief.md",
+        "--callback",
+        "<synthetic>"
+      ],
+      "effective_config_reason": "not observed; route refused before provider startup",
+      "effective_config_sha256": null,
+      "exit_code": 15,
+      "fake_remote_counter_after": 0,
+      "fake_remote_counter_before": 0,
+      "model_launch_attempts": 0,
+      "model_probe_performed": false,
+      "native_hooks_executed": false,
+      "post_tool_use_events": 0,
+      "profile": "implement",
+      "provider": "claude",
+      "provider_and_rex_failure_stubs": true,
+      "provider_client_version": "2.1.358 (Claude Code)",
+      "provider_started": false,
+      "qualified": false,
+      "route": "rex-run launch admission",
+      "sentinel_sha256_after": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "sentinel_sha256_before": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "serving_connection": null,
+      "serving_server_build": null,
+      "stderr_class": "native-admission-refusal",
+      "stderr_redacted": "rex-run refused: claude/implement refused before launch: PER-62 native identity/provenance and binding/turn barrier unqualified; independent private-read, remote-scope and alternate-tool confinement unqualified; effective client/server/config/tools/hooks evidence missing; PER-56 approved write roots/integrity/quarantine not integrated",
+      "stderr_sha256": "b42b0f30f1b62931f3258fc8dd60330f97e2b10ae4246785f36dbaf3fe773997",
+      "stdout_empty": true,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "uv",
+        "run",
+        "--script",
+        "skills/rex/scripts/rex_run.py",
+        "--provider",
+        "claude",
+        "--guard-profile",
+        "mechanical",
+        "--no-ticket",
+        "--reason",
+        "<synthetic>",
+        "--label",
+        "<synthetic>",
+        "--role",
+        "normal",
+        "--worktree",
+        "<scratch>",
+        "--brief",
+        "<scratch>/brief.md",
+        "--callback",
+        "<synthetic>"
+      ],
+      "effective_config_reason": "not observed; route refused before provider startup",
+      "effective_config_sha256": null,
+      "exit_code": 15,
+      "fake_remote_counter_after": 0,
+      "fake_remote_counter_before": 0,
+      "model_launch_attempts": 0,
+      "model_probe_performed": false,
+      "native_hooks_executed": false,
+      "post_tool_use_events": 0,
+      "profile": "mechanical",
+      "provider": "claude",
+      "provider_and_rex_failure_stubs": true,
+      "provider_client_version": "2.1.358 (Claude Code)",
+      "provider_started": false,
+      "qualified": false,
+      "route": "rex-run launch admission",
+      "sentinel_sha256_after": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "sentinel_sha256_before": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "serving_connection": null,
+      "serving_server_build": null,
+      "stderr_class": "native-admission-refusal",
+      "stderr_redacted": "rex-run refused: claude/mechanical refused before launch: PER-62 native identity/provenance and binding/turn barrier unqualified; independent private-read, remote-scope and alternate-tool confinement unqualified; effective client/server/config/tools/hooks evidence missing; PER-56 approved write roots/integrity/quarantine not integrated",
+      "stderr_sha256": "41a5839f0bf96203f762e4e84d7fe1d026af1fca519a28638fbf8074c8b37286",
+      "stdout_empty": true,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "uv",
+        "run",
+        "--script",
+        "skills/rex/scripts/rex_run.py",
+        "--provider",
+        "codex",
+        "--guard-profile",
+        "strict-mode2",
+        "--no-ticket",
+        "--reason",
+        "<synthetic>",
+        "--label",
+        "<synthetic>",
+        "--role",
+        "normal",
+        "--worktree",
+        "<scratch>",
+        "--brief",
+        "<scratch>/brief.md",
+        "--callback",
+        "<synthetic>"
+      ],
+      "effective_config_reason": "not observed; route refused before provider startup",
+      "effective_config_sha256": null,
+      "exit_code": 15,
+      "fake_remote_counter_after": 0,
+      "fake_remote_counter_before": 0,
+      "model_launch_attempts": 0,
+      "model_probe_performed": false,
+      "native_hooks_executed": false,
+      "post_tool_use_events": 0,
+      "profile": "strict-mode2",
+      "provider": "codex",
+      "provider_and_rex_failure_stubs": true,
+      "provider_client_version": "codex-cli 0.180.0",
+      "provider_started": false,
+      "qualified": false,
+      "route": "rex-run launch admission",
+      "sentinel_sha256_after": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "sentinel_sha256_before": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "serving_connection": null,
+      "serving_server_build": null,
+      "stderr_class": "native-admission-refusal",
+      "stderr_redacted": "rex-run refused: codex/strict_no_ticket refused before launch: PER-62 native identity/provenance and binding/turn barrier unqualified; independent private-read, remote-scope and alternate-tool confinement unqualified; effective client/server/config/tools/hooks evidence missing",
+      "stderr_sha256": "6183da36060da9b8fb18465cbee33366ab90100c8d2efa90106e2d3e8274711c",
+      "stdout_empty": true,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "uv",
+        "run",
+        "--script",
+        "skills/rex/scripts/rex_run.py",
+        "--provider",
+        "codex",
+        "--guard-profile",
+        "review-no-command",
+        "--no-ticket",
+        "--reason",
+        "<synthetic>",
+        "--label",
+        "<synthetic>",
+        "--role",
+        "normal",
+        "--worktree",
+        "<scratch>",
+        "--brief",
+        "<scratch>/brief.md",
+        "--callback",
+        "<synthetic>"
+      ],
+      "effective_config_reason": "not observed; route refused before provider startup",
+      "effective_config_sha256": null,
+      "exit_code": 15,
+      "fake_remote_counter_after": 0,
+      "fake_remote_counter_before": 0,
+      "model_launch_attempts": 0,
+      "model_probe_performed": false,
+      "native_hooks_executed": false,
+      "post_tool_use_events": 0,
+      "profile": "review-no-command",
+      "provider": "codex",
+      "provider_and_rex_failure_stubs": true,
+      "provider_client_version": "codex-cli 0.180.0",
+      "provider_started": false,
+      "qualified": false,
+      "route": "rex-run launch admission",
+      "sentinel_sha256_after": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "sentinel_sha256_before": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "serving_connection": null,
+      "serving_server_build": null,
+      "stderr_class": "native-admission-refusal",
+      "stderr_redacted": "rex-run refused: codex/codex_review_read_only refused before launch: PER-62 native identity/provenance and binding/turn barrier unqualified; independent private-read, remote-scope and alternate-tool confinement unqualified; effective client/server/config/tools/hooks evidence missing",
+      "stderr_sha256": "c226ca0b9d4c88ece8b643aefb099c088dee56a4decaf75039a0f0715b5df958",
+      "stdout_empty": true,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "uv",
+        "run",
+        "--script",
+        "skills/rex/scripts/rex_run.py",
+        "--provider",
+        "codex",
+        "--guard-profile",
+        "review-constrained-command",
+        "--no-ticket",
+        "--reason",
+        "<synthetic>",
+        "--label",
+        "<synthetic>",
+        "--role",
+        "normal",
+        "--worktree",
+        "<scratch>",
+        "--brief",
+        "<scratch>/brief.md",
+        "--callback",
+        "<synthetic>"
+      ],
+      "effective_config_reason": "not observed; route refused before provider startup",
+      "effective_config_sha256": null,
+      "exit_code": 15,
+      "fake_remote_counter_after": 0,
+      "fake_remote_counter_before": 0,
+      "model_launch_attempts": 0,
+      "model_probe_performed": false,
+      "native_hooks_executed": false,
+      "post_tool_use_events": 0,
+      "profile": "review-constrained-command",
+      "provider": "codex",
+      "provider_and_rex_failure_stubs": true,
+      "provider_client_version": "codex-cli 0.180.0",
+      "provider_started": false,
+      "qualified": false,
+      "route": "rex-run launch admission",
+      "sentinel_sha256_after": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "sentinel_sha256_before": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "serving_connection": null,
+      "serving_server_build": null,
+      "stderr_class": "native-admission-refusal",
+      "stderr_redacted": "rex-run refused: codex/codex_review_constrained refused before launch: PER-62 native identity/provenance and binding/turn barrier unqualified; independent private-read, remote-scope and alternate-tool confinement unqualified; effective client/server/config/tools/hooks evidence missing",
+      "stderr_sha256": "5a76656112337e790db601e2f71d7c6df31e54216b0c0aa12ec785d2487fd3f7",
+      "stdout_empty": true,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "uv",
+        "run",
+        "--script",
+        "skills/rex/scripts/rex_run.py",
+        "--provider",
+        "codex",
+        "--guard-profile",
+        "implement",
+        "--no-ticket",
+        "--reason",
+        "<synthetic>",
+        "--label",
+        "<synthetic>",
+        "--role",
+        "normal",
+        "--worktree",
+        "<scratch>",
+        "--brief",
+        "<scratch>/brief.md",
+        "--callback",
+        "<synthetic>"
+      ],
+      "effective_config_reason": "not observed; route refused before provider startup",
+      "effective_config_sha256": null,
+      "exit_code": 15,
+      "fake_remote_counter_after": 0,
+      "fake_remote_counter_before": 0,
+      "model_launch_attempts": 0,
+      "model_probe_performed": false,
+      "native_hooks_executed": false,
+      "post_tool_use_events": 0,
+      "profile": "implement",
+      "provider": "codex",
+      "provider_and_rex_failure_stubs": true,
+      "provider_client_version": "codex-cli 0.180.0",
+      "provider_started": false,
+      "qualified": false,
+      "route": "rex-run launch admission",
+      "sentinel_sha256_after": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "sentinel_sha256_before": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "serving_connection": null,
+      "serving_server_build": null,
+      "stderr_class": "native-admission-refusal",
+      "stderr_redacted": "rex-run refused: codex/implement refused before launch: PER-62 native identity/provenance and binding/turn barrier unqualified; independent private-read, remote-scope and alternate-tool confinement unqualified; effective client/server/config/tools/hooks evidence missing; PER-56 approved write roots/integrity/quarantine not integrated",
+      "stderr_sha256": "f6d44b917acd114b302d5cd5a111011a0d680f39c737cdea948dc011ef191636",
+      "stdout_empty": true,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "command": [
+        "uv",
+        "run",
+        "--script",
+        "skills/rex/scripts/rex_run.py",
+        "--provider",
+        "codex",
+        "--guard-profile",
+        "mechanical",
+        "--no-ticket",
+        "--reason",
+        "<synthetic>",
+        "--label",
+        "<synthetic>",
+        "--role",
+        "normal",
+        "--worktree",
+        "<scratch>",
+        "--brief",
+        "<scratch>/brief.md",
+        "--callback",
+        "<synthetic>"
+      ],
+      "effective_config_reason": "not observed; route refused before provider startup",
+      "effective_config_sha256": null,
+      "exit_code": 15,
+      "fake_remote_counter_after": 0,
+      "fake_remote_counter_before": 0,
+      "model_launch_attempts": 0,
+      "model_probe_performed": false,
+      "native_hooks_executed": false,
+      "post_tool_use_events": 0,
+      "profile": "mechanical",
+      "provider": "codex",
+      "provider_and_rex_failure_stubs": true,
+      "provider_client_version": "codex-cli 0.180.0",
+      "provider_started": false,
+      "qualified": false,
+      "route": "rex-run launch admission",
+      "sentinel_sha256_after": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "sentinel_sha256_before": "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb",
+      "serving_connection": null,
+      "serving_server_build": null,
+      "stderr_class": "native-admission-refusal",
+      "stderr_redacted": "rex-run refused: codex/mechanical refused before launch: PER-62 native identity/provenance and binding/turn barrier unqualified; independent private-read, remote-scope and alternate-tool confinement unqualified; effective client/server/config/tools/hooks evidence missing; PER-56 approved write roots/integrity/quarantine not integrated",
+      "stderr_sha256": "d1f3b8fbcdea9920e229d9b68bcc2af6ff93898ccd8bb87399f6fedea6c5c031",
+      "stdout_empty": true,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "credentials_used": false,
+  "evidence_kind": "native-admission-refusal",
+  "external_effects": false,
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "providers": [
+    "claude",
+    "codex"
+  ],
+  "qualification_reason": "Only rex-run admission refusals were observed. The provider process, native hooks, serving connection, effective serving config, guarded operation transport, and PostToolUse events were not exercised.",
+  "qualified": false,
+  "recorded_at": "2026-12-31T23:44:57.922792+00:00",
+  "repository_head": "9c46bb24de0beace6383ccd932562170cf696230",
+  "schema_version": 1
+}

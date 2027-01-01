@@ -97,8 +97,10 @@ def _parts(name: str) -> tuple[str, ...]:
     path = PurePosixPath(name)
     # Compare raw components as PurePath drops '.' and duplicate separators.
     raw = name.split("/")
-    if path.is_absolute() or any(part in ("", ".", "..") for part in raw):
-        raise BrokerDenied("read requires an exact approved relative file")
+    if path.is_absolute():
+        raise BrokerDenied("read requires a relative path")
+    if any(part in ("", ".", "..") for part in raw):
+        raise BrokerDenied("read requires canonical relative components")
     if any(
         part.casefold() in _PROTECTED or part.casefold().startswith(".env.")
         for part in raw
